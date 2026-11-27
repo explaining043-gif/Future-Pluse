@@ -1,0 +1,1068 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.FcmSyncState
+import com.example.model.AlertPreferences
+import com.example.model.AlertTriggerCondition
+import com.example.model.AnalysisMode
+import com.example.model.BotConfig
+import com.example.model.PerpContractInfo
+import com.example.model.SignalAlertRule
+import com.example.model.Timeframe
+import com.example.model.TradeAlertType
+import com.example.model.TradeNotificationPreferences
+import com.example.model.TradePriceSource
+import com.example.model.TriggeredAlertEvent
+import com.example.notifications.SignalNotificationHelper
+import com.example.ui.components.PairPickerSheet
+import com.example.ui.components.SignalBadge
+import com.example.ui.components.V2Badge
+import com.example.ui.components.V2SheetTopBar
+import com.example.ui.components.V2Switch
+import com.example.ui.components.formatClockTime
+import com.example.ui.components.formatPrice
+import com.example.ui.components.splitPerpSymbol
+import com.example.ui.theme.BadgeShape
+import com.example.ui.theme.BearCrimson
+import com.example.ui.theme.BinanceGold
+import com.example.ui.theme.BinanceGoldContainer
+import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.BullEmeraldContainer
+import com.example.ui.theme.ButtonShape
+import com.example.ui.theme.CardShape
+import com.example.ui.theme.InfoCyan
+import com.example.ui.theme.MonoCaption
+import com.example.ui.theme.MonoMetric
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.PillShape
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TerminalSurfaceHigh
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TileShape
+import com.example.ui.theme.VioletSignal
+
+@Composable
+fun AlertsScreen(
+    alertPrefs: AlertPreferences,
+    alertRules: List<SignalAlertRule>,
+    triggeredAlerts: List<TriggeredAlertEvent>,
+    botConfig: BotConfig,
+    allPerpContracts: List<PerpContractInfo>,
+    tradeNotifPrefs: TradeNotificationPreferences = TradeNotificationPreferences(),
+    fcmSyncState: FcmSyncState = FcmSyncState(),
+    alertDiagnostics: List<String> = emptyList(),
+    onUpdateAlertPrefs: ((AlertPreferences) -> AlertPreferences) -> Unit,
+    onUpdateTradeNotifPrefs: ((TradeNotificationPreferences) -> TradeNotificationPreferences) -> Unit = {},
+    onToggleBackgroundMonitor: (Boolean) -> Unit,
+    onCreateRule: (String, Timeframe, AlertTriggerCondition, Double?) -> Unit,
+    onToggleRule: (String) -> Unit,
+    onDeleteRule: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onSendTestAlert: () -> Unit,
+    onSyncFcmToken: () -> Unit = {},
+    onNotificationPermissionResult: (Boolean) -> Unit = {},
+    onOpenChart: (String, Timeframe) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var hasNotifPermission by remember {
+        mutableStateOf(SignalNotificationHelper.hasNotificationPermission(context))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifPermission = SignalNotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted
+        onNotificationPermissionResult(granted)
+    }
+
+    var showCreateRuleSheet by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianBg),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 860.dp)
+        ) {
+            // HTML v2 Alerts Header: "Real-Time Signal Alerts" + ButtonShape "+ New Rule"
+            item(key = "alerts_header", contentType = "header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Real-Time Signal Alerts",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+
+                    Button(
+                        onClick = { showCreateRuleSheet = true },
+                        shape = ButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BinanceGold,
+                            contentColor = Color(0xFF141414)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("create_alert_rule_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "New Alert Trigger",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("New Rule", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+
+            // Android 13+ Notification Permission CTA Card
+            if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                item(key = "notif_permission_cta", contentType = "permission_banner") {
+                    Surface(
+                        color = BinanceGoldContainer,
+                        border = BorderStroke(1.dp, BinanceGold),
+                        shape = CardShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationsOff,
+                                    contentDescription = "Notifications disabled",
+                                    tint = BinanceGold,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Enable Push Notifications",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = BinanceGold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Grant notification permission so FuturesPulse can alert you in real time when Long, Short, RSI, or price target signals trigger.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                },
+                                shape = ButtonShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BinanceGold,
+                                    contentColor = Color(0xFF141414)
+                                ),
+                                modifier = Modifier
+                                    .height(44.dp)
+                                    .testTag("grant_notifications_button")
+                            ) {
+                                Text("Allow Signal Notifications", fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main Alert Controls Card matching HTML v2
+            item(key = "monitor_controls", contentType = "monitor_card") {
+                Surface(
+                    color = TerminalSurface,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = CardShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        V2ToggleRow(
+                            title = "Background Real-Time Monitor",
+                            subtitle = if (alertPrefs.backgroundMonitorActive) {
+                                "Scanning ${botConfig.watchlist.size} pairs every ${botConfig.scanIntervalSeconds}s"
+                            } else {
+                                "Watches the market even when the app is closed"
+                            },
+                            checked = alertPrefs.backgroundMonitorActive,
+                            useGreen = true,
+                            testTag = "background_monitor_switch",
+                            onCheckedChange = { enabled ->
+                                if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                onToggleBackgroundMonitor(enabled)
+                            }
+                        )
+
+                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 8.dp))
+
+                        V2ToggleRow(
+                            title = "Auto-Alert Watchlist Signals",
+                            subtitle = if (botConfig.analysisMode == AnalysisMode.HIGH_ACCURACY) {
+                                "Notify when High Accuracy confirms ≥${botConfig.highAccuracyScoreThreshold}/100"
+                            } else {
+                                "Push when watchlist pairs reach ≥${botConfig.minConfidencePct}%"
+                            },
+                            checked = alertPrefs.autoWatchlistAlerts,
+                            useGreen = true,
+                            testTag = "auto_watchlist_alerts_switch",
+                            onCheckedChange = { enabled ->
+                                onUpdateAlertPrefs { it.copy(autoWatchlistAlerts = enabled) }
+                            }
+                        )
+
+                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 8.dp))
+
+                        V2ToggleRow(
+                            title = "Strong Signals Only",
+                            subtitle = "Skip standard LONG / SHORT alerts",
+                            checked = alertPrefs.strongSignalsOnly,
+                            useGreen = true,
+                            testTag = "strong_signals_only_switch",
+                            onCheckedChange = { enabled ->
+                                onUpdateAlertPrefs { it.copy(strongSignalsOnly = enabled) }
+                            }
+                        )
+
+                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 10.dp))
+
+                        Text(
+                            text = "SIGNAL COOLDOWN",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.2.sp
+                            ),
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(7.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            listOf(5, 15, 30, 60).forEach { mins ->
+                                val active = alertPrefs.cooldownMinutes == mins
+                                Surface(
+                                    color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
+                                    border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
+                                    shape = PillShape,
+                                    modifier = Modifier
+                                        .clip(PillShape)
+                                        .clickable {
+                                            onUpdateAlertPrefs { it.copy(cooldownMinutes = mins) }
+                                        }
+                                ) {
+                                    Text(
+                                        text = "${mins}m",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = if (active) BinanceGold else TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(13.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                V2Badge(
+                                    text = "☁ CLOUD PUSH (FCM • SUPABASE)",
+                                    fgColor = if (fcmSyncState.isSynced) BullEmerald else VioletSignal
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = fcmSyncState.syncStatusMessage,
+                                    style = MonoCaption.copy(fontSize = 10.5.sp),
+                                    color = TextSecondary,
+                                    maxLines = 1
+                                )
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = onSyncFcmToken,
+                                    shape = ButtonShape,
+                                    border = BorderStroke(1.dp, TerminalBorder),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("sync_fcm_token_button")
+                                ) {
+                                    Text("Sync", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            onSendTestAlert()
+                                        }
+                                    },
+                                    shape = ButtonShape,
+                                    border = BorderStroke(1.dp, TerminalBorder),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("test_notification_button")
+                                ) {
+                                    Text("Test Push", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Monitored Asset Triggers grouped card matching HTML v2
+            item(key = "monitored_triggers_card", contentType = "rules_card") {
+                Surface(
+                    color = TerminalSurface,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = CardShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Monitored Asset Triggers",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            V2Badge(
+                                text = "${alertRules.size}",
+                                fgColor = TextSecondary,
+                                bgColor = TerminalSurfaceHigh,
+                                borderColor = TerminalBorder
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (alertDiagnostics.isNotEmpty()) {
+                            Surface(
+                                color = BinanceGold.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.45f)),
+                                shape = TileShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "RULE DATA DIAGNOSTICS",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = BinanceGold
+                                    )
+                                    alertDiagnostics.take(3).forEach { msg ->
+                                        Text(
+                                            text = "• $msg",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (alertRules.isEmpty()) {
+                            Text(
+                                text = "Tap \"+ New Rule\" to monitor any Binance perpetual for Strong Long/Short, RSI extremes, or target price breakouts.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        } else {
+                            alertRules.forEachIndexed { idx, rule ->
+                                AlertRuleRow(
+                                    rule = rule,
+                                    onToggle = { onToggleRule(rule.id) },
+                                    onDelete = { onDeleteRule(rule.id) },
+                                    onOpen = { onOpenChart(rule.symbol, rule.timeframe) }
+                                )
+                                if (idx < alertRules.lastIndex) {
+                                    HorizontalDivider(
+                                        color = TerminalBorder.copy(alpha = 0.55f),
+                                        modifier = Modifier.padding(vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Trade Lifecycle Alerts Card matching HTML v2
+            item(key = "trade_lifecycle_alerts", contentType = "trade_alerts_config") {
+                TradeLifecycleAlertsConfigCard(
+                    prefs = tradeNotifPrefs,
+                    onUpdatePrefs = onUpdateTradeNotifPrefs
+                )
+            }
+
+            // Triggered Signal Log unified card matching HTML v2
+            item(key = "triggered_log_card", contentType = "log_card") {
+                Surface(
+                    color = TerminalSurface,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = CardShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Triggered Signal Log",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (triggeredAlerts.isNotEmpty()) {
+                                    Text(
+                                        text = "Clear",
+                                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                                        color = TextSecondary,
+                                        modifier = Modifier
+                                            .clip(BadgeShape)
+                                            .clickable { onClearHistory() }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                V2Badge(
+                                    text = if (triggeredAlerts.isNotEmpty()) "${triggeredAlerts.size} • TODAY" else "TODAY",
+                                    fgColor = TextSecondary,
+                                    bgColor = TerminalSurfaceHigh,
+                                    borderColor = TerminalBorder
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (triggeredAlerts.isEmpty()) {
+                            Text(
+                                text = "Triggered push notifications will appear here with entry, stop loss, and TP1 levels.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        } else {
+                            triggeredAlerts.forEachIndexed { idx, event ->
+                                TriggeredAlertLogRow(
+                                    event = event,
+                                    onClick = { onOpenChart(event.symbol, Timeframe.fromCode(event.timeframeCode)) }
+                                )
+                                if (idx < triggeredAlerts.lastIndex) {
+                                    HorizontalDivider(
+                                        color = TerminalBorder.copy(alpha = 0.55f),
+                                        modifier = Modifier.padding(vertical = 9.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateRuleSheet) {
+        CreateAlertRuleSheet(
+            defaultSymbol = botConfig.selectedSymbol,
+            defaultTimeframe = botConfig.timeframe,
+            allPerpContracts = allPerpContracts,
+            onCreate = { sym, tf, cond, target ->
+                onCreateRule(sym, tf, cond, target)
+                showCreateRuleSheet = false
+            },
+            onDismiss = { showCreateRuleSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun V2ToggleRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    useGreen: Boolean = true,
+    testTag: String? = null,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                color = TextPrimary
+            )
+            if (subtitle != null) {
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    color = TextSecondary
+                )
+            }
+        }
+        V2Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            useGreen = useGreen,
+            modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier
+        )
+    }
+}
+
+@Composable
+private fun TradeLifecycleAlertsConfigCard(
+    prefs: TradeNotificationPreferences,
+    onUpdatePrefs: ((TradeNotificationPreferences) -> TradeNotificationPreferences) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, TerminalBorder),
+        shape = CardShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("trade_lifecycle_alerts_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Trade Lifecycle Alerts",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        V2Badge(
+                            text = "${prefs.enabledAlertTypes.size}/11 ACTIVE",
+                            fgColor = BinanceGold
+                        )
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (expanded) "Collapse" else "Expand",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    V2Badge(
+                        text = "APPROACHING ${prefs.approachingThresholdPct.toInt()}%",
+                        fgColor = TextSecondary,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                    V2Badge(
+                        text = "SL: ${if (prefs.useMarkPriceForStopLoss) "MARK" else "LAST"}",
+                        fgColor = TextSecondary,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                    V2Badge(
+                        text = "TP: ${prefs.targetPriceSource.label.uppercase()}",
+                        fgColor = TextSecondary,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "TP1 hit · TP2 hit · SL hit · Approaching TP · Approaching SL · Break-even moved · Trade closed · Partial fill +4 more",
+                    style = MonoCaption.copy(fontSize = 11.sp),
+                    color = TextSecondary
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+
+                    Text("APPROACHING THRESHOLD (% ENTRY→LEVEL)", style = MonoCaption, color = TextSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(5.0, 10.0, 15.0, 20.0).forEach { pct ->
+                            val active = prefs.approachingThresholdPct == pct
+                            Surface(
+                                color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
+                                border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
+                                shape = PillShape,
+                                modifier = Modifier
+                                    .clip(PillShape)
+                                    .clickable {
+                                        onUpdatePrefs { it.copy(approachingThresholdPct = pct) }
+                                    }
+                            ) {
+                                Text(
+                                    text = "${pct.toInt()}%",
+                                    style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                                    color = if (active) BinanceGold else TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    V2ToggleRow(
+                        title = "Use Mark Price for Stop Loss",
+                        subtitle = "Reduces wick false-trigger risk vs Last Price",
+                        checked = prefs.useMarkPriceForStopLoss,
+                        useGreen = true,
+                        onCheckedChange = { useMark ->
+                            onUpdatePrefs { it.copy(useMarkPriceForStopLoss = useMark) }
+                        }
+                    )
+
+                    Text("TAKE PROFIT TRIGGER PRICE SOURCE", style = MonoCaption, color = TextSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TradePriceSource.entries.forEach { source ->
+                            val active = prefs.targetPriceSource == source
+                            Surface(
+                                color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
+                                border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
+                                shape = PillShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(PillShape)
+                                    .clickable { onUpdatePrefs { it.copy(targetPriceSource = source) } }
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                    Text(
+                                        text = source.label,
+                                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                                        color = if (active) BinanceGold else TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+
+                    TradeAlertType.entries.forEach { type ->
+                        val enabled = prefs.isEnabled(type)
+                        V2ToggleRow(
+                            title = type.label,
+                            subtitle = type.description,
+                            checked = enabled,
+                            useGreen = true,
+                            onCheckedChange = { checked ->
+                                onUpdatePrefs { current ->
+                                    val nextSet = if (checked) {
+                                        current.enabledAlertTypes + type.name
+                                    } else {
+                                        current.enabledAlertTypes - type.name
+                                    }
+                                    current.copy(enabledAlertTypes = nextSet)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlertRuleRow(
+    rule: SignalAlertRule,
+    onToggle: () -> Unit,
+    onDelete: () -> Unit,
+    onOpen: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpen() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = rule.symbol,
+                    style = MonoMetric.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                    color = TextPrimary
+                )
+                V2Badge(
+                    text = rule.timeframe.label,
+                    fgColor = TextSecondary,
+                    bgColor = TerminalSurfaceHigh,
+                    borderColor = TerminalBorder
+                )
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            val condText = buildString {
+                append(rule.condition.label)
+                rule.targetPrice?.let { append(" ${formatPrice(it)}") }
+            }
+            Text(
+                text = condText,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                color = TextSecondary
+            )
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            V2Switch(
+                checked = rule.enabled,
+                onCheckedChange = { onToggle() },
+                useGreen = true
+            )
+            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = "Delete rule for ${rule.symbol}",
+                    tint = BearCrimson,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TriggeredAlertLogRow(
+    event: TriggeredAlertEvent,
+    onClick: () -> Unit
+) {
+    val parts = remember(event.symbol) { splitPerpSymbol(event.symbol) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(BadgeShape)
+            .clickable { onClick() }
+            .padding(vertical = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = formatClockTime(event.triggeredAtMillis),
+                style = MonoCaption.copy(fontSize = 11.5.sp),
+                color = TextSecondary
+            )
+            Text(
+                text = "${parts.first}/${parts.second}",
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Bold),
+                color = TextPrimary
+            )
+            SignalBadge(direction = event.direction, compact = false, filled = true)
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = Timeframe.fromCode(event.timeframeCode).label,
+                style = MonoCaption.copy(fontSize = 11.sp),
+                color = TextMuted
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = buildAnnotatedString {
+                withStyle(SpanStyle(color = TextSecondary)) { append("Entry ") }
+                withStyle(SpanStyle(color = TextPrimary)) { append(formatPrice(event.triggerPrice)) }
+                withStyle(SpanStyle(color = TextSecondary)) { append(" · SL ") }
+                withStyle(SpanStyle(color = BearCrimson)) { append(formatPrice(event.stopLoss)) }
+                withStyle(SpanStyle(color = TextSecondary)) { append(" · TP1 ") }
+                withStyle(SpanStyle(color = BullEmerald)) { append(formatPrice(event.takeProfit1)) }
+            },
+            style = MonoCaption.copy(fontSize = 11.5.sp)
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreateAlertRuleSheet(
+    defaultSymbol: String,
+    defaultTimeframe: Timeframe,
+    allPerpContracts: List<PerpContractInfo>,
+    onCreate: (String, Timeframe, AlertTriggerCondition, Double?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedSymbol by remember { mutableStateOf(defaultSymbol) }
+    var selectedTimeframe by remember { mutableStateOf(defaultTimeframe) }
+    var selectedCondition by remember { mutableStateOf(AlertTriggerCondition.STRONG_LONG) }
+    var targetPriceInput by remember { mutableStateOf("") }
+    var showPairPicker by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = null,
+        containerColor = ObsidianBg,
+        contentColor = TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            V2SheetTopBar(
+                title = "Create Signal Push Rule",
+                subtitle = "Real-time trigger monitored across Binance Futures",
+                onDismiss = onDismiss
+            )
+
+            Surface(
+                color = TerminalSurface,
+                border = BorderStroke(1.dp, TerminalBorder),
+                shape = CardShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CardShape)
+                    .clickable { showPairPicker = true }
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Monitored Asset", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                        Text(selectedSymbol, style = MaterialTheme.typography.titleMedium, color = BinanceGold)
+                    }
+                    Text("Change", style = MonoMetric, color = InfoCyan)
+                }
+            }
+
+            Text("TIMEFRAME", style = MonoCaption, color = TextSecondary)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Timeframe.entries.forEach { tf ->
+                    val active = tf == selectedTimeframe
+                    Surface(
+                        color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
+                        border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
+                        shape = PillShape,
+                        modifier = Modifier
+                            .clip(PillShape)
+                            .clickable { selectedTimeframe = tf }
+                    ) {
+                        Text(
+                            text = tf.label,
+                            style = MonoMetric,
+                            color = if (active) BinanceGold else TextSecondary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
+            Text("TRIGGER CONDITION", style = MonoCaption, color = TextSecondary)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AlertTriggerCondition.entries.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowItems.forEach { cond ->
+                            val active = cond == selectedCondition
+                            Surface(
+                                color = if (active) BullEmeraldContainer else TerminalSurfaceHigh,
+                                border = BorderStroke(1.dp, if (active) BullEmerald else TerminalBorder),
+                                shape = TileShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(TileShape)
+                                    .clickable { selectedCondition = cond }
+                            ) {
+                                Text(
+                                    text = cond.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) BullEmerald else TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (selectedCondition.requiresTargetPrice) {
+                OutlinedTextField(
+                    value = targetPriceInput,
+                    onValueChange = { targetPriceInput = it },
+                    singleLine = true,
+                    label = { Text("Target Price (USDT)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BinanceGold,
+                        unfocusedBorderColor = TerminalBorder,
+                        focusedContainerColor = TerminalSurfaceHigh,
+                        unfocusedContainerColor = TerminalSurfaceHigh,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    shape = TileShape,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            val parsedTarget = targetPriceInput.toDoubleOrNull()
+            val isValid = !selectedCondition.requiresTargetPrice || (parsedTarget != null && parsedTarget > 0.0)
+
+            Button(
+                onClick = { onCreate(selectedSymbol, selectedTimeframe, selectedCondition, parsedTarget) },
+                enabled = isValid,
+                shape = ButtonShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BinanceGold,
+                    contentColor = Color(0xFF141414)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("confirm_create_rule_button")
+            ) {
+                Text("Activate Real-Time Alert", fontWeight = FontWeight.ExtraBold)
+            }
+        }
+    }
+
+    if (showPairPicker) {
+        PairPickerSheet(
+            title = "Choose Binance Perpetual",
+            availableContracts = allPerpContracts,
+            selectedOrWatchlistPairs = setOf(selectedSymbol),
+            isAddMode = false,
+            onSelectPair = { selectedSymbol = it },
+            onDismiss = { showPairPicker = false }
+        )
+    }
+}

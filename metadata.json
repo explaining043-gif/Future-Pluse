@@ -1,0 +1,6 @@
+{
+  "name": "FuturesPulse",
+  "description": "Automated Binance USDT-M Futures chart technical analysis and live signal scanner bot",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

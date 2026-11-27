@@ -1,0 +1,1391 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.TrackChanges
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.BacktestReport
+import com.example.model.BacktestSegmentStats
+import com.example.model.BotConfig
+import com.example.model.ConfirmationStatus
+import com.example.model.DealingRangePosition
+import com.example.model.HighAccuracyDecision
+import com.example.model.HighAccuracyEvaluation
+import com.example.model.HighAccuracySignalState
+import com.example.model.InstitutionalAnalysisBundle
+import com.example.model.ModuleDataQuality
+import com.example.model.ModuleDirection
+import com.example.model.ObstacleCategory
+import com.example.model.StructuralObstacleAssessment
+import com.example.model.Timeframe
+import com.example.model.TrendBias
+import com.example.model.ZoneDirection
+import com.example.ui.BacktestUiState
+import com.example.ui.theme.BadgeShape
+import com.example.ui.theme.BearCrimson
+import com.example.ui.theme.BearCrimsonContainer
+import com.example.ui.theme.BinanceGold
+import com.example.ui.theme.BinanceGoldContainer
+import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.BullEmeraldContainer
+import com.example.ui.theme.ButtonShape
+import com.example.ui.theme.CardShape
+import com.example.ui.theme.DeepNavyCanvas
+import com.example.ui.theme.InfoCyan
+import com.example.ui.theme.InfoCyanContainer
+import com.example.ui.theme.MonoCaption
+import com.example.ui.theme.MonoMetric
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.PillShape
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TerminalSurfaceHigh
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TileShape
+import com.example.ui.theme.VioletSignal
+import java.util.Locale
+
+@Composable
+fun HighAccuracyModeBadge(modifier: Modifier = Modifier) {
+    Surface(
+        color = InfoCyanContainer,
+        border = BorderStroke(1.dp, InfoCyan.copy(alpha = 0.50f)),
+        shape = BadgeShape,
+        modifier = modifier.testTag("high_accuracy_mode_badge")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Verified,
+                contentDescription = "High Accuracy Mode Active",
+                tint = InfoCyan,
+                modifier = Modifier.size(12.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "HIGH ACCURACY",
+                style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.ExtraBold),
+                color = InfoCyan
+            )
+        }
+    }
+}
+
+fun decisionColors(decision: HighAccuracyDecision): Pair<Color, Color> = when (decision) {
+    HighAccuracyDecision.CONFIRMED_LONG -> BullEmerald to BullEmeraldContainer
+    HighAccuracyDecision.CONFIRMED_SHORT -> BearCrimson to BearCrimsonContainer
+    HighAccuracyDecision.NO_TRADE -> BinanceGold to BinanceGoldContainer
+}
+
+@Composable
+fun HighAccuracyVerdictCard(
+    eval: HighAccuracyEvaluation,
+    config: BotConfig,
+    onRunBacktest: () -> Unit,
+    onTrackTrade: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val (accent, _) = decisionColors(eval.decision)
+    val stateColor = when (eval.signalState) {
+        HighAccuracySignalState.CONFIRMED -> BullEmerald
+        HighAccuracySignalState.INVALIDATED -> BearCrimson
+        HighAccuracySignalState.EXPIRED -> TextMuted
+        HighAccuracySignalState.PENDING -> BinanceGold
+    }
+    var showExtraDetails by rememberSaveable { mutableStateOf(false) }
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        shape = CardShape,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("high_accuracy_verdict_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            // HTML v2 Header: Target Icon + High Accuracy Verdict + State Badge
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.TrackChanges,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(
+                        text = "High Accuracy Verdict",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary
+                    )
+                }
+                V2Badge(
+                    text = eval.signalState.label.uppercase(),
+                    fgColor = stateColor,
+                    bgColor = stateColor.copy(alpha = 0.14f),
+                    borderColor = stateColor.copy(alpha = 0.40f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Prominent Verdict Headline + Entry Timeframe Tag
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = eval.decision.label,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 21.sp
+                    ),
+                    color = accent
+                )
+                V2Badge(
+                    text = "${eval.entryTimeframe.label.uppercase()} ENTRY",
+                    fgColor = TextSecondary,
+                    bgColor = TerminalSurfaceHigh,
+                    borderColor = TerminalBorder
+                )
+            }
+
+            if (eval.spotFallbackBlocked) {
+                Spacer(modifier = Modifier.height(8.dp))
+                V2Badge(
+                    text = "SPOT FALLBACK • FUTURES DISABLED",
+                    fgColor = BinanceGold,
+                    bgColor = BinanceGold.copy(alpha = 0.14f),
+                    borderColor = BinanceGold.copy(alpha = 0.45f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Recessed Confluence Tile matching HTML .tile + .bar
+            Surface(
+                color = TerminalSurfaceHigh,
+                border = BorderStroke(1.dp, TerminalBorder),
+                shape = TileShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(11.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "CONFLUENCE",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = eval.calibratedWinProbabilityPct?.let {
+                                "Win Prob: $it% (n=${eval.calibrationSampleCount})"
+                            } ?: "Closed ${formatCandleTime(eval.candleConfirmationTimeMillis)} • Uncalibrated",
+                            style = MonoCaption,
+                            color = if (eval.calibratedWinProbabilityPct != null) BullEmerald else TextSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)) {
+                                append("${eval.confluenceScore}")
+                            }
+                            withStyle(SpanStyle(color = TextSecondary, fontSize = 12.sp)) {
+                                append("/100")
+                            }
+                        },
+                        style = MonoMetric
+                    )
+                    Spacer(modifier = Modifier.height(7.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(ObsidianBg)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth((eval.confluenceScore / 100f).coerceIn(0.03f, 1f))
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(accent)
+                        )
+                    }
+                }
+            }
+
+            eval.institutionalAnalysis?.smartEntryTiming?.let { timing ->
+                Spacer(modifier = Modifier.height(10.dp))
+                SmartEntryTimingCard(timing = timing)
+            }
+
+            eval.institutionalAnalysis?.trendReversal?.let { reversal ->
+                Spacer(modifier = Modifier.height(10.dp))
+                ReversalDetectionCard(reversal = reversal)
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Vertical MULTI-TIMEFRAME MATRIX matching HTML .mtf-row
+            Text(
+                text = "MULTI-TIMEFRAME MATRIX",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = TextSecondary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            val orderedTfs = (listOf(
+                Timeframe.D1,
+                Timeframe.H4,
+                Timeframe.H1,
+                Timeframe.M15,
+                Timeframe.M5,
+                Timeframe.M1
+            ).filter { it in eval.mtfStatuses || it == eval.entryTimeframe } + eval.entryTimeframe).distinct()
+            orderedTfs.forEachIndexed { idx, tf ->
+                val status = eval.mtfStatuses[tf]
+                val trendColor = when (status?.trend) {
+                    TrendBias.STRONG_BULLISH, TrendBias.BULLISH -> BullEmerald
+                    TrendBias.STRONG_BEARISH, TrendBias.BEARISH -> BearCrimson
+                    else -> BinanceGold
+                }
+                val trendLabel = when (status?.trend) {
+                    TrendBias.STRONG_BULLISH -> "S.BULL"
+                    TrendBias.BULLISH -> "BULL"
+                    TrendBias.STRONG_BEARISH -> "S.BEAR"
+                    TrendBias.BEARISH -> "BEAR"
+                    else -> "NEUT"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (tf == eval.entryTimeframe) "${tf.label} · Entry" else tf.label,
+                        style = MonoCaption.copy(fontWeight = FontWeight.Bold, fontSize = 12.sp),
+                        color = TextPrimary,
+                        modifier = Modifier.width(86.dp)
+                    )
+                    V2Badge(
+                        text = trendLabel,
+                        fgColor = trendColor,
+                        bgColor = trendColor.copy(alpha = 0.14f),
+                        borderColor = trendColor.copy(alpha = 0.4f)
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = "ADX ${String.format(Locale.US, "%.0f", status?.adx14 ?: 0.0)}",
+                        style = MonoCaption.copy(fontSize = 12.sp),
+                        color = TextSecondary
+                    )
+                }
+                if (idx < orderedTfs.lastIndex) {
+                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+                }
+            }
+
+            val plan = eval.netTradePlan
+            if (plan != null && eval.decision != HighAccuracyDecision.NO_TRADE) {
+                Spacer(modifier = Modifier.height(10.dp))
+                // 2x2 Tile Grid matching HTML: ENTRY, STOP LOSS, TAKE PROFIT 1, TAKE PROFIT 2
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    V2RecessedTile("ENTRY", formatPrice(plan.entryPrice), TextPrimary, Modifier.weight(1f))
+                    V2RecessedTile("STOP LOSS", formatPrice(plan.stopLoss), BearCrimson, Modifier.weight(1f))
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    V2RecessedTile("TAKE PROFIT 1", formatPrice(plan.takeProfit1), BullEmerald, Modifier.weight(1f))
+                    V2RecessedTile("TAKE PROFIT 2", formatPrice(plan.takeProfit2), BullEmerald, Modifier.weight(1f))
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Expandable Institutional & Risk Details (TP3, Size, Margin, Liq, Net R:R)
+                Surface(
+                    color = DeepNavyCanvas,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = TileShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(TileShape)
+                        .clickable { showExtraDetails = !showExtraDetails }
+                        .testTag("ha_extra_details_toggle")
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = InfoCyan,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "TP3 ${formatPrice(plan.takeProfit3)} • Net ${String.format(Locale.US, "%.2f", plan.netRiskRewardTp2)}R • ${config.leverage}x",
+                                    style = MonoCaption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TextPrimary
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showExtraDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (showExtraDetails) "Hide sizing details" else "Show sizing details",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        AnimatedVisibility(visible = showExtraDetails) {
+                            Column(
+                                modifier = Modifier.padding(top = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Size: ${String.format(Locale.US, "%.4f", plan.positionSizeUnits)} (${formatCompactUsd(plan.notionalUsd)}) • Margin ${formatCompactUsd(plan.requiredMarginUsd)}",
+                                    style = MonoCaption,
+                                    color = TextSecondary
+                                )
+                                Text(
+                                    text = "Est. Liquidation: ${formatPrice(plan.estLiquidationPrice)} (${String.format(Locale.US, "%.1f", plan.estLiquidationDistancePct)}% away) • Quality: ${eval.signalQuality.label}",
+                                    style = MonoCaption,
+                                    color = TextSecondary
+                                )
+                                Text(
+                                    text = eval.calibrationSampleNote,
+                                    style = MonoCaption,
+                                    color = TextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (onTrackTrade != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = onTrackTrade,
+                        shape = ButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BinanceGold,
+                            contentColor = Color(0xFF141414)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("track_this_trade_ha_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.TrackChanges,
+                            contentDescription = "Track This Trade",
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Text("TRACK THIS TRADE", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = BinanceGoldContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.45f)),
+                    shape = TileShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Block,
+                            contentDescription = "No Trade",
+                            tint = BinanceGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "NO TRADE — Strict confirmation gates or score threshold (${eval.scoreThreshold}/100) not satisfied. Capital preserved.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onRunBacktest,
+                shape = ButtonShape,
+                border = BorderStroke(1.dp, TerminalBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .testTag("run_backtest_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Assessment,
+                    contentDescription = "Run Historical Backtest",
+                    tint = InfoCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Run Causal OOS Backtest (${eval.symbol} ${eval.entryTimeframe.label})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextPrimary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun HighAccuracyChecklistCard(
+    eval: HighAccuracyEvaluation,
+    modifier: Modifier = Modifier
+) {
+    val passedCount = eval.gates.count { it.passed }
+    val allPassed = passedCount == eval.gates.size
+    var showBreakdown by rememberSaveable { mutableStateOf(false) }
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, TerminalBorder),
+        shape = CardShape,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "10-Gate Confirmation Checklist",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+                V2Badge(
+                    text = "$passedCount/${eval.gates.size} PASSED",
+                    fgColor = if (allPassed) BullEmerald else BinanceGold,
+                    bgColor = (if (allPassed) BullEmerald else BinanceGold).copy(alpha = 0.14f),
+                    borderColor = (if (allPassed) BullEmerald else BinanceGold).copy(alpha = 0.4f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            eval.gates.forEachIndexed { idx, gate ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = if (gate.passed) Icons.Default.CheckCircle else Icons.Default.Cancel,
+                        contentDescription = if (gate.passed) "Passed" else "Failed",
+                        tint = if (gate.passed) BullEmerald else BearCrimson,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(9.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${gate.gateNumber}. ${gate.name}",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                            color = if (gate.passed) TextPrimary else BearCrimson
+                        )
+                        Text(
+                            text = gate.reason,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = TextSecondary
+                        )
+                    }
+                }
+                if (idx < eval.gates.lastIndex) {
+                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                }
+            }
+
+            if (eval.categoryScores.isNotEmpty() || eval.rejectionReasons.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    color = TerminalSurfaceHigh,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = TileShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(TileShape)
+                        .clickable { showBreakdown = !showBreakdown }
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Score Breakdown & Rejection Notes (${eval.categoryScores.size})",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                            Icon(
+                                imageVector = if (showBreakdown) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        AnimatedVisibility(visible = showBreakdown) {
+                            Column(
+                                modifier = Modifier.padding(top = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                eval.categoryScores.forEach { cat ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(cat.category, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                                            Text(cat.detail, style = MonoCaption, color = TextMuted)
+                                        }
+                                        Text(
+                                            text = "${cat.score}/${cat.maxScore}",
+                                            style = MonoMetric,
+                                            color = if (cat.score >= (cat.maxScore * 0.7)) BullEmerald else BinanceGold
+                                        )
+                                    }
+                                }
+                                if (eval.rejectionReasons.isNotEmpty()) {
+                                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                                    eval.rejectionReasons.forEach { r ->
+                                        Text("• $r", style = MonoCaption, color = BearCrimson)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val obstacle = eval.obstacleAssessment
+            if (obstacle != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Gate10DiagnosticPanel(assessment = obstacle)
+            }
+
+            val institutional = eval.institutionalAnalysis
+            if (institutional != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                InstitutionalAnalysisAccordion(
+                    bundle = institutional,
+                    entryTimeframe = eval.entryTimeframe
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun InstitutionalAnalysisAccordion(
+    bundle: InstitutionalAnalysisBundle,
+    entryTimeframe: Timeframe,
+    modifier: Modifier = Modifier
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    Surface(
+        color = DeepNavyCanvas,
+        border = BorderStroke(1.dp, VioletSignal.copy(alpha = 0.45f)),
+        shape = TileShape,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clickable { expanded = !expanded }
+                    .testTag("institutional_accordion_toggle"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Structure, Liquidity & Smart Money Details",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "${bundle.entryStructure.state.label} • ${bundle.smc.premiumDiscount?.zone?.label ?: "Range"}",
+                        style = MonoCaption,
+                        color = VioletSignal
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse institutional details" else "Expand institutional details",
+                    tint = VioletSignal
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val ms = bundle.entryStructure
+                    Surface(
+                        color = TerminalSurface,
+                        border = BorderStroke(1.dp, TerminalBorder),
+                        shape = TileShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("Market Structure (${entryTimeframe.label})", style = MaterialTheme.typography.labelMedium, color = InfoCyan)
+                            Text(
+                                text = "Internal: ${ms.internalState.label} • External: ${ms.externalState.label} • ${ms.structureConfirmation.label}",
+                                style = MonoCaption,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Ext Swing H/L: ${ms.externalSwingHigh?.let { formatPrice(it) } ?: "--"} / ${ms.externalSwingLow?.let { formatPrice(it) } ?: "--"}",
+                                style = MonoCaption,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = "BOS: ${ms.latestBos?.let { "${it.type.label} @ ${formatPrice(it.brokenLevel)} (${it.ageBars}b)" } ?: "None"} • CHoCH: ${ms.latestChoch?.let { "${it.type.label} @ ${formatPrice(it.brokenLevel)} (${it.ageBars}b)" } ?: "None"}",
+                                style = MonoCaption,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+
+                    val liq = bundle.liquidity
+                    Surface(
+                        color = TerminalSurface,
+                        border = BorderStroke(1.dp, TerminalBorder),
+                        shape = TileShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("Liquidity Pools & Sweeps", style = MaterialTheme.typography.labelMedium, color = BinanceGold)
+                            Text(
+                                text = "Nearest BSL: ${liq.buySidePools.firstOrNull()?.price?.let { formatPrice(it) } ?: "--"} (${liq.equalHighs.size} EQH) • Nearest SSL: ${liq.sellSidePools.firstOrNull()?.price?.let { formatPrice(it) } ?: "--"} (${liq.equalLows.size} EQL)",
+                                style = MonoCaption,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "PDH/PDL: ${liq.previousDayHigh?.let { formatPrice(it) } ?: "--"} / ${liq.previousDayLow?.let { formatPrice(it) } ?: "--"} • PSH/PSL: ${liq.previousSessionHigh?.let { formatPrice(it) } ?: "--"} / ${liq.previousSessionLow?.let { formatPrice(it) } ?: "--"}",
+                                style = MonoCaption,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = liq.latestSweep?.let { sw ->
+                                    val dir = if (sw.isBullishReclaim) "Bullish SSL Reclaim" else "Bearish BSL Sweep"
+                                    val status = if (sw.confirmedByClose) "Reclaim Confirmed" else "Stop Hunt (Unconfirmed)"
+                                    "$dir @ ${formatPrice(sw.levelPrice)} ($status • ${sw.sweepBarAge}b • ${String.format(Locale.US, "%.2f", sw.wickDepthAtr)}x ATR • ${String.format(Locale.US, "%.2f", sw.volumeRatio)}x vol)"
+                                } ?: "No recent confirmed liquidity sweep",
+                                style = MonoCaption,
+                                color = if (liq.latestSweep?.confirmedByClose == true) BullEmerald else TextSecondary
+                            )
+                        }
+                    }
+
+                    val smc = bundle.smc
+                    val pd = smc.premiumDiscount
+                    val pdColor = when (pd?.zone) {
+                        DealingRangePosition.DISCOUNT -> BullEmerald
+                        DealingRangePosition.PREMIUM -> BearCrimson
+                        else -> VioletSignal
+                    }
+                    Surface(
+                        color = TerminalSurface,
+                        border = BorderStroke(1.dp, TerminalBorder),
+                        shape = TileShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("Smart Money Concepts (SMC)", style = MaterialTheme.typography.labelMedium, color = pdColor)
+                            if (pd != null) {
+                                Text(
+                                    text = "Dealing Zone: ${pd.zone.label} (${String.format(Locale.US, "%.0f", pd.rangePositionPct)}%) • Range ${formatPrice(pd.dealingLow)} – ${formatPrice(pd.dealingHigh)}",
+                                    style = MonoCaption,
+                                    color = pdColor
+                                )
+                            }
+                            val nearestBullOb = smc.activeOrderBlocks.firstOrNull { it.direction == ZoneDirection.BULLISH }
+                            val nearestBearOb = smc.activeOrderBlocks.firstOrNull { it.direction == ZoneDirection.BEARISH }
+                            val nearestFvg = smc.activeFvgs.firstOrNull()
+                            Text(
+                                text = "Active FVGs: ${smc.activeFvgs.size}${nearestFvg?.let { " (${it.direction.label} ${formatPrice(it.bottomPrice)}–${formatPrice(it.topPrice)})" } ?: ""}",
+                                style = MonoCaption,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "OBs Bull/Bear: ${nearestBullOb?.let { formatPrice(it.midpoint) } ?: "--"} / ${nearestBearOb?.let { formatPrice(it.midpoint) } ?: "--"} • Supply: ${smc.supplyZones.size} • Demand: ${smc.demandZones.size}",
+                                style = MonoCaption,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = TerminalSurface,
+                        border = BorderStroke(1.dp, TerminalBorder),
+                        shape = TileShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("MTF Institutional Alignment", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                            val instTfs = (listOf(
+                                Timeframe.D1,
+                                Timeframe.H4,
+                                Timeframe.H1,
+                                Timeframe.M15,
+                                Timeframe.M5,
+                                Timeframe.M1
+                            ).filter { it in bundle.mtfSnapshots || it == entryTimeframe } + entryTimeframe).distinct()
+                            instTfs.forEach { tf ->
+                                val snap = bundle.mtfSnapshots[tf]
+                                if (snap != null) {
+                                    Text(
+                                        text = "${tf.label}: ${snap.structureState.label} • ${snap.lastStructureEvent?.type?.label ?: "No BOS/CHoCH"} • ${snap.rangePosition?.label ?: "--"} • ${snap.activeAlignedZones} zones",
+                                        style = MonoCaption,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    bundle.fibonacci?.let { fib ->
+                        FibonacciAnalysisPanel(fib = fib)
+                    }
+
+                    bundle.failedBreakout?.let { fb ->
+                        FailedBreakoutPanel(fb = fb)
+                    }
+
+                    bundle.vwap?.let { vwap ->
+                        val vwapColor = when (vwap.direction) {
+                            ModuleDirection.BULLISH -> BullEmerald
+                            ModuleDirection.BEARISH -> BearCrimson
+                            ModuleDirection.NEUTRAL -> InfoCyan
+                        }
+                        Surface(
+                            color = TerminalSurface,
+                            border = BorderStroke(1.dp, TerminalBorder),
+                            shape = TileShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Institutional VWAP", style = MaterialTheme.typography.labelMedium, color = vwapColor)
+                                if (vwap.dataQuality == ModuleDataQuality.UNAVAILABLE) {
+                                    Text(vwap.explanation, style = MonoCaption, color = TextMuted)
+                                } else {
+                                    Text(
+                                        text = "Session: ${formatPrice(vwap.sessionVwap)} (${String.format(Locale.US, "%+.2f%%", vwap.priceDistancePct)} • ${String.format(Locale.US, "%+.2fσ", vwap.sigmaDeviation)})",
+                                        style = MonoCaption,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Anchored (${vwap.anchoredLabel ?: "Pivot"}): ${vwap.anchoredVwap?.let { formatPrice(it) } ?: "--"} • ±1σ ${formatPrice(vwap.lowerBand1Sigma)}–${formatPrice(vwap.upperBand1Sigma)}",
+                                        style = MonoCaption,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    bundle.orderFlow?.let { of ->
+                        val ofColor = when {
+                            of.dataQuality == ModuleDataQuality.UNAVAILABLE || of.dataQuality == ModuleDataQuality.STALE -> TextMuted
+                            of.direction == ModuleDirection.BULLISH -> BullEmerald
+                            of.direction == ModuleDirection.BEARISH -> BearCrimson
+                            else -> InfoCyan
+                        }
+                        Surface(
+                            color = TerminalSurface,
+                            border = BorderStroke(1.dp, TerminalBorder),
+                            shape = TileShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Binance Futures Order Flow (${of.dataQuality.label})", style = MaterialTheme.typography.labelMedium, color = ofColor)
+                                Text(of.explanation, style = MonoCaption, color = TextPrimary)
+                                Text(
+                                    text = "Vol Anomaly: ${String.format(Locale.US, "%.2fx", of.volumeAnomalyRatio)} • ${of.restingVsExecutedNote}",
+                                    style = MonoCaption,
+                                    color = TextMuted
+                                )
+                            }
+                        }
+                    }
+
+                    bundle.openInterest?.let { oi ->
+                        val oiColor = when {
+                            oi.dataQuality == ModuleDataQuality.UNAVAILABLE -> TextMuted
+                            oi.direction == ModuleDirection.BULLISH -> BullEmerald
+                            oi.direction == ModuleDirection.BEARISH -> BearCrimson
+                            else -> BinanceGold
+                        }
+                        Surface(
+                            color = TerminalSurface,
+                            border = BorderStroke(1.dp, TerminalBorder),
+                            shape = TileShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Open Interest & Positioning", style = MaterialTheme.typography.labelMedium, color = oiColor)
+                                Text(oi.explanation, style = MonoCaption, color = TextPrimary)
+                                Text(oi.nonAssumptionCaveat, style = MonoCaption, color = TextMuted)
+                            }
+                        }
+                    }
+
+                    if (bundle.moduleConfirmations.isNotEmpty()) {
+                        Surface(
+                            color = TerminalSurface,
+                            border = BorderStroke(1.dp, TerminalBorder),
+                            shape = TileShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Confirmation Modules A–G (Weighted ${bundle.weightedConfirmationScore}/100)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (bundle.signalQualityFilterPassed) BullEmerald else BearCrimson
+                                )
+                                bundle.moduleConfirmations.forEach { mod ->
+                                    val modColor = when (mod.confirmationStatus) {
+                                        ConfirmationStatus.CONFIRMED -> BullEmerald
+                                        ConfirmationStatus.SUPPORTIVE -> InfoCyan
+                                        ConfirmationStatus.CONFLICTING, ConfirmationStatus.REJECTED -> BearCrimson
+                                        ConfirmationStatus.NEUTRAL -> BinanceGold
+                                        ConfirmationStatus.UNAVAILABLE -> TextMuted
+                                    }
+                                    Text(
+                                        text = "${mod.moduleId}. ${mod.moduleName}: ${mod.confirmationStatus.label} (${mod.direction.label}, ${mod.technicalScore})",
+                                        style = MonoCaption,
+                                        color = modColor
+                                    )
+                                }
+                                bundle.explanation?.let { exp ->
+                                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                                    Text(exp.tradeVerdictReason, style = MonoCaption, color = TextPrimary)
+                                    exp.conflictWarnings.forEach { w ->
+                                        Text("• $w", style = MonoCaption, color = BearCrimson)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Gate10DiagnosticPanel(
+    assessment: StructuralObstacleAssessment,
+    modifier: Modifier = Modifier
+) {
+    val (catColor, _) = when (assessment.category) {
+        ObstacleCategory.STRONG_OBSTACLE -> BearCrimson to BearCrimsonContainer
+        ObstacleCategory.MODERATE_OBSTACLE -> BinanceGold to BinanceGoldContainer
+        ObstacleCategory.WEAK_OBSTACLE -> InfoCyan to InfoCyanContainer
+        ObstacleCategory.NO_SIGNIFICANT_OBSTACLE -> BullEmerald to BullEmeraldContainer
+    }
+    val statusColor = if (assessment.passed) BullEmerald else BearCrimson
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    Surface(
+        color = DeepNavyCanvas,
+        border = BorderStroke(1.dp, catColor.copy(alpha = 0.45f)),
+        shape = TileShape,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("gate10_diagnostic_panel")
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Gate 10 • Structural Obstacle",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "${assessment.obstaclePrice?.let { formatPrice(it) } ?: "Clear"} • Wall ${assessment.wallStrengthScore}/100",
+                        style = MonoCaption,
+                        color = TextSecondary
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    V2Badge(
+                        text = assessment.category.label,
+                        fgColor = catColor,
+                        bgColor = catColor.copy(alpha = 0.14f),
+                        borderColor = catColor.copy(alpha = 0.45f)
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.padding(top = 8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        V2RecessedTile(
+                            label = "Obstacle Price",
+                            value = assessment.obstaclePrice?.let { formatPrice(it) } ?: "Clear",
+                            valueColor = if (assessment.obstaclePrice != null) catColor else BullEmerald,
+                            modifier = Modifier.weight(1f)
+                        )
+                        V2RecessedTile(
+                            label = "Distance (ATR)",
+                            value = assessment.distanceAtr?.let {
+                                "${String.format(Locale.US, "%.2f", it)}x ATR"
+                            } ?: "> 1.50x",
+                            valueColor = TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        V2RecessedTile(
+                            label = "Wall Strength",
+                            value = "${assessment.wallStrengthScore}/100",
+                            valueColor = catColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        V2RecessedTile(
+                            label = "Reactions / Age",
+                            value = if (assessment.lastReactionAgeBars != null) {
+                                "${assessment.reactionCount}x • ${assessment.lastReactionAgeBars}b"
+                            } else {
+                                "0x"
+                            },
+                            valueColor = TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        V2RecessedTile(
+                            label = "Wick / Level Vol",
+                            value = "${assessment.rejectionStrengthPct}% • ${String.format(Locale.US, "%.2f", assessment.volumeRatioAtLevel)}x",
+                            valueColor = BinanceGold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        V2RecessedTile(
+                            label = "TP1 Space / Net R",
+                            value = "${assessment.tp1SpacePct?.let { String.format(Locale.US, "%.0f%%", it) } ?: "100%+"} • ${assessment.obstacleNetRr?.let { String.format(Locale.US, "%.2fR", it) } ?: "--"}",
+                            valueColor = if ((assessment.obstacleNetRr ?: 99.0) >= 1.05) BullEmerald else BearCrimson,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    val htfText = if (assessment.htfConfluence.isEmpty()) {
+                        "Entry TF only (no 1H/4H/1D S&R overlap)"
+                    } else {
+                        "HTF S&R Confluence: ${assessment.htfConfluence.joinToString(" • ") { it.label }}"
+                    }
+                    Text(
+                        text = htfText,
+                        style = MonoCaption,
+                        color = if (assessment.htfConfluence.isEmpty()) TextMuted else InfoCyan
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Surface(
+                        color = ObsidianBg,
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f)),
+                        shape = TileShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "${if (assessment.passed) "PASSED" else "REJECTED"}: ${assessment.reason}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (assessment.passed) TextSecondary else BearCrimson,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BacktestResultSheet(
+    state: BacktestUiState,
+    onDismiss: () -> Unit
+) {
+    if (state is BacktestUiState.Idle) return
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = null,
+        containerColor = ObsidianBg,
+        contentColor = TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            val subtitle = when (state) {
+                is BacktestUiState.Result -> {
+                    val r = state.report
+                    "Causal Historical Backtest — ${r.symbol} (${r.timeframe.label}) • ${r.barsTested} bars • ${r.totalTrades} confirmed trades"
+                }
+                is BacktestUiState.Running -> "Simulating ${state.symbol} across 15m/1H/4H/1D history with fees & slippage..."
+                is BacktestUiState.Error -> "Backtest failed"
+                BacktestUiState.Idle -> null
+            }
+
+            V2SheetTopBar(
+                title = "Backtest",
+                subtitle = subtitle,
+                onDismiss = onDismiss
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            when (state) {
+                is BacktestUiState.Running -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = BinanceGold)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Running out-of-sample causal simulation...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+                is BacktestUiState.Error -> {
+                    Surface(
+                        color = BearCrimsonContainer,
+                        border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.5f)),
+                        shape = CardShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = BearCrimson,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+                is BacktestUiState.Result -> {
+                    BacktestReportBody(report = state.report)
+                }
+                BacktestUiState.Idle -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun BacktestReportBody(report: BacktestReport) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 560.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V2RecessedTile("TOTAL TRADES", "${report.totalTrades}", TextPrimary, Modifier.weight(1f))
+                    V2RecessedTile("WIN RATE", "${String.format(Locale.US, "%.1f", report.winRatePct)}%", BullEmerald, Modifier.weight(1f))
+                    V2RecessedTile("PROFIT FACTOR", String.format(Locale.US, "%.2f", report.profitFactor), BinanceGold, Modifier.weight(1f))
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val pnlColor = if (report.netProfitUsd >= 0) BullEmerald else BearCrimson
+                    V2RecessedTile(
+                        "NET PROFIT",
+                        "${if (report.netProfitPct >= 0) "+" else ""}${String.format(Locale.US, "%.1f", report.netProfitPct)}%",
+                        pnlColor,
+                        Modifier.weight(1f)
+                    )
+                    V2RecessedTile(
+                        "EXPECTANCY",
+                        "${String.format(Locale.US, "%.2f", report.expectancyR)}R",
+                        pnlColor,
+                        Modifier.weight(1f)
+                    )
+                    V2RecessedTile(
+                        "MAX DD",
+                        "-${String.format(Locale.US, "%.1f", kotlin.math.abs(report.maxDrawdownPct))}%",
+                        BearCrimson,
+                        Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        item {
+            Surface(
+                color = TerminalSurface,
+                border = BorderStroke(1.dp, TerminalBorder),
+                shape = CardShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(13.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Direction & Avg R", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text(
+                            text = "Avg ${String.format(Locale.US, "%.2f", report.avgRMultiple)}R",
+                            style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                            color = BinanceGold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    BacktestKvRow(
+                        badgeText = "LONG",
+                        badgeColor = BullEmerald,
+                        leftLabel = "${report.longStats.trades} trades · ${String.format(Locale.US, "%.1f", report.longStats.winRatePct)}% win",
+                        rightVal = "${if (report.longStats.avgRMultiple >= 0) "+" else ""}${String.format(Locale.US, "%.2f", report.longStats.avgRMultiple)}R",
+                        rightColor = if (report.longStats.avgRMultiple >= 0) BullEmerald else BearCrimson
+                    )
+                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+                    BacktestKvRow(
+                        badgeText = "SHORT",
+                        badgeColor = BearCrimson,
+                        leftLabel = "${report.shortStats.trades} trades · ${String.format(Locale.US, "%.1f", report.shortStats.winRatePct)}% win",
+                        rightVal = "${if (report.shortStats.avgRMultiple >= 0) "+" else ""}${String.format(Locale.US, "%.2f", report.shortStats.avgRMultiple)}R",
+                        rightColor = if (report.shortStats.avgRMultiple >= 0) BullEmerald else BearCrimson
+                    )
+                }
+            }
+        }
+
+        item {
+            Surface(
+                color = TerminalSurface,
+                border = BorderStroke(1.dp, TerminalBorder),
+                shape = CardShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(13.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Chronological Splits", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        V2Badge("NO LOOK-AHEAD", TextSecondary, TerminalSurfaceHigh, TerminalBorder)
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    report.splitStats.forEachIndexed { i, seg ->
+                        SegmentKvRow(seg)
+                        if (i < report.splitStats.lastIndex) {
+                            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                color = TerminalSurface,
+                border = BorderStroke(1.dp, TerminalBorder),
+                shape = CardShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(13.dp)) {
+                    Text("Regime & Volatility Performance", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    report.regimeStats.forEachIndexed { i, seg ->
+                        SegmentKvRow(seg)
+                        if (i < report.regimeStats.lastIndex) {
+                            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BacktestKvRow(
+    badgeText: String,
+    badgeColor: Color,
+    leftLabel: String,
+    rightVal: String,
+    rightColor: Color
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            V2Badge(badgeText, badgeColor, badgeColor.copy(alpha = 0.14f), badgeColor.copy(alpha = 0.4f))
+            Text(leftLabel, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        }
+        Text(
+            text = rightVal,
+            style = MonoMetric.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+            color = rightColor
+        )
+    }
+}
+
+@Composable
+private fun SegmentKvRow(seg: BacktestSegmentStats) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = seg.label,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = TextSecondary,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = buildAnnotatedString {
+                withStyle(SpanStyle(color = TextPrimary)) {
+                    append("${seg.trades}t · WR ${String.format(Locale.US, "%.0f", seg.winRatePct)}% · ")
+                }
+                withStyle(
+                    SpanStyle(
+                        color = if (seg.avgRMultiple >= 0) BullEmerald else BearCrimson,
+                        fontWeight = FontWeight.Bold
+                    )
+                ) {
+                    append("${if (seg.avgRMultiple >= 0) "+" else ""}${String.format(Locale.US, "%.2f", seg.avgRMultiple)}R")
+                }
+            },
+            style = MonoCaption.copy(fontSize = 12.sp)
+        )
+    }
+}

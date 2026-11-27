@@ -1,0 +1,287 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AlertPreferences
+import com.example.model.BotConfig
+import com.example.model.MtfProfile
+import com.example.model.ScannerUniverse
+import com.example.model.SignalAlertRule
+import com.example.model.Timeframe
+import com.example.model.TriggeredAlertEvent
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.botDataStore: DataStore<Preferences> by preferencesDataStore(name = "futures_bot_prefs")
+
+class BotPreferencesStore(private val context: Context) {
+
+    private val moshi: Moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+
+    private val rulesListType = Types.newParameterizedType(List::class.java, SignalAlertRule::class.java)
+    private val rulesAdapter = moshi.adapter<List<SignalAlertRule>>(rulesListType)
+
+    private val eventsListType = Types.newParameterizedType(List::class.java, TriggeredAlertEvent::class.java)
+    private val eventsAdapter = moshi.adapter<List<TriggeredAlertEvent>>(eventsListType)
+
+    private val cooldownsMapType = Types.newParameterizedType(
+        Map::class.java,
+        String::class.java,
+        java.lang.Long::class.java
+    )
+    private val cooldownsAdapter = moshi.adapter<Map<String, Long>>(cooldownsMapType)
+
+    private object Keys {
+        val SELECTED_SYMBOL = stringPreferencesKey("selected_symbol")
+        val TIMEFRAME = stringPreferencesKey("timeframe")
+        val ANALYSIS_MODE = stringPreferencesKey("analysis_mode")
+        val SCANNER_UNIVERSE = stringPreferencesKey("scanner_universe")
+        val AUTO_SCAN_ENABLED = booleanPreferencesKey("auto_scan_enabled")
+        val SCAN_INTERVAL_SEC = intPreferencesKey("scan_interval_sec")
+        val MIN_CONFIDENCE_PCT = intPreferencesKey("min_confidence_pct")
+        val HA_SCORE_THRESHOLD = intPreferencesKey("ha_score_threshold")
+        val MIN_NET_RR = doublePreferencesKey("min_net_rr")
+        val TAKER_FEE_PCT = doublePreferencesKey("taker_fee_pct")
+        val SLIPPAGE_PCT = doublePreferencesKey("slippage_pct")
+        val FUNDING_COST_PCT = doublePreferencesKey("funding_cost_pct")
+        val HA_COOLDOWN_MIN = intPreferencesKey("ha_cooldown_min")
+        val HA_EXPIRATION_BARS = intPreferencesKey("ha_expiration_bars")
+        val BACKTEST_MAX_HOLD_HOURS = intPreferencesKey("backtest_max_hold_hours")
+        val ACCOUNT_EQUITY_USD = doublePreferencesKey("account_equity_usd")
+        val RISK_PER_TRADE_PCT = doublePreferencesKey("risk_per_trade_pct")
+        val LEVERAGE = intPreferencesKey("leverage")
+        val ATR_SL_MULTIPLIER = doublePreferencesKey("atr_sl_multiplier")
+        val SHOW_EMA = booleanPreferencesKey("show_ema")
+        val SHOW_BOLLINGER = booleanPreferencesKey("show_bollinger")
+        val SHOW_SR = booleanPreferencesKey("show_sr")
+        val SHOW_TRADE_PLAN = booleanPreferencesKey("show_trade_plan")
+        val SHOW_VOLUME = booleanPreferencesKey("show_volume")
+        val WATCHLIST = stringPreferencesKey("watchlist")
+        val MTF_PROFILE = stringPreferencesKey("mtf_profile")
+        val MTF_MAIN_TREND_TF = stringPreferencesKey("mtf_main_trend_tf")
+        val MTF_STRUCTURE_TF = stringPreferencesKey("mtf_structure_tf")
+        val MTF_ENTRY_TF = stringPreferencesKey("mtf_entry_tf")
+        val MTF_OPTIONAL_TIMING_ENABLED = booleanPreferencesKey("mtf_optional_timing_enabled")
+        val MTF_TIMING_TF = stringPreferencesKey("mtf_timing_tf")
+
+        val SMART_RISK_ENABLED = booleanPreferencesKey("smart_risk_enabled")
+        val AUTO_BREAK_EVEN_ENABLED = booleanPreferencesKey("auto_break_even_enabled")
+        val BREAK_EVEN_TRIGGER_R = doublePreferencesKey("break_even_trigger_r")
+        val TRAILING_SL_ENABLED = booleanPreferencesKey("trailing_sl_enabled")
+        val TRAILING_SL_ATR_MULTIPLIER = doublePreferencesKey("trailing_sl_atr_multiplier")
+        val PROFIT_LOCK_FLOOR_ENABLED = booleanPreferencesKey("profit_lock_floor_enabled")
+        val PROFIT_LOCK_TRIGGER_R = doublePreferencesKey("profit_lock_trigger_r")
+        val PROFIT_LOCK_FLOOR_PCT = doublePreferencesKey("profit_lock_floor_pct")
+        val TRAILING_STOP_TYPE = stringPreferencesKey("trailing_stop_type")
+        val PARTIAL_TP_ENABLED = booleanPreferencesKey("partial_tp_enabled")
+        val TP1_ALLOCATION_PCT = doublePreferencesKey("tp1_allocation_pct")
+        val TP2_ALLOCATION_PCT = doublePreferencesKey("tp2_allocation_pct")
+        val TP3_ALLOCATION_PCT = doublePreferencesKey("tp3_allocation_pct")
+
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val AUTO_WATCHLIST_ALERTS = booleanPreferencesKey("auto_watchlist_alerts")
+        val STRONG_SIGNALS_ONLY = booleanPreferencesKey("strong_signals_only")
+        val ALERT_COOLDOWN_MIN = intPreferencesKey("alert_cooldown_min")
+        val BACKGROUND_MONITOR_ACTIVE = booleanPreferencesKey("background_monitor_active")
+        val ALERT_RULES_JSON = stringPreferencesKey("alert_rules_json")
+        val TRIGGERED_ALERTS_JSON = stringPreferencesKey("triggered_alerts_json")
+        val ALERT_COOLDOWNS_JSON = stringPreferencesKey("alert_cooldowns_json")
+    }
+
+    val configFlow: Flow<BotConfig> = context.botDataStore.data.map { prefs ->
+        parseConfig(prefs)
+    }
+
+    val alertPreferencesFlow: Flow<AlertPreferences> = context.botDataStore.data.map { prefs ->
+        parseAlertPrefs(prefs)
+    }
+
+    val alertRulesFlow: Flow<List<SignalAlertRule>> = context.botDataStore.data.map { prefs ->
+        val raw = prefs[Keys.ALERT_RULES_JSON]
+        if (raw.isNullOrBlank()) emptyList()
+        else runCatching { rulesAdapter.fromJson(raw) }.getOrNull().orEmpty()
+    }
+
+    val triggeredAlertsFlow: Flow<List<TriggeredAlertEvent>> = context.botDataStore.data.map { prefs ->
+        val raw = prefs[Keys.TRIGGERED_ALERTS_JSON]
+        if (raw.isNullOrBlank()) emptyList()
+        else runCatching { eventsAdapter.fromJson(raw) }.getOrNull().orEmpty()
+    }
+
+    val cooldownsFlow: Flow<Map<String, Long>> = context.botDataStore.data.map { prefs ->
+        val raw = prefs[Keys.ALERT_COOLDOWNS_JSON]
+        if (raw.isNullOrBlank()) emptyMap()
+        else runCatching { cooldownsAdapter.fromJson(raw) }.getOrNull().orEmpty()
+    }
+
+    private fun parseConfig(prefs: Preferences): BotConfig {
+        val rawWatchlist = prefs[Keys.WATCHLIST]
+        val parsedWatchlist = if (!rawWatchlist.isNullOrBlank()) {
+            rawWatchlist.split(",").map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
+        } else {
+            BotConfig.DEFAULT_WATCHLIST
+        }
+
+        return BotConfig(
+            selectedSymbol = prefs[Keys.SELECTED_SYMBOL] ?: "BTCUSDT",
+            timeframe = Timeframe.fromCode(prefs[Keys.TIMEFRAME] ?: "15m"),
+            analysisMode = com.example.model.AnalysisMode.fromName(prefs[Keys.ANALYSIS_MODE]),
+            scannerUniverse = ScannerUniverse.fromName(prefs[Keys.SCANNER_UNIVERSE]),
+            autoScanEnabled = prefs[Keys.AUTO_SCAN_ENABLED] ?: true,
+            scanIntervalSeconds = prefs[Keys.SCAN_INTERVAL_SEC] ?: 20,
+            minConfidencePct = prefs[Keys.MIN_CONFIDENCE_PCT] ?: 55,
+            highAccuracyScoreThreshold = prefs[Keys.HA_SCORE_THRESHOLD] ?: 80,
+            minNetRiskRewardRatio = prefs[Keys.MIN_NET_RR] ?: 1.5,
+            takerFeeRatePct = prefs[Keys.TAKER_FEE_PCT] ?: 0.05,
+            slippagePct = prefs[Keys.SLIPPAGE_PCT] ?: 0.03,
+            estimatedFundingCostPct = prefs[Keys.FUNDING_COST_PCT] ?: 0.01,
+            signalCooldownMinutes = prefs[Keys.HA_COOLDOWN_MIN] ?: 30,
+            signalExpirationBars = prefs[Keys.HA_EXPIRATION_BARS] ?: 4,
+            backtestMaxHoldHours = prefs[Keys.BACKTEST_MAX_HOLD_HOURS] ?: 24,
+            accountEquityUsd = prefs[Keys.ACCOUNT_EQUITY_USD] ?: 2500.0,
+            riskPerTradePct = prefs[Keys.RISK_PER_TRADE_PCT] ?: 1.5,
+            leverage = prefs[Keys.LEVERAGE] ?: 10,
+            atrSlMultiplier = prefs[Keys.ATR_SL_MULTIPLIER] ?: 1.5,
+            showEma = prefs[Keys.SHOW_EMA] ?: true,
+            showBollinger = prefs[Keys.SHOW_BOLLINGER] ?: true,
+            showSupportResistance = prefs[Keys.SHOW_SR] ?: true,
+            showTradePlan = prefs[Keys.SHOW_TRADE_PLAN] ?: true,
+            showVolume = prefs[Keys.SHOW_VOLUME] ?: true,
+            watchlist = parsedWatchlist.ifEmpty { BotConfig.DEFAULT_WATCHLIST },
+            mtfProfile = MtfProfile.fromName(prefs[Keys.MTF_PROFILE]),
+            mtfMainTrendTimeframe = Timeframe.fromCode(prefs[Keys.MTF_MAIN_TREND_TF] ?: Timeframe.H1.code),
+            mtfStructureTimeframe = Timeframe.fromCode(prefs[Keys.MTF_STRUCTURE_TF] ?: Timeframe.M15.code),
+            mtfEntryTimeframe = Timeframe.fromCode(prefs[Keys.MTF_ENTRY_TF] ?: Timeframe.M5.code),
+            mtfOptionalTimingEnabled = prefs[Keys.MTF_OPTIONAL_TIMING_ENABLED] ?: false,
+            mtfTimingTimeframe = Timeframe.fromCode(prefs[Keys.MTF_TIMING_TF] ?: Timeframe.M1.code),
+            smartRiskManagementEnabled = prefs[Keys.SMART_RISK_ENABLED] ?: true,
+            autoBreakEvenEnabled = prefs[Keys.AUTO_BREAK_EVEN_ENABLED] ?: true,
+            breakEvenTriggerR = prefs[Keys.BREAK_EVEN_TRIGGER_R] ?: 1.0,
+            trailingSlEnabled = prefs[Keys.TRAILING_SL_ENABLED] ?: true,
+            trailingSlAtrMultiplier = prefs[Keys.TRAILING_SL_ATR_MULTIPLIER] ?: 2.0,
+            profitLockFloorEnabled = prefs[Keys.PROFIT_LOCK_FLOOR_ENABLED] ?: true,
+            profitLockTriggerR = prefs[Keys.PROFIT_LOCK_TRIGGER_R] ?: 1.5,
+            profitLockFloorPct = prefs[Keys.PROFIT_LOCK_FLOOR_PCT] ?: 50.0,
+            trailingStopType = prefs[Keys.TRAILING_STOP_TYPE]?.let { runCatching { com.example.model.TrailingStopType.valueOf(it) }.getOrNull() } ?: com.example.model.TrailingStopType.ATR_AND_SWING,
+            partialTpEnabled = prefs[Keys.PARTIAL_TP_ENABLED] ?: true,
+            tp1AllocationPct = prefs[Keys.TP1_ALLOCATION_PCT] ?: 40.0,
+            tp2AllocationPct = prefs[Keys.TP2_ALLOCATION_PCT] ?: 40.0,
+            tp3AllocationPct = prefs[Keys.TP3_ALLOCATION_PCT] ?: 20.0
+        )
+    }
+
+    private fun parseAlertPrefs(prefs: Preferences): AlertPreferences = AlertPreferences(
+        notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+        autoWatchlistAlerts = prefs[Keys.AUTO_WATCHLIST_ALERTS] ?: true,
+        strongSignalsOnly = prefs[Keys.STRONG_SIGNALS_ONLY] ?: false,
+        cooldownMinutes = prefs[Keys.ALERT_COOLDOWN_MIN] ?: 15,
+        backgroundMonitorActive = prefs[Keys.BACKGROUND_MONITOR_ACTIVE] ?: false
+    )
+
+    suspend fun updateConfig(transform: (BotConfig) -> BotConfig) {
+        context.botDataStore.edit { prefs ->
+            val current = parseConfig(prefs)
+            val updated = transform(current)
+            prefs[Keys.SELECTED_SYMBOL] = updated.selectedSymbol
+            prefs[Keys.TIMEFRAME] = updated.timeframe.code
+            prefs[Keys.ANALYSIS_MODE] = updated.analysisMode.name
+            prefs[Keys.SCANNER_UNIVERSE] = updated.scannerUniverse.name
+            prefs[Keys.AUTO_SCAN_ENABLED] = updated.autoScanEnabled
+            prefs[Keys.SCAN_INTERVAL_SEC] = updated.scanIntervalSeconds
+            prefs[Keys.MIN_CONFIDENCE_PCT] = updated.minConfidencePct
+            prefs[Keys.HA_SCORE_THRESHOLD] = updated.highAccuracyScoreThreshold
+            prefs[Keys.MIN_NET_RR] = updated.minNetRiskRewardRatio
+            prefs[Keys.TAKER_FEE_PCT] = updated.takerFeeRatePct
+            prefs[Keys.SLIPPAGE_PCT] = updated.slippagePct
+            prefs[Keys.FUNDING_COST_PCT] = updated.estimatedFundingCostPct
+            prefs[Keys.HA_COOLDOWN_MIN] = updated.signalCooldownMinutes
+            prefs[Keys.HA_EXPIRATION_BARS] = updated.signalExpirationBars
+            prefs[Keys.BACKTEST_MAX_HOLD_HOURS] = updated.backtestMaxHoldHours
+            prefs[Keys.ACCOUNT_EQUITY_USD] = updated.accountEquityUsd
+            prefs[Keys.RISK_PER_TRADE_PCT] = updated.riskPerTradePct
+            prefs[Keys.LEVERAGE] = updated.leverage
+            prefs[Keys.ATR_SL_MULTIPLIER] = updated.atrSlMultiplier
+            prefs[Keys.SHOW_EMA] = updated.showEma
+            prefs[Keys.SHOW_BOLLINGER] = updated.showBollinger
+            prefs[Keys.SHOW_SR] = updated.showSupportResistance
+            prefs[Keys.SHOW_TRADE_PLAN] = updated.showTradePlan
+            prefs[Keys.SHOW_VOLUME] = updated.showVolume
+            prefs[Keys.WATCHLIST] = updated.watchlist.joinToString(",")
+            prefs[Keys.MTF_PROFILE] = updated.mtfProfile.name
+            prefs[Keys.MTF_MAIN_TREND_TF] = updated.mtfMainTrendTimeframe.code
+            prefs[Keys.MTF_STRUCTURE_TF] = updated.mtfStructureTimeframe.code
+            prefs[Keys.MTF_ENTRY_TF] = updated.mtfEntryTimeframe.code
+            prefs[Keys.MTF_OPTIONAL_TIMING_ENABLED] = updated.mtfOptionalTimingEnabled
+            prefs[Keys.MTF_TIMING_TF] = updated.mtfTimingTimeframe.code
+            prefs[Keys.SMART_RISK_ENABLED] = updated.smartRiskManagementEnabled
+            prefs[Keys.AUTO_BREAK_EVEN_ENABLED] = updated.autoBreakEvenEnabled
+            prefs[Keys.BREAK_EVEN_TRIGGER_R] = updated.breakEvenTriggerR
+            prefs[Keys.TRAILING_SL_ENABLED] = updated.trailingSlEnabled
+            prefs[Keys.TRAILING_SL_ATR_MULTIPLIER] = updated.trailingSlAtrMultiplier
+            prefs[Keys.PROFIT_LOCK_FLOOR_ENABLED] = updated.profitLockFloorEnabled
+            prefs[Keys.PROFIT_LOCK_TRIGGER_R] = updated.profitLockTriggerR
+            prefs[Keys.PROFIT_LOCK_FLOOR_PCT] = updated.profitLockFloorPct
+            prefs[Keys.TRAILING_STOP_TYPE] = updated.trailingStopType.name
+            prefs[Keys.PARTIAL_TP_ENABLED] = updated.partialTpEnabled
+            prefs[Keys.TP1_ALLOCATION_PCT] = updated.tp1AllocationPct
+            prefs[Keys.TP2_ALLOCATION_PCT] = updated.tp2AllocationPct
+            prefs[Keys.TP3_ALLOCATION_PCT] = updated.tp3AllocationPct
+        }
+    }
+
+    suspend fun updateAlertPreferences(transform: (AlertPreferences) -> AlertPreferences) {
+        context.botDataStore.edit { prefs ->
+            val updated = transform(parseAlertPrefs(prefs))
+            prefs[Keys.NOTIFICATIONS_ENABLED] = updated.notificationsEnabled
+            prefs[Keys.AUTO_WATCHLIST_ALERTS] = updated.autoWatchlistAlerts
+            prefs[Keys.STRONG_SIGNALS_ONLY] = updated.strongSignalsOnly
+            prefs[Keys.ALERT_COOLDOWN_MIN] = updated.cooldownMinutes
+            prefs[Keys.BACKGROUND_MONITOR_ACTIVE] = updated.backgroundMonitorActive
+        }
+    }
+
+    suspend fun updateAlertRules(transform: (List<SignalAlertRule>) -> List<SignalAlertRule>) {
+        context.botDataStore.edit { prefs ->
+            val raw = prefs[Keys.ALERT_RULES_JSON]
+            val current = if (raw.isNullOrBlank()) emptyList()
+            else runCatching { rulesAdapter.fromJson(raw) }.getOrNull().orEmpty()
+            val updated = transform(current)
+            prefs[Keys.ALERT_RULES_JSON] = rulesAdapter.toJson(updated)
+        }
+    }
+
+    suspend fun appendTriggeredAlerts(newEvents: List<TriggeredAlertEvent>) {
+        if (newEvents.isEmpty()) return
+        context.botDataStore.edit { prefs ->
+            val raw = prefs[Keys.TRIGGERED_ALERTS_JSON]
+            val current = if (raw.isNullOrBlank()) emptyList()
+            else runCatching { eventsAdapter.fromJson(raw) }.getOrNull().orEmpty()
+            val combined = (newEvents.sortedByDescending { it.triggeredAtMillis } + current).take(50)
+            prefs[Keys.TRIGGERED_ALERTS_JSON] = eventsAdapter.toJson(combined)
+        }
+    }
+
+    suspend fun clearTriggeredAlerts() {
+        context.botDataStore.edit { prefs ->
+            prefs[Keys.TRIGGERED_ALERTS_JSON] = "[]"
+        }
+    }
+
+    suspend fun saveCooldowns(cooldowns: Map<String, Long>) {
+        context.botDataStore.edit { prefs ->
+            prefs[Keys.ALERT_COOLDOWNS_JSON] = cooldownsAdapter.toJson(cooldowns)
+        }
+    }
+}

@@ -1,0 +1,293 @@
+package com.example.model
+
+enum class TrendBias(val label: String) {
+    STRONG_BULLISH("Strong Bullish"),
+    BULLISH("Bullish"),
+    NEUTRAL("Neutral"),
+    BEARISH("Bearish"),
+    STRONG_BEARISH("Strong Bearish");
+
+    val isBullish: Boolean get() = this == STRONG_BULLISH || this == BULLISH
+    val isBearish: Boolean get() = this == STRONG_BEARISH || this == BEARISH
+}
+
+enum class MarketStructureState(val label: String) {
+    UPTREND_HH_HL("HH / HL Uptrend"),
+    DOWNTREND_LH_LL("LH / LL Downtrend"),
+    TRANSITION("Structural Transition"),
+    RANGING("Range / Chop")
+}
+
+enum class BreakoutDirection(val label: String) {
+    BULLISH("Bullish"),
+    BEARISH("Bearish"),
+    NONE("None")
+}
+
+enum class CandlePatternType(val label: String) {
+    BULLISH_ENGULFING("Bullish Engulfing"),
+    BEARISH_ENGULFING("Bearish Engulfing"),
+    BULLISH_PIN_BAR("Bullish Pin Bar"),
+    BEARISH_PIN_BAR("Bearish Pin Bar"),
+    STRONG_BULL_MARUBOZU("Bullish Momentum Candle"),
+    STRONG_BEAR_MARUBOZU("Bearish Momentum Candle"),
+    NONE("None")
+}
+
+enum class SrReactionType(val label: String) {
+    SUPPORT_BOUNCE("Support Bounce"),
+    RESISTANCE_REJECTION("Resistance Rejection"),
+    NONE("None")
+}
+
+enum class SignalQuality(val label: String) {
+    ELITE("ELITE (90+)"),
+    HIGH("HIGH (80-89)"),
+    MODERATE("MODERATE"),
+    LOW("LOW"),
+    NONE("NO TRADE")
+}
+
+enum class HighAccuracySignalState(val label: String) {
+    PENDING("PENDING"),
+    CONFIRMED("CONFIRMED"),
+    INVALIDATED("INVALIDATED"),
+    EXPIRED("EXPIRED")
+}
+
+enum class HighAccuracyDecision(val label: String, val shortLabel: String) {
+    CONFIRMED_LONG("CONFIRMED LONG", "CONF. LONG"),
+    CONFIRMED_SHORT("CONFIRMED SHORT", "CONF. SHORT"),
+    NO_TRADE("NO TRADE", "NO TRADE")
+}
+
+data class DataValidationResult(
+    val isValid: Boolean,
+    val symbol: String,
+    val timeframe: Timeframe,
+    val closedCandles: List<Candle>,
+    val latestClosedCandleTimeMillis: Long?,
+    val issues: List<String>,
+    val droppedUnclosedCandle: Boolean,
+    val isMirrorFallback: Boolean
+)
+
+data class TimeframeTrendStatus(
+    val timeframe: Timeframe,
+    val roleLabel: String,
+    val trend: TrendBias,
+    val ema9: Double,
+    val ema21: Double,
+    val ema50: Double,
+    val ema200: Double?,
+    val adx14: Double,
+    val plusDi: Double,
+    val minusDi: Double,
+    val rsi14: Double,
+    val macdHist: Double,
+    val atr14: Double,
+    val marketStructure: MarketStructureState,
+    val closedAtMillis: Long
+)
+
+enum class ObstacleCategory(val label: String) {
+    STRONG_OBSTACLE("STRONG OBSTACLE"),
+    MODERATE_OBSTACLE("MODERATE OBSTACLE"),
+    WEAK_OBSTACLE("WEAK OBSTACLE"),
+    NO_SIGNIFICANT_OBSTACLE("NO SIGNIFICANT OBSTACLE")
+}
+
+data class StructuralLevel(
+    val price: Double,
+    val isResistance: Boolean,
+    val reactionCount: Int,
+    val weightedReactions: Double,
+    val lastReactionAgeBars: Int,
+    val invalidationCount: Int,
+    val isInvalidated: Boolean,
+    val rejectionStrength: Double,
+    val volumeRatioAtLevel: Double,
+    val sourceTimeframe: Timeframe
+)
+
+data class StructuralObstacleAssessment(
+    val category: ObstacleCategory,
+    val obstaclePrice: Double?,
+    val distanceAtr: Double?,
+    val distancePct: Double?,
+    val wallStrengthScore: Int,
+    val threatIndex: Int,
+    val reactionCount: Int,
+    val lastReactionAgeBars: Int?,
+    val rejectionStrengthPct: Int,
+    val volumeRatioAtLevel: Double,
+    val htfConfluence: List<Timeframe>,
+    val tp1SpacePct: Double?,
+    val obstacleNetRr: Double?,
+    val passed: Boolean,
+    val reason: String
+)
+
+data class PriceActionSetup(
+    val confirmedBreakout: BreakoutDirection,
+    val breakoutRetest: BreakoutDirection,
+    val structure: MarketStructureState,
+    val candlePattern: CandlePatternType,
+    val srReaction: SrReactionType,
+    val swingHighs: List<Double>,
+    val swingLows: List<Double>,
+    val details: List<String>,
+    val resistanceLevels: List<StructuralLevel> = emptyList(),
+    val supportLevels: List<StructuralLevel> = emptyList()
+)
+
+data class SignalGateResult(
+    val gateNumber: Int,
+    val name: String,
+    val passed: Boolean,
+    val reason: String
+)
+
+data class CategoryScore(
+    val category: String,
+    val score: Int,
+    val maxScore: Int,
+    val detail: String
+)
+
+data class NetTradePlan(
+    val direction: HighAccuracyDecision,
+    val entryPrice: Double,
+    val stopLoss: Double,
+    val takeProfit1: Double,
+    val takeProfit2: Double,
+    val takeProfit3: Double,
+    val positionSizeUnits: Double,
+    val notionalUsd: Double,
+    val requiredMarginUsd: Double,
+    val estLiquidationPrice: Double,
+    val estLiquidationDistancePct: Double,
+    val grossRiskRewardTp1: Double,
+    val grossRiskRewardTp2: Double,
+    val netRiskRewardTp1: Double,
+    val netRiskRewardTp2: Double,
+    val roundTripFeeAndSlippagePct: Double,
+    val estimatedFundingCostPct: Double,
+    val netRiskDollar: Double
+)
+
+data class CalibrationBucket(
+    val minScore: Int,
+    val maxScore: Int,
+    val totalTrades: Int,
+    val wins: Int,
+    val calibratedProbabilityPct: Int
+)
+
+data class HighAccuracyEvaluation(
+    val symbol: String,
+    val entryTimeframe: Timeframe,
+    val mode: AnalysisMode,
+    val decision: HighAccuracyDecision,
+    val signalState: HighAccuracySignalState,
+    val confluenceScore: Int,
+    val scoreThreshold: Int,
+    val signalQuality: SignalQuality,
+    val calibratedWinProbabilityPct: Int?,
+    val calibrationSampleNote: String,
+    val categoryScores: List<CategoryScore>,
+    val mtfStatuses: Map<Timeframe, TimeframeTrendStatus>,
+    val priceAction: PriceActionSetup,
+    val gates: List<SignalGateResult>,
+    val rejectionReasons: List<String>,
+    val netTradePlan: NetTradePlan?,
+    val candleConfirmationTimeMillis: Long,
+    val expiresAtMillis: Long,
+    val adx14: Double,
+    val bbWidthPct: Double,
+    val volumeRatio: Double,
+    val evaluatedAtMillis: Long,
+    val obstacleAssessment: StructuralObstacleAssessment? = null,
+    val institutionalAnalysis: InstitutionalAnalysisBundle? = null,
+    val calibrationSampleCount: Int = 0,
+    val spotFallbackBlocked: Boolean = false,
+    val signalId: String? = null,
+    val invalidationReason: String? = null,
+    val invalidatedAtMillis: Long? = null
+)
+
+enum class BacktestRegime(val label: String) {
+    BULL_MARKET("Bull Market"),
+    BEAR_MARKET("Bear Market"),
+    SIDEWAYS_MARKET("Sideways"),
+    HIGH_VOLATILITY("High Volatility"),
+    LOW_VOLATILITY("Low Volatility")
+}
+
+enum class BacktestSplit(val label: String) {
+    TRAINING("Training (50%)"),
+    VALIDATION("Validation (25%)"),
+    OUT_OF_SAMPLE("Out-of-Sample (25%)")
+}
+
+enum class BacktestExitReason(val label: String) {
+    TAKE_PROFIT_2("TP2 (2.5R)"),
+    TAKE_PROFIT_1("TP1 (1.5R)"),
+    STOP_LOSS("Stop Loss"),
+    TIME_EXPIRY("Expired")
+}
+
+data class BacktestTrade(
+    val symbol: String,
+    val timeframe: Timeframe,
+    val direction: HighAccuracyDecision,
+    val entryTimeMillis: Long,
+    val exitTimeMillis: Long,
+    val entryPrice: Double,
+    val exitPrice: Double,
+    val stopLoss: Double,
+    val takeProfit1: Double,
+    val takeProfit2: Double,
+    val confluenceScore: Int,
+    val netPnlUsd: Double,
+    val rMultiple: Double,
+    val exitReason: BacktestExitReason,
+    val regime: BacktestRegime,
+    val volatilityRegime: BacktestRegime,
+    val split: BacktestSplit
+)
+
+data class BacktestSegmentStats(
+    val label: String,
+    val trades: Int,
+    val winRatePct: Double,
+    val profitFactor: Double,
+    val netProfitUsd: Double,
+    val expectancyR: Double,
+    val avgRMultiple: Double
+)
+
+data class BacktestReport(
+    val symbol: String,
+    val timeframe: Timeframe,
+    val barsTested: Int,
+    val startTimeMillis: Long,
+    val endTimeMillis: Long,
+    val totalTrades: Int,
+    val winRatePct: Double,
+    val profitFactor: Double,
+    val netProfitUsd: Double,
+    val netProfitPct: Double,
+    val expectancyUsd: Double,
+    val expectancyR: Double,
+    val maxDrawdownUsd: Double,
+    val maxDrawdownPct: Double,
+    val avgRMultiple: Double,
+    val longStats: BacktestSegmentStats,
+    val shortStats: BacktestSegmentStats,
+    val regimeStats: List<BacktestSegmentStats>,
+    val splitStats: List<BacktestSegmentStats>,
+    val timeframeStats: List<BacktestSegmentStats>,
+    val calibrationBuckets: List<CalibrationBucket>,
+    val trades: List<BacktestTrade>
+)

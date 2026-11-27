@@ -1,0 +1,1094 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AutoGraph
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.filled.TrackChanges
+import androidx.compose.material.icons.filled.TrendingDown
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.SupabaseAuthState
+import com.example.model.AnalysisFactor
+import com.example.model.BotConfig
+import com.example.model.ChartAnalysis
+import com.example.model.HighAccuracyEvaluation
+import com.example.model.MarketFeedSource
+import com.example.model.OscillatorType
+import com.example.model.PerpContractInfo
+import com.example.model.SignalDirection
+import com.example.model.Timeframe
+import com.example.model.TrackedTradeRecord
+import com.example.model.TrackingConnectionStatus
+import com.example.model.TradeEntryMethod
+import com.example.model.TradeNotificationPreferences
+import com.example.model.TradePriceSource
+import com.example.model.TrendReversalAnalysis
+import com.example.ui.BacktestUiState
+import com.example.ui.ChartUiState
+import com.example.ui.components.ActiveTradesSection
+import com.example.ui.components.BacktestResultSheet
+import com.example.ui.components.ConfluenceMeter
+import com.example.ui.components.HighAccuracyChecklistCard
+import com.example.ui.components.HighAccuracyModeBadge
+import com.example.ui.components.HighAccuracyVerdictCard
+import com.example.ui.components.InteractiveFuturesChart
+import com.example.ui.components.OscillatorCard
+import com.example.ui.components.PairPickerSheet
+import com.example.ui.components.SignalBadge
+import com.example.ui.components.TrackedTradeDetailSheet
+import com.example.ui.components.TradeEntryConfirmationSheet
+import com.example.ui.components.V2Badge
+import com.example.ui.components.V2RecessedTile
+import com.example.ui.components.V2StatGrid
+import com.example.ui.components.decisionColors
+import com.example.ui.components.formatCompactUsd
+import com.example.ui.components.formatPrice
+import com.example.ui.components.signalColors
+import com.example.ui.components.splitPerpSymbol
+import com.example.ui.theme.BadgeShape
+import com.example.ui.theme.BearCrimson
+import com.example.ui.theme.BinanceGold
+import com.example.ui.theme.BinanceGoldContainer
+import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.ButtonShape
+import com.example.ui.theme.CardShape
+import com.example.ui.theme.DeepNavyCanvas
+import com.example.ui.theme.InfoCyan
+import com.example.ui.theme.MonoCaption
+import com.example.ui.theme.MonoMetric
+import com.example.ui.theme.MonoPriceLarge
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.OrangeEma
+import com.example.ui.theme.PillShape
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TerminalSurfaceHigh
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TileShape
+import java.util.Locale
+
+@Composable
+fun ChartAnalysisScreen(
+    uiState: ChartUiState,
+    config: BotConfig,
+    secondsUntilRefresh: Int,
+    oscillatorType: OscillatorType,
+    visibleCandlesCount: Int,
+    allPerpContracts: List<PerpContractInfo>,
+    backtestState: BacktestUiState = BacktestUiState.Idle,
+    trackedTrades: List<TrackedTradeRecord> = emptyList(),
+    reversalBySymbol: Map<String, TrendReversalAnalysis> = emptyMap(),
+    streamConnectionStatus: TrackingConnectionStatus = TrackingConnectionStatus.DISCONNECTED,
+    tradeNotifPrefs: TradeNotificationPreferences = TradeNotificationPreferences(),
+    pendingTradeDraft: TrackedTradeRecord? = null,
+    selectedTradeDetailId: String? = null,
+    authState: SupabaseAuthState = SupabaseAuthState(),
+    onOpenAccountSheet: () -> Unit = {},
+    onSelectSymbol: (String) -> Unit,
+    onSelectTimeframe: (Timeframe) -> Unit,
+    onToggleAutoScan: () -> Unit,
+    onRefreshNow: () -> Unit,
+    onSelectOscillator: (OscillatorType) -> Unit,
+    onCycleZoom: () -> Unit,
+    onRunBacktest: () -> Unit = {},
+    onDismissBacktest: () -> Unit = {},
+    onTrackHighAccuracyTrade: (HighAccuracyEvaluation, Double?, Double?) -> Unit = { _, _, _ -> },
+    onTrackStandardTrade: (ChartAnalysis) -> Unit = {},
+    onConfirmTradeDraft: (TradeEntryMethod, Double, Double, Int, Double, Double, Double, Double, (String) -> Unit) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onDismissTradeDraft: () -> Unit = {},
+    onOpenTradeDetails: (String) -> Unit = {},
+    onDismissTradeDetails: () -> Unit = {},
+    onConfirmPartialExit: (String, Double, Double, TradePriceSource, String, (String) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    onEditTrackedTradeLevels: (String, Double, Double, Double, Double, (String) -> Unit, () -> Unit) -> Unit = { _, _, _, _, _, _, _ -> },
+    onTogglePauseTrackedTrade: (String) -> Unit = {},
+    onCloseTrackedTradeManually: (String, Double?) -> Unit = { _, _ -> },
+    onDeleteTrackedTrade: (String) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    var showPairPicker by remember { mutableStateOf(false) }
+
+    val pulseTransition = rememberInfiniteTransition(label = "botPulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 800),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "botPulseAlpha"
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianBg),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 860.dp)
+        ) {
+            // HTML v2 Top AppBar: "BTC/USDT [PERP]" + live pulsing BOT pill + square Refresh + circular Avatar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(BadgeShape)
+                        .clickable { showPairPicker = true }
+                        .padding(end = 6.dp)
+                        .testTag("pair_selector_button")
+                ) {
+                    val (base, quote) = splitPerpSymbol(config.selectedSymbol)
+                    Text(
+                        text = "$base/$quote",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    val isSpotFallback = (uiState as? ChartUiState.Success)
+                        ?.analysis?.ticker?.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR
+                    Surface(
+                        color = if (isSpotFallback) BinanceGold.copy(alpha = 0.14f) else TerminalSurfaceHigh,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSpotFallback) BinanceGold.copy(alpha = 0.55f) else TerminalBorder
+                        ),
+                        shape = RoundedCornerShape(5.dp)
+                    ) {
+                        Text(
+                            text = if (isSpotFallback) "SPOT FALLBACK" else "PERP",
+                            style = MonoCaption.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.6.sp
+                            ),
+                            color = if (isSpotFallback) BinanceGold else TextSecondary,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = "Select Futures pair",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Surface(
+                        color = if (config.autoScanEnabled) BullEmerald.copy(alpha = 0.13f) else TerminalSurfaceHigh,
+                        border = BorderStroke(
+                            1.dp,
+                            if (config.autoScanEnabled) BullEmerald.copy(alpha = 0.45f) else TerminalBorder
+                        ),
+                        shape = PillShape,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(PillShape)
+                            .clickable { onToggleAutoScan() }
+                            .testTag("auto_scan_toggle")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .alpha(if (config.autoScanEnabled) pulseAlpha else 0.5f)
+                                    .clip(CircleShape)
+                                    .background(if (config.autoScanEnabled) BullEmerald else TextMuted)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (config.autoScanEnabled) "BOT ${secondsUntilRefresh}s" else "PAUSED",
+                                style = MonoCaption.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                color = if (config.autoScanEnabled) BullEmerald else TextSecondary
+                            )
+                        }
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(ButtonShape)
+                            .clickable { onRefreshNow() }
+                            .testTag("refresh_chart_button")
+                    ) {
+                        Surface(
+                            color = TerminalSurfaceHigh,
+                            border = BorderStroke(1.dp, TerminalBorder),
+                            shape = ButtonShape,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh live chart analysis",
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable { onOpenAccountSheet() }
+                            .testTag("account_auth_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFF2A3442), TerminalSurfaceHigh)
+                                    )
+                                )
+                        ) {
+                            Surface(
+                                color = Color.Transparent,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (authState.isSignedIn) BullEmerald.copy(alpha = 0.6f) else TerminalBorder
+                                ),
+                                shape = CircleShape,
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (authState.isSignedIn) Icons.Default.VerifiedUser else Icons.Default.Person,
+                                        contentDescription = if (authState.isSignedIn) "Cloud Account Signed In" else "Sign in to Cloud",
+                                        tint = if (authState.isSignedIn) BullEmerald else BinanceGold,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // HTML v2 Timeframe Selector Pills
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Timeframe.entries.forEach { tf ->
+                    val active = tf == config.timeframe
+                    Surface(
+                        color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
+                        border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
+                        shape = PillShape,
+                        modifier = Modifier
+                            .clip(PillShape)
+                            .clickable { onSelectTimeframe(tf) }
+                            .testTag("timeframe_chip_${tf.code}")
+                    ) {
+                        Text(
+                            text = tf.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = if (active) BinanceGold else TextSecondary,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            when (uiState) {
+                is ChartUiState.Loading -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = BinanceGold)
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = "Fetching ${config.selectedSymbol} live candles & computing TA...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                is ChartUiState.Error -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = TerminalSurface,
+                            border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.5f)),
+                            shape = CardShape
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(20.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WarningAmber,
+                                    contentDescription = "Feed error",
+                                    tint = BearCrimson,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = "Market Feed Unavailable",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = uiState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Button(
+                                    onClick = onRefreshNow,
+                                    shape = ButtonShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = BinanceGold,
+                                        contentColor = Color(0xFF141414)
+                                    ),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("retry_chart_button")
+                                ) {
+                                    Text("Retry Live Feed", fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is ChartUiState.Success -> {
+                    val analysis = uiState.analysis
+                    val haEval = analysis.highAccuracy
+                    var selectedCandleIndex by remember(analysis.symbol, analysis.timeframe) {
+                        mutableStateOf<Int?>(null)
+                    }
+
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        analysis.feedWarning?.let { warning ->
+                            item(key = "feed_warning_banner", contentType = "feed_warning") {
+                                Surface(
+                                    color = BinanceGold.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.45f)),
+                                    shape = TileShape,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.WarningAmber,
+                                            contentDescription = "Spot fallback active",
+                                            tint = BinanceGold,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = warning,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = BinanceGold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "ticker_hero", contentType = "ticker_hero") {
+                            TickerHeroCard(analysis = analysis)
+                        }
+
+                        item(key = "interactive_chart", contentType = "candlestick_chart") {
+                            InteractiveFuturesChart(
+                                analysis = analysis,
+                                config = config,
+                                visibleCount = visibleCandlesCount,
+                                selectedLocalIndex = selectedCandleIndex,
+                                onSelectLocalIndex = { selectedCandleIndex = it },
+                                onCycleZoom = onCycleZoom
+                            )
+                        }
+
+                        item(key = "oscillator_pane", contentType = "oscillator_card") {
+                            OscillatorCard(
+                                analysis = analysis,
+                                visibleCount = visibleCandlesCount,
+                                oscillatorType = oscillatorType,
+                                selectedLocalIndex = selectedCandleIndex,
+                                onSelectOscillator = onSelectOscillator
+                            )
+                        }
+
+                        if (haEval != null) {
+                            item(key = "high_acc_verdict", contentType = "ha_verdict") {
+                                HighAccuracyVerdictCard(
+                                    eval = haEval,
+                                    config = config,
+                                    onRunBacktest = onRunBacktest,
+                                    onTrackTrade = {
+                                        onTrackHighAccuracyTrade(
+                                            haEval,
+                                            analysis.ticker.markPrice,
+                                            analysis.ticker.lastPrice
+                                        )
+                                    }
+                                )
+                            }
+
+                            item(key = "high_acc_checklist", contentType = "ha_checklist") {
+                                HighAccuracyChecklistCard(eval = haEval)
+                            }
+                        } else {
+                            item(key = "bot_verdict", contentType = "std_verdict") {
+                                BotVerdictCard(
+                                    analysis = analysis,
+                                    config = config,
+                                    onTrackTrade = { onTrackStandardTrade(analysis) }
+                                )
+                            }
+                        }
+
+                        if (trackedTrades.isNotEmpty()) {
+                            item(key = "active_trades_section", contentType = "active_trades") {
+                                ActiveTradesSection(
+                                    trades = trackedTrades,
+                                    streamStatus = streamConnectionStatus,
+                                    targetPriceSource = tradeNotifPrefs.targetPriceSource,
+                                    reversalBySymbol = reversalBySymbol,
+                                    onOpenDetails = onOpenTradeDetails,
+                                    onTogglePause = onTogglePauseTrackedTrade,
+                                    onCloseManually = { id -> onCloseTrackedTradeManually(id, null) },
+                                    onOpenSymbolChart = onSelectSymbol
+                                )
+                            }
+                        }
+
+                        item(key = "technical_breakdown", contentType = "technical_breakdown") {
+                            TechnicalBreakdownAccordion(
+                                analysis = analysis,
+                                ha = haEval
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPairPicker) {
+        PairPickerSheet(
+            title = "Select Binance Perpetual Pair",
+            availableContracts = allPerpContracts,
+            selectedOrWatchlistPairs = setOf(config.selectedSymbol),
+            isAddMode = false,
+            onSelectPair = { onSelectSymbol(it) },
+            onDismiss = { showPairPicker = false }
+        )
+    }
+
+    BacktestResultSheet(
+        state = backtestState,
+        onDismiss = onDismissBacktest
+    )
+
+    pendingTradeDraft?.let { draft ->
+        TradeEntryConfirmationSheet(
+            draft = draft,
+            onConfirm = onConfirmTradeDraft,
+            onDismiss = onDismissTradeDraft
+        )
+    }
+
+    val selectedTrade = trackedTrades.firstOrNull { it.tradeId == selectedTradeDetailId }
+    selectedTrade?.let { trade ->
+        TrackedTradeDetailSheet(
+            trade = trade,
+            targetPriceSource = tradeNotifPrefs.targetPriceSource,
+            onConfirmPartialExit = { qty, price, src, milestone, onErr ->
+                onConfirmPartialExit(trade.tradeId, qty, price, src, milestone, onErr)
+            },
+            onEditLevels = { sl, tp1, tp2, tp3, onErr, onOk ->
+                onEditTrackedTradeLevels(trade.tradeId, sl, tp1, tp2, tp3, onErr, onOk)
+            },
+            onTogglePause = { onTogglePauseTrackedTrade(trade.tradeId) },
+            onCloseManually = { closePrice -> onCloseTrackedTradeManually(trade.tradeId, closePrice) },
+            onDelete = { onDeleteTrackedTrade(trade.tradeId) },
+            onDismiss = onDismissTradeDetails
+        )
+    }
+}
+
+@Composable
+private fun TickerHeroCard(analysis: ChartAnalysis) {
+    val ticker = analysis.ticker
+    val isUp = ticker.priceChangePercent24h >= 0.0
+    val changeColor = if (isUp) BullEmerald else BearCrimson
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, TerminalBorder),
+        shape = CardShape,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = formatPrice(ticker.lastPrice),
+                        style = MonoPriceLarge.copy(fontSize = 27.sp),
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "${if (isUp) "▲ +" else "▼ "}${String.format(Locale.US, "%.2f", ticker.priceChangePercent24h)}%",
+                            style = MonoMetric.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                            color = changeColor
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "today • ${ticker.feedSource.displayLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    val ha = analysis.highAccuracy
+                    if (ha != null) {
+                        val (haFg, haBg) = decisionColors(ha.decision)
+                        V2Badge(
+                            text = ha.decision.shortLabel,
+                            fgColor = haFg,
+                            bgColor = haBg,
+                            borderColor = haFg.copy(alpha = 0.42f)
+                        )
+                        HighAccuracyModeBadge()
+                    } else {
+                        SignalBadge(direction = analysis.direction, filled = true)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            val fourthLabel = if (ticker.fundingRate != null) "Funding" else "Regime"
+            val fourthValue = if (ticker.fundingRate != null) {
+                "${String.format(Locale.US, "%.4f", ticker.fundingRate * 100)}%"
+            } else {
+                analysis.marketRegime.substringBefore(" ")
+            }
+            val fourthColor = if (ticker.fundingRate != null) {
+                if (ticker.fundingRate >= 0) OrangeEma else InfoCyan
+            } else {
+                TextPrimary
+            }
+
+            V2StatGrid(
+                items = listOf(
+                    Triple("24h High", formatPrice(ticker.high24h), TextPrimary),
+                    Triple("24h Low", formatPrice(ticker.low24h), TextPrimary),
+                    Triple("24h Volume", formatCompactUsd(ticker.quoteVolume24h), TextPrimary),
+                    Triple(fourthLabel, fourthValue, fourthColor)
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun BotVerdictCard(
+    analysis: ChartAnalysis,
+    config: BotConfig,
+    onTrackTrade: (() -> Unit)? = null
+) {
+    val plan = analysis.tradePlan
+    val (accent, _) = signalColors(analysis.direction)
+    var showRiskDetails by rememberSaveable(analysis.symbol, analysis.timeframe) { mutableStateOf(false) }
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, TerminalBorder),
+        shape = CardShape,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = "Auto Bot Trade Plan",
+                        tint = BinanceGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Auto Bot Trade Plan",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary
+                    )
+                }
+                Text(
+                    text = "${analysis.confidencePct}%",
+                    style = MonoMetric.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                    color = BinanceGold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Confidence score • ${analysis.marketRegime}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Text(
+                    text = "Confluence ${if (analysis.confluenceScore >= 0) "+${analysis.confluenceScore}" else "${analysis.confluenceScore}"}",
+                    style = MonoCaption,
+                    color = TextSecondary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = analysis.calibratedWinProbabilityPct?.let {
+                    "Estimated Win Prob: $it% (n=${analysis.calibrationSampleCount})"
+                } ?: analysis.calibrationStatus,
+                style = MonoCaption,
+                color = if (analysis.calibratedWinProbabilityPct != null) BullEmerald else TextSecondary
+            )
+
+            Spacer(modifier = Modifier.height(7.dp))
+            ConfluenceMeter(
+                score = analysis.confluenceScore,
+                confidencePct = analysis.confidencePct,
+                direction = analysis.direction,
+                showHeader = false
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            if (plan != null && analysis.direction != SignalDirection.NEUTRAL) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    V2RecessedTile(
+                        label = "ENTRY ZONE",
+                        value = formatPrice(plan.entryPrice),
+                        valueColor = TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    V2RecessedTile(
+                        label = "STOP LOSS",
+                        value = formatPrice(plan.stopLoss),
+                        valueColor = BearCrimson,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    V2RecessedTile(
+                        label = "TAKE PROFIT 1",
+                        value = formatPrice(plan.takeProfit1),
+                        valueColor = BullEmerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                    V2RecessedTile(
+                        label = "TAKE PROFIT 2",
+                        value = formatPrice(plan.takeProfit2),
+                        valueColor = BullEmerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    color = DeepNavyCanvas,
+                    border = BorderStroke(1.dp, TerminalBorder.copy(alpha = 0.7f)),
+                    shape = TileShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(TileShape)
+                        .clickable { showRiskDetails = !showRiskDetails }
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = "Position Sizing",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "TP3 ${formatPrice(plan.takeProfit3)} • Net ${String.format(Locale.US, "%.2f", plan.riskRewardRatio)}R • ${formatCompactUsd(plan.suggestedPositionNotionalUsd)} (${config.leverage}x)",
+                                    style = MonoCaption,
+                                    color = TextSecondary
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showRiskDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = "Toggle risk sizing details",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        AnimatedVisibility(visible = showRiskDetails) {
+                            Column(modifier = Modifier.padding(top = 6.dp)) {
+                                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.5f))
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Risk ${config.riskPerTradePct}% of $${config.accountEquityUsd.toInt()} • Margin ${formatCompactUsd(plan.requiredMarginUsd)} • Est. Liq ~${String.format(Locale.US, "%.1f", plan.estLiquidationDistancePct)}% away",
+                                    style = MonoCaption,
+                                    color = InfoCyan
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (onTrackTrade != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = onTrackTrade,
+                        shape = ButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BinanceGold,
+                            contentColor = Color(0xFF141414)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("track_this_trade_std_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.TrackChanges,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Text("TRACK THIS TRADE", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            } else {
+                Surface(
+                    color = TerminalSurfaceHigh,
+                    border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.35f)),
+                    shape = TileShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = if (analysis.ticker.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR) {
+                                "NO TRADE — Futures Signals Disabled on Spot Fallback"
+                            } else {
+                                "NO TRADE — Neutral Setup"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = BinanceGold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = analysis.feedWarning
+                                ?: "Signal direction is neutral on the latest closed candle. Waiting for clear trend/momentum alignment before generating entry or SL/TP levels.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TechnicalBreakdownAccordion(
+    analysis: ChartAnalysis,
+    ha: HighAccuracyEvaluation?
+) {
+    var expanded by rememberSaveable(analysis.symbol, analysis.timeframe) { mutableStateOf(false) }
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, TerminalBorder),
+        shape = CardShape,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = Icons.Default.AutoGraph,
+                        contentDescription = null,
+                        tint = BinanceGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Bot Technical Breakdown",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "${analysis.factors.size} live indicators • RSI ${String.format(Locale.US, "%.1f", analysis.latestRsi)} • Vol ${String.format(Locale.US, "%.2f", ha?.volumeRatio ?: analysis.volumeRatio)}x",
+                            style = MonoCaption,
+                            color = TextSecondary
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    V2Badge(
+                        text = "${analysis.factors.size} SIGNALS",
+                        fgColor = TextSecondary,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Collapse signals" else "Expand signals",
+                        tint = TextSecondary
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V2StatGrid(
+                        items = listOf(
+                            Triple(
+                                "RSI (14)",
+                                String.format(Locale.US, "%.1f", analysis.latestRsi),
+                                when {
+                                    analysis.latestRsi >= 70 -> BearCrimson
+                                    analysis.latestRsi <= 30 -> BullEmerald
+                                    else -> TextPrimary
+                                }
+                            ),
+                            Triple(
+                                if (ha != null) "ADX (14)" else "ATR (14)",
+                                if (ha != null) String.format(Locale.US, "%.1f", ha.adx14) else formatPrice(analysis.latestAtr),
+                                if (ha != null && ha.adx14 >= 20.0) BullEmerald else BinanceGold
+                            ),
+                            Triple(
+                                "Vol Ratio",
+                                "${String.format(Locale.US, "%.2f", ha?.volumeRatio ?: analysis.volumeRatio)}x",
+                                if ((ha?.volumeRatio ?: analysis.volumeRatio) >= 1.5) BullEmerald else TextPrimary
+                            ),
+                            Triple(
+                                "BB Width",
+                                "${String.format(Locale.US, "%.2f", ha?.bbWidthPct ?: analysis.bbWidthPct)}%",
+                                InfoCyan
+                            )
+                        )
+                    )
+
+                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.5f))
+
+                    analysis.factors.forEachIndexed { idx, factor ->
+                        FactorRowItem(factor = factor)
+                        if (idx < analysis.factors.lastIndex) {
+                            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.4f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FactorRowItem(factor: AnalysisFactor) {
+    val accent = when (factor.isBullish) {
+        true -> BullEmerald
+        false -> BearCrimson
+        null -> BinanceGold
+    }
+    val icon = when (factor.isBullish) {
+        true -> Icons.Default.TrendingUp
+        false -> Icons.Default.TrendingDown
+        null -> Icons.Default.ShowChart
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Surface(
+            color = accent.copy(alpha = 0.14f),
+            shape = BadgeShape,
+            modifier = Modifier.size(30.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = factor.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (factor.impactScore != 0) {
+                    Text(
+                        text = if (factor.impactScore > 0) "+${factor.impactScore} pts" else "${factor.impactScore} pts",
+                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                        color = accent
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = factor.detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+        }
+    }
+}

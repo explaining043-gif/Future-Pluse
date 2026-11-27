@@ -1,0 +1,1049 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>FuturesPulse v2 — All Screens</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <style>
+      button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2rem; }
+    
+      /* ---------- all screens stacked, no page chrome ---------- */
+      body{ display:flex; flex-direction:column; align-items:center; gap:32px; background:#05070a; margin:0; padding:32px 12px; }
+      .phone{ display:block !important; margin:0 auto; flex:0 0 auto; }
+    </style>
+    <style>
+      :root{
+        --bg:#0B0E11; --card:#14181E; --surface:#1C222B; --border:#2B3139;
+        --gold:#F0B90B; --bull:#0ECB81; --bear:#F6465D; --cyan:#38BDF8;
+        --violet:#A78BFA; --orange:#FB923C;
+        --t1:#EAECEF; --t2:#848E9C; --t3:#5E6673;
+        --page:#07090C;
+      }
+      *{ box-sizing:border-box; }
+      html,body{ margin:0; padding:0; }
+      body{
+        background:var(--page); color:var(--t1);
+        font-family:"Plus Jakarta Sans", system-ui, sans-serif;
+        -webkit-font-smoothing:antialiased;
+      }
+      .mono{ font-family:"JetBrains Mono", monospace; }
+      h1,h2,.sg{ font-family:"Space Grotesk", sans-serif; }
+
+      /* ---------- page header ---------- */
+      .page-head{ max-width:860px; margin:0 auto; padding:28px 20px 6px; }
+      .page-head h1{ font-size:26px; margin:0 0 4px; letter-spacing:.2px; }
+      .page-head h1 .v2{ color:var(--gold); }
+      .page-head .sub{ color:var(--t2); font-size:14px; margin:0 0 16px; }
+      .notice{
+        background:rgba(240,185,11,.07); border:1px solid rgba(240,185,11,.45);
+        border-radius:12px; padding:12px 14px; font-size:13.5px; line-height:1.55; color:var(--t1);
+        display:flex; gap:10px; align-items:flex-start;
+      }
+      .notice svg{ flex:0 0 auto; margin-top:1px; }
+      .notice b{ color:var(--gold); }
+      .sample-label{
+        margin-top:10px; display:inline-flex; align-items:center; gap:7px;
+        font-size:12px; color:var(--t2); background:var(--card);
+        border:1px solid var(--border); border-radius:999px; padding:6px 12px;
+      }
+      .sample-label .dot{ width:7px; height:7px; border-radius:50%; background:var(--cyan); }
+
+      /* ---------- screen selector ---------- */
+      .selector{
+        max-width:860px; margin:18px auto 4px; padding:0 20px;
+        display:flex; flex-wrap:wrap; gap:8px;
+      }
+      .sel-btn{
+        appearance:none; border:1px solid var(--border); background:var(--card);
+        color:var(--t2); font-family:"Plus Jakarta Sans",sans-serif; font-weight:600; font-size:13.5px;
+        border-radius:999px; padding:9px 16px; min-height:40px; cursor:pointer;
+        display:inline-flex; align-items:center; gap:8px;
+      }
+      .sel-btn .n{
+        font-family:"JetBrains Mono",monospace; font-size:11px; color:var(--t3);
+        border:1px solid var(--border); border-radius:6px; padding:1px 5px;
+      }
+      .sel-btn.active{ background:var(--gold); border-color:var(--gold); color:#141414; }
+      .sel-btn.active .n{ color:#141414; border-color:rgba(0,0,0,.3); }
+      .sel-btn:focus-visible{ outline:2px solid var(--cyan); outline-offset:2px; }
+      .sheet-tag{ font-size:10px; font-weight:800; letter-spacing:.6px; color:var(--violet); border:1px solid rgba(167,139,250,.5); border-radius:5px; padding:1px 5px; }
+      .sel-btn.active .sheet-tag{ color:#141414; border-color:rgba(0,0,0,.3); }
+
+      /* ---------- stage / phone frame ---------- */
+      .stage{ max-width:860px; margin:6px auto 0; padding:10px 0 8px; position:relative; }
+      .phone-wrap{ width:406px; margin:0 auto; transform-origin:top center; }
+      .phone{
+        width:390px; height:844px; margin:0 auto; position:relative; overflow:hidden;
+        background:var(--bg); border-radius:42px;
+        border:1px solid #333a44;
+        box-shadow:0 0 0 8px #101318, 0 0 0 9px #2a3038, 0 30px 60px rgba(0,0,0,.6);
+        display:none;
+      }
+      .phone.active{ display:block; }
+      .punch{
+        position:absolute; top:11px; left:50%; transform:translateX(-50%);
+        width:13px; height:13px; border-radius:50%; background:#000;
+        box-shadow:inset 0 0 2px 1px #1c2733, 0 0 0 1px #05070a; z-index:30;
+      }
+      .statusbar{
+        height:36px; padding:6px 20px 0 24px; display:flex; align-items:center; justify-content:space-between;
+        font-size:12.5px; font-weight:600; color:var(--t1); position:relative; z-index:20;
+      }
+      .statusbar .sicons{ display:flex; align-items:center; gap:6px; }
+      .screen-scroll{
+        position:absolute; top:36px; bottom:80px; left:0; right:0;
+        overflow-y:auto; overflow-x:hidden; padding:8px 14px 18px;
+        scrollbar-width:none;
+      }
+      .screen-scroll::-webkit-scrollbar{ display:none; }
+
+      /* bottom nav */
+      .bottomnav{
+        position:absolute; left:0; right:0; bottom:0; height:80px; z-index:20;
+        background:rgba(16,19,24,.97); border-top:1px solid var(--border);
+        display:flex; flex-direction:column;
+      }
+      .navrow{ flex:1; display:flex; align-items:stretch; padding:6px 8px 0; }
+      .navitem{
+        flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
+        color:var(--t2); font-size:10.5px; font-weight:600; position:relative; background:none; border:none; cursor:pointer;
+        font-family:"Plus Jakarta Sans",sans-serif; padding:0;
+      }
+      .navitem .pill-ic{
+        width:52px; height:28px; border-radius:999px; display:flex; align-items:center; justify-content:center; position:relative;
+      }
+      .navitem.on{ color:var(--t1); }
+      .navitem.on .pill-ic{ background:rgba(240,185,11,.18); }
+      .navitem.on .pill-ic svg{ stroke:var(--gold); }
+      .navbadge{
+        position:absolute; top:-4px; right:2px; min-width:16px; height:16px; padding:0 4px;
+        background:var(--bear); color:#fff; border-radius:999px; font-size:10px; font-weight:700;
+        display:flex; align-items:center; justify-content:center; font-family:"JetBrains Mono",monospace;
+      }
+      .gesture{ height:18px; display:flex; align-items:center; justify-content:center; }
+      .gesture i{ display:block; width:118px; height:4px; border-radius:2px; background:#4a5261; }
+
+      /* ---------- in-phone shared components ---------- */
+      .card{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:13px 14px; margin-bottom:12px; }
+      .card-h{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
+      .card-title{ font-family:"Space Grotesk",sans-serif; font-weight:600; font-size:14.5px; color:var(--t1); }
+      .lbl{ font-size:11px; color:var(--t2); font-weight:600; letter-spacing:.2px; }
+      .val{ font-family:"JetBrains Mono",monospace; color:var(--t1); font-weight:600; }
+      .green{ color:var(--bull); } .red{ color:var(--bear); } .gold{ color:var(--gold); }
+      .cyan{ color:var(--cyan); } .violet{ color:var(--violet); } .orange{ color:var(--orange); }
+      .muted{ color:var(--t2); } .dim{ color:var(--t3); }
+
+      .badge{ display:inline-flex; align-items:center; gap:5px; font-size:10.5px; font-weight:800; letter-spacing:.4px; border-radius:6px; padding:3px 8px; white-space:nowrap; }
+      .badge.long{ background:rgba(14,203,129,.14); color:var(--bull); border:1px solid rgba(14,203,129,.4); }
+      .badge.short{ background:rgba(246,70,93,.13); color:var(--bear); border:1px solid rgba(246,70,93,.4); }
+      .badge.goldb{ background:rgba(240,185,11,.13); color:var(--gold); border:1px solid rgba(240,185,11,.4); }
+      .badge.grey{ background:var(--surface); color:var(--t2); border:1px solid var(--border); }
+      .badge.violetb{ background:rgba(167,139,250,.13); color:var(--violet); border:1px solid rgba(167,139,250,.4); }
+
+      .chiprow{ display:flex; flex-wrap:wrap; gap:7px; }
+      .chip{
+        appearance:none; border:1px solid var(--border); background:var(--surface); color:var(--t2);
+        font-family:"Plus Jakarta Sans",sans-serif; font-size:12px; font-weight:600;
+        border-radius:999px; padding:7px 13px; min-height:36px; cursor:pointer;
+      }
+      .chip.sel{ background:rgba(240,185,11,.15); border-color:var(--gold); color:var(--gold); }
+      .chip.sel-green{ background:rgba(14,203,129,.14); border-color:var(--bull); color:var(--bull); }
+
+      .btn-gold{
+        appearance:none; border:none; background:var(--gold); color:#141414; cursor:pointer;
+        font-family:"Plus Jakarta Sans",sans-serif; font-weight:800; font-size:13.5px; letter-spacing:.3px;
+        border-radius:10px; padding:11px 18px; min-height:44px;
+        display:inline-flex; align-items:center; justify-content:center; gap:7px;
+      }
+      .btn-outline{
+        appearance:none; background:transparent; color:var(--t1); cursor:pointer;
+        border:1px solid var(--border); font-family:"Plus Jakarta Sans",sans-serif; font-weight:700; font-size:12.5px;
+        border-radius:10px; padding:9px 14px; min-height:40px;
+        display:inline-flex; align-items:center; justify-content:center; gap:6px;
+      }
+      .btn-outline.danger{ color:var(--bear); border-color:rgba(246,70,93,.45); }
+      .icon-btn{
+        appearance:none; width:38px; height:38px; border-radius:10px; cursor:pointer;
+        background:var(--surface); border:1px solid var(--border); color:var(--t1);
+        display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto;
+      }
+      .icon-btn.sm{ width:34px; height:34px; border-radius:9px; }
+
+      /* M3 switch */
+      .switch{ position:relative; width:46px; height:28px; flex:0 0 auto; cursor:pointer; background:none; border:none; padding:0; min-height:28px; }
+      .switch .track{ position:absolute; inset:0; border-radius:999px; background:var(--surface); border:2px solid var(--t3); transition:.15s; }
+      .switch .thumb{ position:absolute; top:50%; left:8px; transform:translateY(-50%); width:14px; height:14px; border-radius:50%; background:var(--t2); transition:.15s; }
+      .switch[aria-checked="true"] .track{ background:var(--gold); border-color:var(--gold); }
+      .switch[aria-checked="true"] .thumb{ left:24px; width:18px; height:18px; background:#141414; }
+      .switch.green[aria-checked="true"] .track{ background:var(--bull); border-color:var(--bull); }
+      .switch.green[aria-checked="true"] .thumb{ background:#04241a; }
+
+      .toggle-row{ display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 0; border-bottom:1px solid rgba(43,49,57,.55); }
+      .toggle-row:last-child{ border-bottom:none; padding-bottom:2px; }
+      .toggle-row:first-child{ padding-top:2px; }
+      .toggle-row .tr-t{ font-size:13.5px; font-weight:600; color:var(--t1); }
+      .toggle-row .tr-s{ font-size:11.5px; color:var(--t2); margin-top:1px; line-height:1.4; }
+
+      .bar{ height:7px; border-radius:4px; background:var(--surface); overflow:hidden; }
+      .bar i{ display:block; height:100%; border-radius:4px; background:var(--bull); }
+      .bar.goldbar i{ background:var(--gold); }
+      .bar.redbar i{ background:var(--bear); }
+
+      .slider-row{ padding:10px 0; border-bottom:1px solid rgba(43,49,57,.55); }
+      .slider-row:last-child{ border-bottom:none; padding-bottom:2px; }
+      .slider-row:first-child{ padding-top:2px; }
+      .slider-top{ display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px; }
+      .slider-top .st{ font-size:13.5px; font-weight:600; }
+      .slider-top .sv{ font-family:"JetBrains Mono",monospace; font-weight:700; font-size:13.5px; color:var(--gold); }
+      input[type="range"]{ -webkit-appearance:none; appearance:none; width:100%; height:28px; background:transparent; cursor:pointer; margin:0; }
+      input[type="range"]::-webkit-slider-runnable-track{ height:5px; border-radius:3px; background:linear-gradient(to right, var(--gold) var(--fill,50%), var(--surface) var(--fill,50%)); }
+      input[type="range"]::-webkit-slider-thumb{ -webkit-appearance:none; width:20px; height:20px; border-radius:50%; background:var(--gold); margin-top:-7.5px; border:3px solid #0B0E11; box-shadow:0 0 0 1px var(--gold); }
+      input[type="range"]::-moz-range-track{ height:5px; border-radius:3px; background:var(--surface); }
+      input[type="range"]::-moz-range-progress{ height:5px; border-radius:3px; background:var(--gold); }
+      input[type="range"]::-moz-range-thumb{ width:14px; height:14px; border-radius:50%; background:var(--gold); border:3px solid #0B0E11; box-shadow:0 0 0 1px var(--gold); }
+
+      .field{ margin-bottom:12px; }
+      .field label{ display:block; font-size:11.5px; font-weight:700; color:var(--t2); margin-bottom:6px; letter-spacing:.2px; }
+      .field .input{
+        background:var(--surface); border:1px solid var(--border); border-radius:10px;
+        padding:12px 13px; font-size:14px; color:var(--t1); display:flex; align-items:center; gap:9px; min-height:46px;
+      }
+      .field .input .ph{ color:var(--t3); }
+      .field .hint{ font-size:11px; color:var(--t3); margin-top:5px; }
+
+      .kv-row{ display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid rgba(43,49,57,.55); font-size:13px; }
+      .kv-row:last-child{ border-bottom:none; padding-bottom:2px; }
+      .kv-row:first-child{ padding-top:2px; }
+      .kv-row .k{ color:var(--t2); font-weight:600; }
+      .kv-row .v{ font-family:"JetBrains Mono",monospace; font-weight:600; text-align:right; word-break:break-all; }
+
+      .appbar{ display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 2px 12px; }
+      .appbar .pair{ font-family:"Space Grotesk",sans-serif; font-size:17px; font-weight:700; display:flex; align-items:center; gap:7px; }
+      .perp{ font-size:9.5px; font-weight:800; letter-spacing:.6px; background:var(--surface); border:1px solid var(--border); color:var(--t2); border-radius:5px; padding:2px 5px; }
+      .bot-pill{ display:inline-flex; align-items:center; gap:6px; background:rgba(14,203,129,.13); border:1px solid rgba(14,203,129,.45); color:var(--bull); font-family:"JetBrains Mono",monospace; font-size:11px; font-weight:700; border-radius:999px; padding:5px 10px; }
+      .bot-pill .pulse{ width:7px; height:7px; border-radius:50%; background:var(--bull); animation:pulse 1.6s infinite; }
+      @keyframes pulse{ 0%,100%{ opacity:1; } 50%{ opacity:.35; } }
+      @media (prefers-reduced-motion: reduce){ .bot-pill .pulse{ animation:none; } }
+      .avatar{ width:38px; height:38px; border-radius:50%; background:linear-gradient(135deg,#2a3442,#1C222B); border:1px solid var(--border); display:flex; align-items:center; justify-content:center; color:var(--gold); flex:0 0 auto; cursor:pointer; }
+
+      .screen-title{ font-family:"Space Grotesk",sans-serif; font-size:19px; font-weight:700; margin:2px 0 2px; }
+      .screen-sub{ font-size:12.5px; color:var(--t2); margin:0 0 12px; }
+
+      .sheet-handle{ width:38px; height:4px; border-radius:2px; background:#3a424e; margin:2px auto 12px; }
+      .sheet-head{ display:flex; align-items:flex-start; justify-content:space-between; gap:10px; margin-bottom:4px; }
+
+      .seg{ display:flex; background:var(--surface); border:1px solid var(--border); border-radius:11px; padding:3px; gap:3px; }
+      .seg button{
+        flex:1; appearance:none; border:none; background:transparent; color:var(--t2); cursor:pointer;
+        font-family:"Plus Jakarta Sans",sans-serif; font-size:12.5px; font-weight:700;
+        border-radius:8px; padding:8px 4px; min-height:38px;
+      }
+      .seg button.sel{ background:var(--card); color:var(--gold); box-shadow:inset 0 0 0 1px var(--border); }
+      .seg button.sel-green{ background:var(--card); color:var(--bull); box-shadow:inset 0 0 0 1px var(--border); }
+
+      .stat-grid{ display:grid; grid-template-columns:1fr 1fr; gap:1px; background:rgba(43,49,57,.6); border:1px solid var(--border); border-radius:10px; overflow:hidden; margin-top:12px; }
+      .stat-grid .cell{ background:var(--card); padding:9px 12px; }
+      .stat-grid .cell .l{ font-size:10.5px; color:var(--t2); font-weight:600; margin-bottom:3px; }
+      .stat-grid .cell .v{ font-family:"JetBrains Mono",monospace; font-size:14px; font-weight:600; }
+
+      .tile-grid{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+      .tile{ background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:10px 11px; }
+      .tile .l{ font-size:10.5px; color:var(--t2); font-weight:700; letter-spacing:.3px; margin-bottom:4px; }
+      .tile .v{ font-family:"JetBrains Mono",monospace; font-size:15px; font-weight:700; }
+      .tile-grid3{ display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; }
+      .tile-grid3 .tile .v{ font-size:14.5px; }
+
+      .mtf-row{ display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px solid rgba(43,49,57,.55); font-size:12.5px; }
+      .mtf-row:last-child{ border-bottom:none; padding-bottom:2px; }
+      .mtf-row .tf{ font-family:"JetBrains Mono",monospace; font-weight:700; color:var(--t1); width:64px; flex:0 0 auto; }
+      .mtf-row .adx{ margin-left:auto; font-family:"JetBrains Mono",monospace; color:var(--t2); font-size:12px; }
+
+      .gate-row{ display:flex; gap:9px; align-items:flex-start; padding:6px 0; border-bottom:1px solid rgba(43,49,57,.45); }
+      .gate-row:last-child{ border-bottom:none; padding-bottom:2px; }
+      .gate-row .gn{ font-size:12.5px; font-weight:600; color:var(--t1); }
+      .gate-row .gr{ font-size:11px; color:var(--t2); line-height:1.4; }
+      .gate-row.fail .gn{ color:var(--bear); }
+
+      .scan-card .top{ display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }
+      .scan-card .pair{ font-family:"Space Grotesk",sans-serif; font-weight:700; font-size:15.5px; }
+      .scan-card .pair .quote{ color:var(--t2); font-weight:500; }
+      .scan-card .chg{ font-family:"JetBrains Mono",monospace; font-weight:700; font-size:13px; }
+      .scan-card .price{ font-family:"JetBrains Mono",monospace; font-size:13px; font-weight:600; margin-top:4px; white-space:nowrap; }
+      .badge.pill{ border-radius:999px; padding:5px 12px; font-size:11px; }
+      .scan-x{
+        appearance:none; background:none; border:none; color:var(--t2); cursor:pointer; padding:0;
+        width:30px; height:30px; min-height:30px; border-radius:8px; flex:0 0 auto;
+        display:inline-flex; align-items:center; justify-content:center;
+      }
+      .scan-card .gate-line{ display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin-top:11px; }
+      .scan-card .gate-txt{ font-size:12.5px; color:var(--t2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+      .scan-card .score{ font-family:"JetBrains Mono",monospace; font-size:12.5px; font-weight:700; color:var(--gold); white-space:nowrap; }
+      .gradbar{ height:7px; border-radius:4px; background:var(--surface); overflow:hidden; margin-top:9px; }
+      .gradbar i{ display:block; height:100%; border-radius:4px; background:var(--bull); }
+      .gradbar.short i{ background:var(--bear); }
+      .scan-card .foot{ display:flex; align-items:center; margin-top:10px; }
+      .scan-card .status{ font-size:12px; font-weight:800; letter-spacing:.5px; color:var(--gold); }
+      .scan-card .gates{ flex:1; text-align:center; font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--t2); }
+      .scan-card .rsi{ font-family:"JetBrains Mono",monospace; font-size:12px; font-weight:600; color:var(--cyan); }
+      .levels{ display:flex; gap:6px; margin-top:10px; }
+      .levels .lv{ flex:1; background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:6px 4px; text-align:center; }
+      .levels .lv .l{ font-size:9.5px; font-weight:800; letter-spacing:.5px; color:var(--t2); }
+      .levels .lv .v{ font-family:"JetBrains Mono",monospace; font-size:11px; font-weight:600; margin-top:2px; }
+
+      .log-entry{ padding:10px 0; border-bottom:1px solid rgba(43,49,57,.55); }
+      .log-entry:last-child{ border-bottom:none; padding-bottom:2px; }
+      .log-entry:first-child{ padding-top:2px; }
+
+      .radio-row{ display:flex; gap:10px; align-items:flex-start; padding:11px; border:1px solid var(--border); border-radius:11px; background:var(--surface); cursor:pointer; margin-bottom:8px; width:100%; text-align:left; color:var(--t1); font-family:"Plus Jakarta Sans",sans-serif; }
+      .radio-row.sel{ border-color:var(--gold); background:rgba(240,185,11,.06); }
+      .radio-dot{ width:19px; height:19px; border-radius:50%; border:2px solid var(--t3); flex:0 0 auto; margin-top:1px; position:relative; }
+      .radio-row.sel .radio-dot{ border-color:var(--gold); }
+      .radio-row.sel .radio-dot::after{ content:""; position:absolute; inset:3px; border-radius:50%; background:var(--gold); }
+      .radio-row .rt{ font-size:13.5px; font-weight:700; }
+      .radio-row .rs{ font-size:11.5px; color:var(--t2); margin-top:2px; line-height:1.45; }
+
+      .pnl-box{ flex:1; border-radius:11px; padding:11px; border:1px solid var(--border); background:var(--surface); }
+      .pnl-box.est{ border-color:rgba(56,189,248,.4); }
+      .pnl-box.real{ border-color:rgba(14,203,129,.4); }
+      .pnl-box .l{ font-size:10px; font-weight:800; letter-spacing:.4px; color:var(--t2); line-height:1.4; }
+      .pnl-box .v{ font-family:"JetBrains Mono",monospace; font-size:16.5px; font-weight:700; margin-top:5px; }
+
+      .action-grid{ display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+
+      .caption{ max-width:860px; margin:0 auto; padding:14px 20px 40px; color:var(--t3); font-size:12.5px; line-height:1.6; text-align:center; }
+      .caption b{ color:var(--t2); }
+
+      .foot-nav{ max-width:860px; margin:0 auto; padding:0 20px; display:flex; justify-content:space-between; gap:10px; }
+      .foot-nav button{
+        appearance:none; background:var(--card); border:1px solid var(--border); color:var(--t1); cursor:pointer;
+        font-family:"Plus Jakarta Sans",sans-serif; font-weight:700; font-size:13px; border-radius:10px; padding:10px 16px; min-height:44px;
+      }
+      .foot-nav button:disabled{ opacity:.35; cursor:default; }
+    </style>
+  </head>
+  <body>
+<section class="phone" id="phone-chart" aria-label="Chart Bot screen">
+        <div class="punch"></div>
+        <div class="statusbar"><span class="mono">09:41</span>
+          <span class="sicons">
+            <svg width="16" height="12" viewBox="0 0 16 12" fill="#EAECEF"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="4.5" y="5" width="3" height="7" rx="1"/><rect x="9" y="2.5" width="3" height="9.5" rx="1"/><rect x="13" y="0" width="3" height="12" rx="1" opacity=".35"/></svg>
+            <svg width="16" height="12" viewBox="0 0 24 18" fill="none" stroke="#EAECEF" stroke-width="2.4" stroke-linecap="round"><path d="M3 6.5C8 2 16 2 21 6.5"/><path d="M6.5 10.5c3.4-3 7.6-3 11 0"/><circle cx="12" cy="14.6" r="1.4" fill="#EAECEF" stroke="none"/></svg>
+            <svg width="24" height="12" viewBox="0 0 27 12"><rect x="0.7" y="0.7" width="21" height="10.6" rx="3" fill="none" stroke="#848E9C"/><rect x="2.5" y="2.5" width="14" height="7" rx="1.6" fill="#0ECB81"/><path d="M24.5 4v4a2.2 2.2 0 0 0 0-4Z" fill="#848E9C"/></svg>
+          </span>
+        </div>
+        <div class="screen-scroll">
+          <div class="appbar">
+            <span class="pair">BTC/USDT <span class="perp">PERP</span></span>
+            <span style="display:flex;align-items:center;gap:7px">
+              <span class="bot-pill"><span class="pulse"></span>BOT&nbsp;18s</span>
+              <button class="icon-btn sm" aria-label="Refresh analysis"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+              <span class="avatar" role="img" aria-label="Account"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-3.6 4.5-5.4 8-5.4s6.5 1.8 8 5.4"/></svg></span>
+            </span>
+          </div>
+
+          <div class="chiprow" role="group" aria-label="Timeframe" style="margin-bottom:12px">
+            <button class="chip" data-group="tf">5m</button>
+            <button class="chip sel" data-group="tf">15m</button>
+            <button class="chip" data-group="tf">1H</button>
+            <button class="chip" data-group="tf">4H</button>
+            <button class="chip" data-group="tf">1D</button>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
+              <div>
+                <div class="mono" style="font-size:27px;font-weight:700;line-height:1.1">94,280.50</div>
+                <div class="mono green" style="font-size:13px;font-weight:600;margin-top:3px">▲ +3.42% <span class="muted" style="font-family:'Plus Jakarta Sans'">today</span></div>
+              </div>
+              <span class="badge long" style="font-size:11.5px;padding:5px 10px">STRONG LONG</span>
+            </div>
+            <div class="stat-grid">
+              <div class="cell"><div class="l">24h High</div><div class="v">95,120.00</div></div>
+              <div class="cell"><div class="l">24h Low</div><div class="v">91,340.00</div></div>
+              <div class="cell"><div class="l">24h Volume</div><div class="v">$8.58B</div></div>
+              <div class="cell"><div class="l">Funding</div><div class="v orange">0.98%</div></div>
+            </div>
+          </div>
+
+          <div class="card" style="padding:12px 10px 10px 14px">
+            <div class="card-h" style="margin-bottom:4px;padding-right:4px">
+              <span class="card-title" style="font-size:13.5px">BTC/USDT · 15m</span>
+              <span style="display:flex;gap:9px;font-size:10px;font-weight:700">
+                <span class="gold">— EMA 9</span><span class="cyan">— EMA 21</span><span class="violet">— EMA 50</span><span class="muted">▨ BB</span>
+              </span>
+            </div>
+            <svg id="mainChart" viewBox="0 0 348 218" width="100%" role="img" aria-label="Candlestick chart with EMA lines, Bollinger bands and TP/SL levels"></svg>
+            <div style="display:flex;justify-content:space-between;padding:2px 4px 0 0" class="dim mono">
+              <span style="font-size:9.5px">06:00</span><span style="font-size:9.5px">07:30</span><span style="font-size:9.5px">09:00</span><span style="font-size:9.5px">10:30</span><span style="font-size:9.5px">12:00</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+              <div class="seg" style="width:172px" role="group" aria-label="Indicator">
+                <button class="sel" data-group="ind">RSI</button>
+                <button data-group="ind">MACD</button>
+              </div>
+              <span class="mono" style="font-size:12.5px">RSI(14) <b class="violet">61.4</b></span>
+            </div>
+            <svg viewBox="0 0 330 74" width="100%" role="img" aria-label="RSI pane">
+              <line x1="0" y1="16" x2="330" y2="16" stroke="#2B3139" stroke-dasharray="4 4"/>
+              <line x1="0" y1="58" x2="330" y2="58" stroke="#2B3139" stroke-dasharray="4 4"/>
+              <text x="2" y="13" fill="#5E6673" font-size="8.5" font-family="JetBrains Mono">70</text>
+              <text x="2" y="68" fill="#5E6673" font-size="8.5" font-family="JetBrains Mono">30</text>
+              <path d="M6,52 L34,46 L62,55 L90,40 L118,47 L146,33 L174,42 L202,30 L230,38 L258,26 L286,34 L314,24 L326,28" fill="none" stroke="#A78BFA" stroke-width="2" stroke-linejoin="round"/>
+              <circle cx="326" cy="28" r="3" fill="#A78BFA"/>
+            </svg>
+          </div>
+
+          <div class="card" style="border-color:rgba(14,203,129,.45)">
+            <div class="card-h">
+              <span class="card-title" style="display:flex;align-items:center;gap:7px">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0ECB81" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="#0ECB81"/></svg>
+                High Accuracy Verdict
+              </span>
+              <span class="badge long">CONFIRMED</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px">
+              <span style="font-family:'Space Grotesk';font-size:21px;font-weight:700" class="green">CONFIRMED LONG</span>
+              <span class="badge grey mono">15m ENTRY</span>
+            </div>
+            <div style="display:flex;gap:8px;margin-bottom:12px">
+              <div class="tile" style="flex:1">
+                <div class="l">CONFLUENCE</div>
+                <div class="v">87<span class="muted" style="font-size:12px">/100</span></div>
+                <div class="bar" style="margin-top:7px"><i style="width:87%"></i></div>
+              </div>
+            </div>
+            <div class="lbl" style="margin-bottom:2px">MULTI-TIMEFRAME MATRIX</div>
+            <div class="mtf-row"><span class="tf">1D</span><span class="badge long">S.BULL</span><span class="adx">ADX 32</span></div>
+            <div class="mtf-row"><span class="tf">4H</span><span class="badge long">BULL</span><span class="adx">ADX 28</span></div>
+            <div class="mtf-row"><span class="tf">1H</span><span class="badge long">BULL</span><span class="adx">ADX 24</span></div>
+            <div class="mtf-row"><span class="tf">15m · Entry</span><span class="badge long">BULL</span><span class="adx">ADX 21</span></div>
+            <div class="tile-grid" style="margin-top:12px">
+              <div class="tile"><div class="l">ENTRY</div><div class="v">94,280.50</div></div>
+              <div class="tile"><div class="l">STOP LOSS</div><div class="v red">94,300.00</div></div>
+              <div class="tile"><div class="l">TAKE PROFIT 1</div><div class="v green">94,800.00</div></div>
+              <div class="tile"><div class="l">TAKE PROFIT 2</div><div class="v green">95,363.27</div></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-h">
+              <span class="card-title" style="font-size:13.5px">10-Gate Confirmation Checklist</span>
+              <span class="badge goldb mono">7/10 PASSED</span>
+            </div>
+            <div id="gateList"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-h">
+              <span class="card-title" style="font-size:13.5px">Auto Bot Trade Plan</span>
+              <span class="mono gold" style="font-weight:700;font-size:14px">82%</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:11.5px" class="muted"><span>Signal confidence</span><span class="mono">R:R 1 : 2.4</span></div>
+            <div class="bar goldbar" style="margin:7px 0 13px"><i style="width:82%"></i></div>
+            <button class="btn-gold" style="width:100%">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
+              TRACK THIS TRADE
+            </button>
+          </div>
+
+          <div class="card" style="margin-bottom:2px">
+            <div class="card-h">
+              <span class="card-title" style="font-size:13.5px">Tracked Trades</span>
+              <span class="badge long mono">2 LIVE</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">
+              <span style="font-family:'Space Grotesk';font-weight:700;font-size:14.5px">BTC/USDT</span>
+              <span class="badge long">LONG</span>
+              <span class="badge goldb mono">TP1 HIT</span>
+              <span style="margin-left:auto;display:flex;gap:6px">
+                <button class="icon-btn sm" aria-label="Pause trade"><svg width="14" height="14" viewBox="0 0 24 24" fill="#EAECEF"><rect x="6" y="4" width="4.5" height="16" rx="1.4"/><rect x="13.5" y="4" width="4.5" height="16" rx="1.4"/></svg></button>
+                <button class="icon-btn sm" aria-label="Close trade" style="color:var(--bear)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
+              </span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:9px">
+              <span class="lbl">Est. Unrealized PnL</span>
+              <span class="mono green" style="font-weight:700;font-size:15px">+$142.80</span>
+            </div>
+            <div class="mono muted" style="font-size:11px;margin-top:5px">Entry 94,280.50 · Mark 94,712.30 · 10x</div>
+          </div>
+        </div>
+        <nav class="bottomnav"><div class="navrow" data-nav="chart"></div><div class="gesture"><i></i></div></nav>
+      </section>
+<section class="phone" id="phone-scan" aria-label="Auto Scan screen">
+        <div class="punch"></div>
+        <div class="statusbar"><span class="mono">09:41</span>
+          <span class="sicons">
+            <svg width="16" height="12" viewBox="0 0 16 12" fill="#EAECEF"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="4.5" y="5" width="3" height="7" rx="1"/><rect x="9" y="2.5" width="3" height="9.5" rx="1"/><rect x="13" y="0" width="3" height="12" rx="1" opacity=".35"/></svg>
+            <svg width="16" height="12" viewBox="0 0 24 18" fill="none" stroke="#EAECEF" stroke-width="2.4" stroke-linecap="round"><path d="M3 6.5C8 2 16 2 21 6.5"/><path d="M6.5 10.5c3.4-3 7.6-3 11 0"/><circle cx="12" cy="14.6" r="1.4" fill="#EAECEF" stroke="none"/></svg>
+            <svg width="24" height="12" viewBox="0 0 27 12"><rect x="0.7" y="0.7" width="21" height="10.6" rx="3" fill="none" stroke="#848E9C"/><rect x="2.5" y="2.5" width="14" height="7" rx="1.6" fill="#0ECB81"/><path d="M24.5 4v4a2.2 2.2 0 0 0 0-4Z" fill="#848E9C"/></svg>
+          </span>
+        </div>
+        <div class="screen-scroll">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
+            <div>
+              <div class="screen-title">Binance Perp Scanner</div>
+              <p class="screen-sub" style="margin-bottom:0">Analyzed 382 perps • 15m</p>
+            </div>
+            <span class="badge grey mono" style="margin-top:5px">PERPS</span>
+          </div>
+          <button class="btn-gold" style="width:100%;margin:13px 0 12px">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+            SCAN
+          </button>
+
+          <div class="lbl" style="margin-bottom:6px">UNIVERSE</div>
+          <div class="seg" role="group" aria-label="Scan universe" style="margin-bottom:12px">
+            <button data-group="universe">Watchlist (10)</button>
+            <button data-group="universe">Top 30 Vol</button>
+            <button class="sel" data-group="universe">All Perps (382)</button>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:12px">
+            <button class="chip sel" data-group="filter">All</button>
+            <button class="chip" data-group="filter">Longs</button>
+            <button class="chip" data-group="filter">Shorts</button>
+            <button class="chip" data-group="filter">High Conf.</button>
+            <span class="badge grey" style="margin-left:auto;padding:6px 9px">SORT: CONFLUENCE ▾</span>
+          </div>
+
+          <div id="scanList"></div>
+          <p class="dim" style="font-size:11px;text-align:center;margin:2px 0 0">4 pairs shown • updated 18s ago</p>
+        </div>
+        <nav class="bottomnav"><div class="navrow" data-nav="scan"></div><div class="gesture"><i></i></div></nav>
+      </section>
+<section class="phone" id="phone-alerts" aria-label="Alerts screen">
+        <div class="punch"></div>
+        <div class="statusbar"><span class="mono">09:41</span>
+          <span class="sicons">
+            <svg width="16" height="12" viewBox="0 0 16 12" fill="#EAECEF"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="4.5" y="5" width="3" height="7" rx="1"/><rect x="9" y="2.5" width="3" height="9.5" rx="1"/><rect x="13" y="0" width="3" height="12" rx="1" opacity=".35"/></svg>
+            <svg width="16" height="12" viewBox="0 0 24 18" fill="none" stroke="#EAECEF" stroke-width="2.4" stroke-linecap="round"><path d="M3 6.5C8 2 16 2 21 6.5"/><path d="M6.5 10.5c3.4-3 7.6-3 11 0"/><circle cx="12" cy="14.6" r="1.4" fill="#EAECEF" stroke="none"/></svg>
+            <svg width="24" height="12" viewBox="0 0 27 12"><rect x="0.7" y="0.7" width="21" height="10.6" rx="3" fill="none" stroke="#848E9C"/><rect x="2.5" y="2.5" width="14" height="7" rx="1.6" fill="#0ECB81"/><path d="M24.5 4v4a2.2 2.2 0 0 0 0-4Z" fill="#848E9C"/></svg>
+          </span>
+        </div>
+        <div class="screen-scroll">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
+            <div class="screen-title" style="margin:0">Real-Time Signal Alerts</div>
+            <button class="btn-gold" style="min-height:40px;padding:8px 14px;font-size:12.5px">+ New Rule</button>
+          </div>
+
+          <div class="card">
+            <div class="toggle-row">
+              <div><div class="tr-t">Background Real-Time Monitor</div><div class="tr-s">Watches the market even when the app is closed</div></div>
+              <button class="switch green" role="switch" aria-checked="true" aria-label="Background Real-Time Monitor"><span class="track"></span><span class="thumb"></span></button>
+            </div>
+            <div class="toggle-row">
+              <div><div class="tr-t">Auto-Alert Watchlist Signals</div><div class="tr-s">Push on every new watchlist signal</div></div>
+              <button class="switch green" role="switch" aria-checked="true" aria-label="Auto-Alert Watchlist Signals"><span class="track"></span><span class="thumb"></span></button>
+            </div>
+            <div class="toggle-row">
+              <div><div class="tr-t">Strong Signals Only</div><div class="tr-s">Skip standard LONG / SHORT alerts</div></div>
+              <button class="switch" role="switch" aria-checked="false" aria-label="Strong Signals Only"><span class="track"></span><span class="thumb"></span></button>
+            </div>
+            <div style="padding-top:11px">
+              <div class="lbl" style="margin-bottom:7px">SIGNAL COOLDOWN</div>
+              <div class="chiprow" role="group" aria-label="Signal cooldown">
+                <button class="chip" data-group="cooldown">5m</button>
+                <button class="chip sel" data-group="cooldown">15m</button>
+                <button class="chip" data-group="cooldown">30m</button>
+                <button class="chip" data-group="cooldown">60m</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:13px;flex-wrap:wrap">
+              <span class="badge violetb" style="padding:6px 9px">☁ CLOUD PUSH (FCM • SUPABASE)</span>
+              <button class="btn-outline" style="margin-left:auto">Test Push</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Monitored Asset Triggers</span><span class="badge grey mono">2</span></div>
+            <div class="toggle-row">
+              <div><div class="tr-t mono" style="font-size:13px">BTCUSDT <span class="badge grey mono" style="margin-left:4px">15m</span></div><div class="tr-s">Strong Long Signal</div></div>
+              <button class="switch green" role="switch" aria-checked="true" aria-label="BTCUSDT trigger"><span class="track"></span><span class="thumb"></span></button>
+            </div>
+            <div class="toggle-row">
+              <div><div class="tr-t mono" style="font-size:13px">SOLUSDT <span class="badge grey mono" style="margin-left:4px">1H</span></div><div class="tr-s">RSI Oversold (&lt;30)</div></div>
+              <button class="switch green" role="switch" aria-checked="true" aria-label="SOLUSDT trigger"><span class="track"></span><span class="thumb"></span></button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Trade Lifecycle Alerts</span><span class="badge goldb mono">8/11 ACTIVE</span></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <span class="badge grey mono">APPROACHING 80%</span>
+              <span class="badge grey mono">SL: MARK</span>
+              <span class="badge grey mono">TP: LAST</span>
+            </div>
+            <div class="mono muted" style="font-size:11px;margin-top:9px;line-height:1.6">TP1 hit · TP2 hit · SL hit · Approaching TP · Approaching SL · Break-even moved · Trade closed · Partial fill +3 more</div>
+          </div>
+
+          <div class="card" style="margin-bottom:2px">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Triggered Signal Log</span><span class="badge grey mono">TODAY</span></div>
+            <div class="log-entry">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="mono muted" style="font-size:11.5px">09:41</span>
+                <span style="font-family:'Space Grotesk';font-weight:700;font-size:13.5px">BTC/USDT</span>
+                <span class="badge long">STRONG LONG</span>
+                <span class="mono dim" style="font-size:11px;margin-left:auto">15m</span>
+              </div>
+              <div class="mono" style="font-size:11.5px;margin-top:7px;color:var(--t2)">Entry <span style="color:var(--t1)">94,280.50</span> · SL <span class="red">94,300.00</span> · TP1 <span class="green">94,800.00</span></div>
+            </div>
+            <div class="log-entry">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="mono muted" style="font-size:11.5px">09:26</span>
+                <span style="font-family:'Space Grotesk';font-weight:700;font-size:13.5px">SOL/USDT</span>
+                <span class="badge short">STRONG SHORT</span>
+                <span class="mono dim" style="font-size:11px;margin-left:auto">15m</span>
+              </div>
+              <div class="mono" style="font-size:11.5px;margin-top:7px;color:var(--t2)">Entry <span style="color:var(--t1)">212.40</span> · SL <span class="red">215.90</span> · TP1 <span class="green">205.60</span></div>
+            </div>
+          </div>
+        </div>
+        <nav class="bottomnav"><div class="navrow" data-nav="alerts"></div><div class="gesture"><i></i></div></nav>
+      </section>
+<section class="phone" id="phone-config" aria-label="Bot Config screen">
+        <div class="punch"></div>
+        <div class="statusbar"><span class="mono">09:41</span>
+          <span class="sicons">
+            <svg width="16" height="12" viewBox="0 0 16 12" fill="#EAECEF"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="4.5" y="5" width="3" height="7" rx="1"/><rect x="9" y="2.5" width="3" height="9.5" rx="1"/><rect x="13" y="0" width="3" height="12" rx="1" opacity=".35"/></svg>
+            <svg width="16" height="12" viewBox="0 0 24 18" fill="none" stroke="#EAECEF" stroke-width="2.4" stroke-linecap="round"><path d="M3 6.5C8 2 16 2 21 6.5"/><path d="M6.5 10.5c3.4-3 7.6-3 11 0"/><circle cx="12" cy="14.6" r="1.4" fill="#EAECEF" stroke="none"/></svg>
+            <svg width="24" height="12" viewBox="0 0 27 12"><rect x="0.7" y="0.7" width="21" height="10.6" rx="3" fill="none" stroke="#848E9C"/><rect x="2.5" y="2.5" width="14" height="7" rx="1.6" fill="#0ECB81"/><path d="M24.5 4v4a2.2 2.2 0 0 0 0-4Z" fill="#848E9C"/></svg>
+          </span>
+        </div>
+        <div class="screen-scroll">
+          <div class="screen-title">Bot Engine &amp; Risk Parameters</div>
+          <p class="screen-sub">Signal engine, sizing and chart behaviour</p>
+
+          <div class="card" style="border-color:rgba(240,185,11,.4)">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Signal Engine Mode</span><span class="badge goldb">HIGH ACCURACY</span></div>
+            <button class="radio-row sel" data-radio="mode">
+              <span class="radio-dot"></span>
+              <span><span class="rt">High Accuracy</span><span class="rs" style="display:block">MTF confluence scoring with the 10-gate confirmation checklist before any signal fires.</span></span>
+            </button>
+            <button class="radio-row" data-radio="mode">
+              <span class="radio-dot"></span>
+              <span><span class="rt">Standard</span><span class="rs" style="display:block">Faster rule-based scoring on the entry timeframe only. More signals, lower confirmation.</span></span>
+            </button>
+            <div class="lbl" style="margin:12px 0 7px">MTF STACK</div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="badge grey mono" style="padding:6px 10px">1D</span><span class="dim">→</span>
+              <span class="badge grey mono" style="padding:6px 10px">4H</span><span class="dim">→</span>
+              <span class="badge grey mono" style="padding:6px 10px">1H</span><span class="dim">→</span>
+              <span class="badge goldb mono" style="padding:6px 10px">15m ENTRY</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px">
+              <span class="lbl">SIGNAL COOLDOWN</span><span class="badge grey mono" style="padding:5px 10px">15m</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Auto-Scan Engine</span></div>
+            <div class="toggle-row">
+              <div><div class="tr-t">Automated Background Refresh</div><div class="tr-s">Re-scan the universe on the cadence below</div></div>
+              <button class="switch green" role="switch" aria-checked="true" aria-label="Automated Background Refresh"><span class="track"></span><span class="thumb"></span></button>
+            </div>
+            <div style="padding-top:11px">
+              <div class="lbl" style="margin-bottom:7px">SCAN CADENCE</div>
+              <div class="chiprow" role="group" aria-label="Scan cadence">
+                <button class="chip" data-group="cadence">15s</button>
+                <button class="chip sel" data-group="cadence">20s</button>
+                <button class="chip" data-group="cadence">30s</button>
+                <button class="chip" data-group="cadence">60s</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Position Sizing &amp; Futures Risk</span></div>
+            <div class="slider-row">
+              <div class="slider-top"><span class="st">Account Equity</span><span class="sv" data-out>$2,500</span></div>
+              <input type="range" min="100" max="10000" step="50" value="2500" data-fmt="usd" aria-label="Account Equity" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-top"><span class="st">Risk Per Trade</span><span class="sv" data-out>1.5%</span></div>
+              <input type="range" min="0.25" max="5" step="0.25" value="1.5" data-fmt="pct" aria-label="Risk Per Trade" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-top"><span class="st">Futures Leverage</span><span class="sv" data-out>10x</span></div>
+              <input type="range" min="1" max="50" step="1" value="10" data-fmt="lev" aria-label="Futures Leverage" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-top"><span class="st">ATR Stop-Loss</span><span class="sv" data-out>1.5x ATR</span></div>
+              <input type="range" min="0.5" max="4" step="0.25" value="1.5" data-fmt="atr" aria-label="ATR Stop-Loss" />
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Chart Technical Overlays</span><span class="badge grey mono">5 ON</span></div>
+            <div class="toggle-row"><div class="tr-t">EMA Ribbon (9/21/50)</div><button class="switch green" role="switch" aria-checked="true" aria-label="EMA Ribbon"><span class="track"></span><span class="thumb"></span></button></div>
+            <div class="toggle-row"><div class="tr-t">Bollinger Bands (20, 2σ)</div><button class="switch green" role="switch" aria-checked="true" aria-label="Bollinger Bands"><span class="track"></span><span class="thumb"></span></button></div>
+            <div class="toggle-row"><div class="tr-t">Support &amp; Resistance Pivots</div><button class="switch green" role="switch" aria-checked="true" aria-label="Support and Resistance Pivots"><span class="track"></span><span class="thumb"></span></button></div>
+            <div class="toggle-row"><div class="tr-t">Bot SL/TP Targets</div><button class="switch green" role="switch" aria-checked="true" aria-label="Bot SL TP Targets"><span class="track"></span><span class="thumb"></span></button></div>
+            <div class="toggle-row"><div class="tr-t">Volume Histogram</div><button class="switch green" role="switch" aria-checked="true" aria-label="Volume Histogram"><span class="track"></span><span class="thumb"></span></button></div>
+          </div>
+
+          <div class="card" style="display:flex;align-items:center;gap:11px">
+            <span style="width:40px;height:40px;border-radius:11px;background:rgba(167,139,250,.12);border:1px solid rgba(167,139,250,.4);display:flex;align-items:center;justify-content:center;flex:0 0 auto">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#A78BFA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 18.5a4.5 4.5 0 0 0 .4-8.97A6 6 0 0 0 6.2 8.6 4.8 4.8 0 0 0 6.5 18.5h11Z"/><path d="M12 12v9M9.5 18.5L12 21l2.5-2.5"/></svg>
+            </span>
+            <div style="flex:1;min-width:0">
+              <div style="font-weight:700;font-size:13.5px">Cloud Account Sync</div>
+              <div class="muted" style="font-size:11.5px;margin-top:1px">Settings &amp; tracked trades · Supabase</div>
+            </div>
+            <span class="badge long mono">SYNCED</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#848E9C" stroke-width="2.4" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg>
+          </div>
+
+          <div class="card" style="border-color:rgba(56,189,248,.4);background:rgba(56,189,248,.04);margin-bottom:2px">
+            <div style="display:flex;gap:9px;align-items:flex-start">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2" stroke-linecap="round" style="flex:0 0 auto;margin-top:1px"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5V8"/></svg>
+              <div>
+                <div style="font-family:'Space Grotesk';font-weight:700;font-size:13.5px" class="cyan">Quantitative Analysis Disclaimer</div>
+                <p style="font-size:12px;line-height:1.65;color:var(--t2);margin:6px 0 0">FuturesPulse computes real-time technical indicators and risk/reward levels from live Binance market data for educational and decision-support purposes only. It does not place orders or constitute financial advice.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <nav class="bottomnav"><div class="navrow" data-nav="config"></div><div class="gesture"><i></i></div></nav>
+      </section>
+<section class="phone" id="phone-account" aria-label="Account Auth sheet">
+        <div class="punch"></div>
+        <div class="statusbar"><span class="mono">09:41</span>
+          <span class="sicons">
+            <svg width="16" height="12" viewBox="0 0 16 12" fill="#EAECEF"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="4.5" y="5" width="3" height="7" rx="1"/><rect x="9" y="2.5" width="3" height="9.5" rx="1"/><rect x="13" y="0" width="3" height="12" rx="1" opacity=".35"/></svg>
+            <svg width="16" height="12" viewBox="0 0 24 18" fill="none" stroke="#EAECEF" stroke-width="2.4" stroke-linecap="round"><path d="M3 6.5C8 2 16 2 21 6.5"/><path d="M6.5 10.5c3.4-3 7.6-3 11 0"/><circle cx="12" cy="14.6" r="1.4" fill="#EAECEF" stroke="none"/></svg>
+            <svg width="24" height="12" viewBox="0 0 27 12"><rect x="0.7" y="0.7" width="21" height="10.6" rx="3" fill="none" stroke="#848E9C"/><rect x="2.5" y="2.5" width="14" height="7" rx="1.6" fill="#0ECB81"/><path d="M24.5 4v4a2.2 2.2 0 0 0 0-4Z" fill="#848E9C"/></svg>
+          </span>
+        </div>
+        <div class="screen-scroll">
+          <div class="sheet-handle"></div>
+          <div class="sheet-head">
+            <div>
+              <div class="screen-title" style="margin:0">Account</div>
+              <p class="screen-sub" style="margin:3px 0 0">Supabase Auth • FCM Device Token Binding</p>
+            </div>
+            <button class="icon-btn sm" aria-label="Close sheet"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
+          </div>
+
+          <div class="seg" role="group" aria-label="Auth mode" style="margin:14px 0 16px">
+            <button class="sel" data-group="auth">Sign In</button>
+            <button data-group="auth">Create Account</button>
+          </div>
+
+          <div class="field">
+            <label for="acc-email">EMAIL</label>
+            <div class="input">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#848E9C" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/></svg>
+              <span class="ph">trader@domain.com</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="acc-pass">PASSWORD</label>
+            <div class="input">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#848E9C" stroke-width="2" stroke-linecap="round"><rect x="4" y="10.5" width="16" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>
+              <span class="mono" style="letter-spacing:2px;color:var(--t2)">••••••••</span>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#848E9C" stroke-width="2" stroke-linecap="round" style="margin-left:auto"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </div>
+            <div class="hint">Minimum 6 characters</div>
+          </div>
+
+          <button class="btn-gold" style="width:100%;margin-bottom:14px">SIGN IN</button>
+
+          <div class="card">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Authenticated Profile</span><span class="badge long mono">SIGNED IN</span></div>
+            <div class="kv-row"><span class="k">Email</span><span class="v" style="font-family:'Plus Jakarta Sans'">trader@domain.com</span></div>
+            <div class="kv-row"><span class="k">Supabase User ID</span><span class="v" style="font-size:11.5px">7f3a…c21e-9b04</span></div>
+            <div class="kv-row"><span class="k">Sync Status</span><span class="v green" style="font-family:'Plus Jakarta Sans';font-size:12.5px">● Synced · just now</span></div>
+            <div class="kv-row"><span class="k">FCM Device Token</span><span class="v cyan" style="font-family:'Plus Jakarta Sans';font-size:12.5px">Bound to this device</span></div>
+          </div>
+
+          <button class="btn-outline danger" style="width:100%;margin-bottom:14px">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg>
+            Sign Out
+          </button>
+
+          <div style="display:flex;gap:9px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px 13px">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2" stroke-linecap="round" style="flex:0 0 auto;margin-top:1px"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5V8"/></svg>
+            <p style="margin:0;font-size:12px;line-height:1.6;color:var(--t2)">Local market analysis, signal engine, and trade tracking always remain available offline without an account.</p>
+          </div>
+        </div>
+        <nav class="bottomnav"><div class="navrow" data-nav="none"></div><div class="gesture"><i></i></div></nav>
+      </section>
+<section class="phone" id="phone-backtest" aria-label="Backtest and Trade Detail sheet">
+        <div class="punch"></div>
+        <div class="statusbar"><span class="mono">09:41</span>
+          <span class="sicons">
+            <svg width="16" height="12" viewBox="0 0 16 12" fill="#EAECEF"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="4.5" y="5" width="3" height="7" rx="1"/><rect x="9" y="2.5" width="3" height="9.5" rx="1"/><rect x="13" y="0" width="3" height="12" rx="1" opacity=".35"/></svg>
+            <svg width="16" height="12" viewBox="0 0 24 18" fill="none" stroke="#EAECEF" stroke-width="2.4" stroke-linecap="round"><path d="M3 6.5C8 2 16 2 21 6.5"/><path d="M6.5 10.5c3.4-3 7.6-3 11 0"/><circle cx="12" cy="14.6" r="1.4" fill="#EAECEF" stroke="none"/></svg>
+            <svg width="24" height="12" viewBox="0 0 27 12"><rect x="0.7" y="0.7" width="21" height="10.6" rx="3" fill="none" stroke="#848E9C"/><rect x="2.5" y="2.5" width="14" height="7" rx="1.6" fill="#0ECB81"/><path d="M24.5 4v4a2.2 2.2 0 0 0 0-4Z" fill="#848E9C"/></svg>
+          </span>
+        </div>
+        <div class="screen-scroll">
+          <div class="sheet-handle"></div>
+          <div class="sheet-head">
+            <div>
+              <div class="screen-title" style="margin:0">Backtest</div>
+              <p class="screen-sub" style="margin:3px 0 0">Causal Historical Backtest — BTCUSDT (15m) • 500 bars • 42 confirmed trades</p>
+            </div>
+            <button class="icon-btn sm" aria-label="Close sheet"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
+          </div>
+
+          <div class="tile-grid3" style="margin:12px 0 8px">
+            <div class="tile"><div class="l">TOTAL TRADES</div><div class="v">42</div></div>
+            <div class="tile"><div class="l">WIN RATE</div><div class="v green">61.9%</div></div>
+            <div class="tile"><div class="l">PROFIT FACTOR</div><div class="v">1.84</div></div>
+          </div>
+          <div class="tile-grid3" style="margin-bottom:12px">
+            <div class="tile"><div class="l">NET PROFIT</div><div class="v green">+12.4%</div></div>
+            <div class="tile"><div class="l">EXPECTANCY</div><div class="v">0.42R</div></div>
+            <div class="tile"><div class="l">MAX DD</div><div class="v red">−6.8%</div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Direction &amp; Avg R</span></div>
+            <div class="kv-row"><span class="k"><span class="badge long" style="margin-right:7px">LONG</span>26 trades · 65.4% win</span><span class="v green">+0.51R</span></div>
+            <div class="kv-row"><span class="k"><span class="badge short" style="margin-right:7px">SHORT</span>16 trades · 56.3% win</span><span class="v green">+0.28R</span></div>
+          </div>
+
+          <div class="card">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Chronological Splits</span><span class="badge grey mono">NO LOOK-AHEAD</span></div>
+            <div class="kv-row"><span class="k">Train <span class="dim mono" style="font-size:11px">bars 1–250</span></span><span class="v">WR 59.1% · <span class="green">+0.38R</span></span></div>
+            <div class="kv-row"><span class="k">Validation <span class="dim mono" style="font-size:11px">bars 251–375</span></span><span class="v">WR 60.0% · <span class="green">+0.41R</span></span></div>
+            <div class="kv-row"><span class="k">Out-of-Sample <span class="dim mono" style="font-size:11px">bars 376–500</span></span><span class="v">WR 66.7% · <span class="green">+0.49R</span></span></div>
+          </div>
+
+          <div class="card">
+            <div class="card-h"><span class="card-title" style="font-size:13.5px">Regime &amp; Volatility Performance</span></div>
+            <div class="kv-row"><span class="k">Trending regime</span><span class="v">18 trades · <span class="green">+0.57R</span></span></div>
+            <div class="kv-row"><span class="k">Ranging regime</span><span class="v">24 trades · <span class="green">+0.31R</span></span></div>
+            <div class="kv-row"><span class="k">High volatility (ATR ↑)</span><span class="v">15 trades · <span class="green">+0.52R</span></span></div>
+            <div class="kv-row"><span class="k">Low volatility (ATR ↓)</span><span class="v">27 trades · <span class="green">+0.36R</span></span></div>
+          </div>
+
+          <div class="card" style="border-color:rgba(56,189,248,.4);margin-bottom:2px">
+            <div class="card-h">
+              <span style="display:flex;align-items:center;gap:8px"><span style="font-family:'Space Grotesk';font-weight:700;font-size:14.5px">BTC/USDT</span><span class="badge long">LONG</span></span>
+              <span class="badge grey mono">TRACKED TRADE DETAIL</span>
+            </div>
+            <div style="display:flex;gap:8px">
+              <div class="pnl-box est"><div class="l">EST. NET UNREALIZED PNL</div><div class="v cyan">+$142.80</div><div class="dim" style="font-size:10.5px;margin-top:3px">Live mark estimate</div></div>
+              <div class="pnl-box real"><div class="l">CONFIRMED REALIZED PNL</div><div class="v green">+$61.35</div><div class="dim" style="font-size:10.5px;margin-top:3px">Banked at TP1 partial</div></div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:11px">
+              <span class="badge long mono">TP1 · HIT ✓</span>
+              <span class="badge grey mono">TP2 · ARMED</span>
+              <span class="badge grey mono">TP3 · PENDING</span>
+              <span class="badge grey mono">SL · ACTIVE</span>
+            </div>
+            <div class="mono muted" style="font-size:11px;margin-top:9px">Entry 94,280.50 · SL 94,300.00 · TP1 94,800.00 · TP2 95,363.27</div>
+            <div class="action-grid">
+              <button class="btn-outline">Edit Levels</button>
+              <button class="btn-outline">Pause</button>
+              <button class="btn-outline">Close Manually</button>
+              <button class="btn-outline danger">Delete</button>
+            </div>
+          </div>
+        </div>
+        <nav class="bottomnav"><div class="navrow" data-nav="chart"></div><div class="gesture"><i></i></div></nav>
+      </section>
+    <script>
+
+      (function(){
+        "use strict";
+        var C = { bg:"#0B0E11", card:"#14181E", surface:"#1C222B", border:"#2B3139",
+                  gold:"#F0B90B", bull:"#0ECB81", bear:"#F6465D", cyan:"#38BDF8",
+                  violet:"#A78BFA", t1:"#EAECEF", t2:"#848E9C", t3:"#5E6673" };
+
+        /* ---------- bottom nav ---------- */
+        var NAV = [
+          { id:"chart",  label:"Chart Bot",
+            svg:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#848E9C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 2.5V5M7 15v6.5M17 2v3.5M17 16v6"/><rect x="4.4" y="5" width="5.2" height="10" rx="1.1"/><rect x="14.4" y="5.5" width="5.2" height="10.5" rx="1.1"/></svg>' },
+          { id:"scan",   label:"Auto Scan",
+            svg:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#848E9C" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="4.7"/><circle cx="12" cy="12" r="0.9" stroke-width="2.6"/></svg>' },
+          { id:"alerts", label:"Alerts", badge:2,
+            svg:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#848E9C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-2.5 8-2.5 8h17S18 15 18 8"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></svg>' },
+          { id:"config", label:"Bot Config",
+            svg:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#848E9C" stroke-width="2" stroke-linecap="round"><path d="M3 6h7.2M16.8 6H21M3 12h3.4M12.6 12H21M3 18h10.2M19.8 18H21"/><circle cx="13.5" cy="6" r="2.1"/><circle cx="9.5" cy="12" r="2.1"/><circle cx="16.5" cy="18" r="2.1"/></svg>' }
+        ];
+        document.querySelectorAll(".navrow").forEach(function(row){
+          var active = row.getAttribute("data-nav");
+          row.innerHTML = NAV.map(function(n){
+            var on = n.id === active;
+            return '<button class="navitem' + (on ? " on" : "") + '" data-goto="' + n.id + '">' +
+              '<span class="pill-ic">' + n.svg + (n.badge ? '<span class="navbadge">' + n.badge + "</span>" : "") + "</span>" +
+              "<span>" + n.label + "</span></button>";
+          }).join("");
+        });
+
+        
+        /* ---------- bottom nav scrolls to the tapped screen ---------- */
+        document.querySelectorAll(".navitem").forEach(function(b){
+          b.addEventListener("click", function(){
+            var t = document.getElementById("phone-" + b.getAttribute("data-goto"));
+            if (t) t.scrollIntoView({ behavior: "smooth", block: "start" });
+          });
+        });
+/* ---------- switches ---------- */
+        document.querySelectorAll(".switch").forEach(function(sw){
+          sw.addEventListener("click", function(){
+            sw.setAttribute("aria-checked", sw.getAttribute("aria-checked") === "true" ? "false" : "true");
+          });
+        });
+
+        /* ---------- chip / segmented groups ---------- */
+        document.querySelectorAll("[data-group]").forEach(function(chip){
+          chip.addEventListener("click", function(){
+            var g = chip.getAttribute("data-group");
+            document.querySelectorAll('[data-group="' + g + '"]').forEach(function(c){
+              c.classList.remove("sel"); c.classList.remove("sel-green");
+            });
+            chip.classList.add("sel");
+          });
+        });
+
+        /* ---------- radio rows ---------- */
+        document.querySelectorAll("[data-radio]").forEach(function(r){
+          r.addEventListener("click", function(){
+            var g = r.getAttribute("data-radio");
+            document.querySelectorAll('[data-radio="' + g + '"]').forEach(function(x){ x.classList.remove("sel"); });
+            r.classList.add("sel");
+          });
+        });
+
+        /* ---------- sliders ---------- */
+        document.querySelectorAll('input[type="range"]').forEach(function(r){
+          var out = r.closest(".slider-row").querySelector("[data-out]");
+          function paint(){
+            var min = parseFloat(r.min), max = parseFloat(r.max), v = parseFloat(r.value);
+            r.style.setProperty("--fill", ((v - min) / (max - min) * 100) + "%");
+            var f = r.getAttribute("data-fmt");
+            if (f === "usd") out.textContent = "$" + v.toLocaleString("en-US");
+            else if (f === "pct") out.textContent = v.toFixed(2).replace(/0$/, "") + "%";
+            else if (f === "lev") out.textContent = v + "x";
+            else if (f === "atr") out.textContent = v + "x ATR";
+          }
+          r.addEventListener("input", paint); paint();
+        });
+
+        /* ---------- 10-gate checklist ---------- */
+        var GATES = [
+          [1,"HTF Trend Alignment (1D/4H/1H)","All higher timeframes bullish",true],
+          [2,"Entry Timeframe Trigger","15m bullish structure break confirmed",true],
+          [3,"ADX Trend Strength","ADX 21 on entry timeframe, rising",true],
+          [4,"EMA Ribbon Alignment","Price above EMA 9/21/50, ribbon expanding",true],
+          [5,"Momentum (RSI + MACD)","RSI 61.4, MACD histogram positive",true],
+          [6,"Volume Confirmation","Volume 1.3× the 20-period average",true],
+          [7,"Risk / Reward ≥ 1:2","Plan R:R 1:2.4 to TP2",true],
+          [8,"Funding & Open Interest","Funding 0.98% — mildly crowded longs",false],
+          [9,"Structural Obstacle Clearance","Resistance at 95,120 within 1 ATR of TP2",false],
+          [10,"News / Volatility Filter","Elevated event volatility in next 4H window",false]
+        ];
+        var check = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0ECB81" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex:0 0 auto;margin-top:1px"><circle cx="12" cy="12" r="9" fill="rgba(14,203,129,.12)"/><path d="M8.5 12.5l2.4 2.4L15.7 9.5"/></svg>';
+        var cross = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#F6465D" stroke-width="2.2" stroke-linecap="round" style="flex:0 0 auto;margin-top:1px"><circle cx="12" cy="12" r="9" fill="rgba(246,70,93,.1)"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/></svg>';
+        document.getElementById("gateList").innerHTML = GATES.map(function(g){
+          return '<div class="gate-row' + (g[3] ? "" : " fail") + '">' + (g[3] ? check : cross) +
+            '<div><div class="gn">' + g[0] + ". " + g[1] + '</div><div class="gr">' + g[2] + "</div></div></div>";
+        }).join("");
+
+        /* ---------- scanner cards (layout + details as in the original app) ---------- */
+        var SCANS = [
+          { pair:"BTC", price:"59,110.97", chg:"-2.59%", gate:"Gate 6 (Price Action Confirmation): No",        score:71, adx:25, gates:"8/10", rsi:37, pts:"0,4 10,14 18,8 28,20 38,26 48,18 58,24 68,20 78,28 88,26 98,31 110,29" },
+          { pair:"SOL", price:"68.630",    chg:"-4.51%", gate:"Gate 6 (Price Action Confirmation): No",        score:66, adx:19, gates:"8/10", rsi:35, pts:"0,5 12,12 24,26 34,31 44,24 54,16 64,20 74,28 84,33 96,30 110,33" },
+          { pair:"BNB", price:"541.60",    chg:"-2.46%", gate:"Gate 5 (Momentum Confirmation): Weak or falling", score:65, adx:25, gates:"7/10", rsi:36, pts:"0,6 12,10 22,18 32,17 44,26 56,25 66,24 78,27 90,26 110,29" },
+          { pair:"ADA", price:"0.14280",   chg:"-4.42%", gate:"Gate 5 (Momentum Confirmation): Weak or falling", score:61, adx:25, gates:"7/10", rsi:34, pts:"0,8 10,5 20,14 30,26 40,31 52,29 62,20 72,18 84,24 96,22 110,25" }
+        ];
+        var xSvg = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg>';
+        document.getElementById("scanList").innerHTML = SCANS.map(function(s){
+          return '<div class="card scan-card">' +
+            '<div style="display:flex;align-items:flex-start;gap:6px">' +
+              '<div style="flex:1 1 auto;min-width:0"><span class="pair">' + s.pair + '<span class="quote"> /USDT</span></span>' +
+              '<div class="price" style="color:' + C.bear + '">' + s.price + ' &nbsp;·&nbsp; ' + s.chg + '</div></div>' +
+              '<svg viewBox="0 0 110 34" width="52" height="16" style="flex:0 0 auto;margin:4px 0 0 auto" aria-hidden="true"><polyline points="' + s.pts + '" fill="none" stroke="' + C.gold + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>' +
+              '<span class="badge goldb pill" style="flex:0 0 auto;margin-top:1px;padding:5px 9px">NO TRADE</span>' +
+              '<button class="scan-x" data-pair="' + s.pair + '" aria-label="Dismiss ' + s.pair + '/USDT">' + xSvg + '</button>' +
+            '</div>' +
+            '<div class="gate-line"><span class="gate-txt">' + s.gate + '</span>' +
+            '<span class="score">' + s.score + '/100 &nbsp;·&nbsp; ADX ' + s.adx + '</span></div>' +
+            '<div class="gradbar' + (s.chg.charAt(0) === "-" ? " short" : "") + '"><i style="width:' + s.score + '%"></i></div>' +
+            '<div class="foot"><span class="status">NO TRADE</span>' +
+            '<span class="gates">Gates ' + s.gates + '</span>' +
+            '<span class="rsi">RSI ' + s.rsi + '</span></div>' +
+            "</div>";
+        }).join("");
+        document.querySelectorAll(".scan-x").forEach(function(b){
+          b.addEventListener("click", function(){
+            var c = b.closest(".scan-card");
+            if (c) c.style.display = "none";
+          });
+        });
+
+        /* ---------- candlestick chart ---------- */
+        (function drawChart(){
+          var svg = document.getElementById("mainChart");
+          var W = 348, H = 218, axisW = 46, plotW = W - axisW, plotH = 196, top = 8;
+          var P_MIN = 93300, P_MAX = 95600;
+          function Y(p){ return top + (P_MAX - p) / (P_MAX - P_MIN) * plotH; }
+          var candles = [
+            [93420,93560,93380,93520],[93520,93510,93440,93480],[93480,93620,93460,93590],[93590,93540,93490,93520],
+            [93520,93680,93500,93650],[93650,93720,93580,93610],[93610,93780,93590,93750],[93750,93700,93620,93660],
+            [93660,93840,93640,93810],[93810,93890,93740,93830],[93830,93790,93760,93960],[93960,94080,93900,94020],
+            [94020,93980,93930,94140],[94140,94260,94060,94190],[94190,94150,94100,94280],[94280,94390,94200,94330],
+            [94330,94290,94240,94440],[94440,94530,94360,94480],[94480,94420,94390,94290],[94290,94400,94260,94280]
+          ];
+          var n = candles.length, step = plotW / n, bw = Math.min(9, step * 0.55);
+          var s = "";
+          /* gridlines + axis */
+          [95600, 95000, 94400, 93800].forEach(function(p){
+            s += '<line x1="0" y1="' + Y(p) + '" x2="' + plotW + '" y2="' + Y(p) + '" stroke="#1C222B" stroke-width="1"/>' +
+                 '<text x="' + (plotW + 5) + '" y="' + (Y(p) + 3) + '" fill="#5E6673" font-size="8.5" font-family="JetBrains Mono">' + p.toLocaleString("en-US") + "</text>";
+          });
+          /* bollinger bands */
+          var bbU = [], bbL = [], mid = [];
+          for (var i = 0; i < n; i++){
+            var cx = i * step + step / 2, base = 93400 + i * 52;
+            bbU.push(cx + "," + Y(base + 260)); bbL.push(cx + "," + Y(base - 240)); mid.push(cx + "," + Y(base + 10));
+          }
+          s += '<polygon points="' + bbU.join(" ") + " " + bbL.slice().reverse().join(" ") + '" fill="rgba(56,189,248,.05)"/>';
+          s += '<polyline points="' + bbU.join(" ") + '" fill="none" stroke="rgba(56,189,248,.4)" stroke-width="1"/>';
+          s += '<polyline points="' + bbL.join(" ") + '" fill="none" stroke="rgba(56,189,248,.4)" stroke-width="1"/>';
+          /* candles */
+          candles.forEach(function(c, i){
+            var cx = i * step + step / 2, up = c[3] >= c[0], col = up ? C.bull : C.bear;
+            var yO = Y(c[0]), yH = Y(c[1]), yL = Y(c[2]), yC = Y(c[3]);
+            s += '<line x1="' + cx + '" y1="' + yH + '" x2="' + cx + '" y2="' + yL + '" stroke="' + col + '" stroke-width="1.2"/>' +
+                 '<rect x="' + (cx - bw / 2) + '" y="' + Math.min(yO, yC) + '" width="' + bw + '" height="' + Math.max(2, Math.abs(yC - yO)) + '" fill="' + col + '" rx="1"/>';
+          });
+          /* EMAs */
+          function ema(off, colr, w){
+            var pts = [];
+            for (var i = 0; i < n; i++){ pts.push((i * step + step / 2) + "," + Y(93430 + i * 51 + off - Math.sin(i / 3.1) * 26)); }
+            return '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + colr + '" stroke-width="' + w + '" stroke-linejoin="round" opacity=".92"/>';
+          }
+          s += ema(95, C.violet, 1.4) + ema(150, C.cyan, 1.4) + ema(205, C.gold, 1.6);
+          /* last price tag */
+          s += '<rect x="' + plotW + '" y="' + (Y(94280.5) - 7) + '" width="' + axisW + '" height="14" rx="3" fill="#0ECB81"/>' +
+               '<text x="' + (plotW + 4) + '" y="' + (Y(94280.5) + 3.2) + '" fill="#04241a" font-size="8.3" font-weight="700" font-family="JetBrains Mono">94,280</text>';
+          /* TP / SL dashed levels */
+          function level(p, label, colr){
+            var y = Y(p);
+            return '<line x1="0" y1="' + y + '" x2="' + plotW + '" y2="' + y + '" stroke="' + colr + '" stroke-width="1.2" stroke-dasharray="5 4" opacity=".85"/>' +
+              '<rect x="3" y="' + (y - 8) + '" width="' + (label.length * 6.4 + 12) + '" height="15" rx="4" fill="#0B0E11" stroke="' + colr + '"/>' +
+              '<text x="9" y="' + (y + 3.4) + '" fill="' + colr + '" font-size="9" font-weight="700" font-family="JetBrains Mono">' + label + "</text>";
+          }
+          s += level(95363.27, "TP2 95,363.27", C.bull);
+          s += level(94800.00, "TP1 94,800.00", C.bull);
+          s += level(94300.00, "SL 94,300.00", C.bear);
+          svg.innerHTML = s;
+        })();
+
+              })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,553 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CandlestickChart
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.CandlestickChart
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.model.Timeframe
+import com.example.notifications.SignalNotificationHelper
+import com.example.ui.FuturesViewModel
+import com.example.ui.components.AccountAuthSheet
+import com.example.ui.screens.AlertsScreen
+import com.example.ui.screens.BotConfigScreen
+import com.example.ui.screens.ChartAnalysisScreen
+import com.example.ui.screens.ScannerScreen
+import com.example.ui.theme.BearCrimson
+import com.example.ui.theme.BinanceGold
+import com.example.ui.theme.BinanceGoldContainer
+import com.example.ui.theme.DeepNavyCanvas
+import com.example.ui.theme.FuturesPulseTheme
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TerminalSurfaceHigh
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+enum class BotDestination(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    CHART("Chart Bot", Icons.Filled.CandlestickChart, Icons.Outlined.CandlestickChart),
+    SCANNER("Auto Scan", Icons.Filled.Radar, Icons.Outlined.Radar),
+    ALERTS("Alerts", Icons.Filled.NotificationsActive, Icons.Outlined.NotificationsActive),
+    CONFIG("Bot Config", Icons.Filled.Tune, Icons.Outlined.Tune)
+}
+
+data class NotificationTapPayload(
+    val symbol: String? = null,
+    val timeframeCode: String? = null,
+    val destinationTab: String? = null,
+    val tradeId: String? = null
+) {
+    val hasNavigationTarget: Boolean
+        get() = !symbol.isNullOrBlank() || !destinationTab.isNullOrBlank() || !tradeId.isNullOrBlank()
+}
+
+private fun extractNotificationTapPayload(intent: Intent?): NotificationTapPayload {
+    if (intent == null) return NotificationTapPayload()
+    val symbol = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_SYMBOL)
+        ?: intent.getStringExtra("symbol")
+        ?: intent.getStringExtra("pair")
+    val timeframe = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_TIMEFRAME)
+        ?: intent.getStringExtra("timeframe")
+        ?: intent.getStringExtra("timeframeCode")
+    val tab = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_TAB)
+        ?: intent.getStringExtra("tab")
+        ?: intent.getStringExtra("destination")
+    val tradeId = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_TRADE_ID)
+        ?: intent.getStringExtra("trade_id")
+        ?: intent.getStringExtra("tradeId")
+    return NotificationTapPayload(
+        symbol = symbol?.trim()?.takeIf { it.isNotBlank() },
+        timeframeCode = timeframe?.trim()?.takeIf { it.isNotBlank() },
+        destinationTab = tab?.trim()?.takeIf { it.isNotBlank() },
+        tradeId = tradeId?.trim()?.takeIf { it.isNotBlank() }
+    )
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val initialTap = extractNotificationTapPayload(intent)
+
+        setContent {
+            FuturesPulseTheme {
+                FuturesPulseApp(initialTapPayload = initialTap)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val tap = extractNotificationTapPayload(intent)
+        if (tap.hasNavigationTarget) {
+            val vm = ViewModelProvider(this)[FuturesViewModel::class.java]
+            vm.handleNotificationNavigation(
+                symbol = tap.symbol,
+                timeframeCode = tap.timeframeCode,
+                destinationTab = tap.destinationTab,
+                tradeId = tap.tradeId
+            )
+        }
+    }
+}
+
+@Composable
+fun FuturesPulseApp(
+    initialTapPayload: NotificationTapPayload = NotificationTapPayload(),
+    viewModel: FuturesViewModel = viewModel()
+) {
+    val context = LocalContext.current
+    var currentTab by rememberSaveable { mutableStateOf(BotDestination.CHART) }
+    var hasRequestedNotifPermission by rememberSaveable { mutableStateOf(false) }
+    var showAccountSheet by rememberSaveable { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val startupNotifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onNotificationPermissionResult(granted)
+    }
+
+    val config by viewModel.config.collectAsStateWithLifecycle()
+    val chartState by viewModel.chartState.collectAsStateWithLifecycle()
+    val scannerState by viewModel.scannerState.collectAsStateWithLifecycle()
+    val secondsUntilRefresh by viewModel.secondsUntilNextRefresh.collectAsStateWithLifecycle()
+    val oscillatorType by viewModel.oscillatorType.collectAsStateWithLifecycle()
+    val visibleCandlesCount by viewModel.visibleCandlesCount.collectAsStateWithLifecycle()
+    val allPerpContracts by viewModel.allPerpContracts.collectAsStateWithLifecycle()
+    val alertPrefs by viewModel.alertPreferences.collectAsStateWithLifecycle()
+    val alertRules by viewModel.alertRules.collectAsStateWithLifecycle()
+    val triggeredAlerts by viewModel.triggeredAlerts.collectAsStateWithLifecycle()
+    val unreadAlertCount by viewModel.unreadAlertCount.collectAsStateWithLifecycle()
+    val alertDiagnostics by viewModel.alertDiagnostics.collectAsStateWithLifecycle()
+    val backtestState by viewModel.backtestState.collectAsStateWithLifecycle()
+    val trackedTrades by viewModel.trackedTrades.collectAsStateWithLifecycle()
+    val reversalBySymbol by viewModel.reversalBySymbol.collectAsStateWithLifecycle()
+    val tradeNotifPrefs by viewModel.tradeNotifPrefs.collectAsStateWithLifecycle()
+    val pendingTradeDraft by viewModel.pendingTradeDraft.collectAsStateWithLifecycle()
+    val selectedTradeDetailId by viewModel.selectedTradeDetailId.collectAsStateWithLifecycle()
+    val streamConnectionStatus by viewModel.streamConnectionStatus.collectAsStateWithLifecycle()
+    val fcmSyncState by viewModel.fcmSyncState.collectAsStateWithLifecycle()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !SignalNotificationHelper.hasNotificationPermission(context) &&
+            !hasRequestedNotifPermission
+        ) {
+            hasRequestedNotifPermission = true
+            startupNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(initialTapPayload) {
+        if (initialTapPayload.hasNavigationTarget) {
+            viewModel.handleNotificationNavigation(
+                symbol = initialTapPayload.symbol,
+                timeframeCode = initialTapPayload.timeframeCode,
+                destinationTab = initialTapPayload.destinationTab,
+                tradeId = initialTapPayload.tradeId
+            )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.notificationTabRequests.collect { tabName ->
+            BotDestination.entries.firstOrNull { it.name == tabName }?.let { dest ->
+                currentTab = dest
+                if (dest == BotDestination.ALERTS) viewModel.markAlertsRead()
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.inAppAlertBanner.collect { event ->
+            val result = snackbarHostState.showSnackbar(
+                message = "${event.title} — ${event.message}",
+                actionLabel = "View Chart",
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.selectSymbol(event.symbol, Timeframe.fromCode(event.timeframeCode))
+                currentTab = BotDestination.CHART
+            }
+        }
+    }
+
+    if (currentTab != BotDestination.CHART) {
+        BackHandler {
+            currentTab = BotDestination.CHART
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBg)
+    ) {
+        val useNavRail = maxWidth >= 680.dp
+
+        Scaffold(
+            containerColor = ObsidianBg,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = TerminalSurfaceHigh,
+                        contentColor = TextPrimary,
+                        actionColor = BinanceGold
+                    )
+                }
+            },
+            bottomBar = {
+                if (!useNavRail) {
+                    V2BottomNavBar(
+                        currentTab = currentTab,
+                        unreadAlertCount = unreadAlertCount,
+                        onSelectTab = { dest ->
+                            currentTab = dest
+                            if (dest == BotDestination.ALERTS) viewModel.markAlertsRead()
+                        }
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useNavRail) {
+                    NavigationRail(
+                        containerColor = DeepNavyCanvas,
+                        modifier = Modifier.fillMaxHeight()
+                    ) {
+                        BotDestination.entries.forEach { dest ->
+                            val selected = currentTab == dest
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    currentTab = dest
+                                    if (dest == BotDestination.ALERTS) viewModel.markAlertsRead()
+                                },
+                                icon = {
+                                    DestinationIcon(
+                                        dest = dest,
+                                        selected = selected,
+                                        unreadAlertCount = unreadAlertCount
+                                    )
+                                },
+                                label = { Text(dest.label) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = BinanceGold,
+                                    selectedTextColor = TextPrimary,
+                                    indicatorColor = BinanceGold.copy(alpha = 0.18f),
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary
+                                ),
+                                modifier = Modifier.testTag("nav_tab_${dest.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                Crossfade(
+                    targetState = currentTab,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "tabTransition",
+                    modifier = Modifier.weight(1f)
+                ) { tab ->
+                    when (tab) {
+                        BotDestination.CHART -> ChartAnalysisScreen(
+                            uiState = chartState,
+                            config = config,
+                            secondsUntilRefresh = secondsUntilRefresh,
+                            oscillatorType = oscillatorType,
+                            visibleCandlesCount = visibleCandlesCount,
+                            allPerpContracts = allPerpContracts,
+                            backtestState = backtestState,
+                            trackedTrades = trackedTrades,
+                            reversalBySymbol = reversalBySymbol,
+                            streamConnectionStatus = streamConnectionStatus,
+                            tradeNotifPrefs = tradeNotifPrefs,
+                            pendingTradeDraft = pendingTradeDraft,
+                            selectedTradeDetailId = selectedTradeDetailId,
+                            authState = authState,
+                            onOpenAccountSheet = { showAccountSheet = true },
+                            onSelectSymbol = { viewModel.selectSymbol(it) },
+                            onSelectTimeframe = viewModel::selectTimeframe,
+                            onToggleAutoScan = viewModel::toggleAutoScan,
+                            onRefreshNow = { viewModel.refreshActiveChart(showLoading = true) },
+                            onSelectOscillator = viewModel::setOscillatorType,
+                            onCycleZoom = viewModel::cycleVisibleCandlesCount,
+                            onRunBacktest = viewModel::runBacktestForSelectedSymbol,
+                            onDismissBacktest = viewModel::dismissBacktest,
+                            onTrackHighAccuracyTrade = { eval, mark, last ->
+                                viewModel.openTradeDraftFromHighAccuracy(eval, mark, last)
+                            },
+                            onTrackStandardTrade = viewModel::openTradeDraftFromStandard,
+                            onConfirmTradeDraft = { method, entry, qty, lev, sl, tp1, tp2, tp3, onErr ->
+                                viewModel.confirmTradeDraft(method, entry, qty, lev, sl, tp1, tp2, tp3, onError = onErr)
+                            },
+                            onDismissTradeDraft = viewModel::dismissTradeDraft,
+                            onOpenTradeDetails = viewModel::openTradeDetails,
+                            onDismissTradeDetails = viewModel::dismissTradeDetails,
+                            onConfirmPartialExit = { id, qty, price, src, milestone, onErr ->
+                                viewModel.confirmPartialExit(id, qty, price, src, milestone, onErr)
+                            },
+                            onEditTrackedTradeLevels = { id, sl, tp1, tp2, tp3, onErr, onOk ->
+                                viewModel.editTrackedTradeLevels(id, sl, tp1, tp2, tp3, onErr, onOk)
+                            },
+                            onTogglePauseTrackedTrade = viewModel::togglePauseTrackedTrade,
+                            onCloseTrackedTradeManually = viewModel::closeTrackedTradeManually,
+                            onDeleteTrackedTrade = viewModel::deleteTrackedTrade
+                        )
+
+                        BotDestination.SCANNER -> ScannerScreen(
+                            scannerState = scannerState,
+                            config = config,
+                            allPerpContracts = allPerpContracts,
+                            onScanNow = viewModel::scanCurrentUniverse,
+                            onStopScan = viewModel::stopScan,
+                            onSelectUniverse = viewModel::setScannerUniverse,
+                            onSelectFilter = viewModel::setScannerFilter,
+                            onSelectSort = viewModel::setScannerSort,
+                            onOpenChart = { symbol ->
+                                viewModel.selectSymbol(symbol)
+                                currentTab = BotDestination.CHART
+                            },
+                            onAddPair = viewModel::addSymbolToWatchlist,
+                            onAddAllPerps = viewModel::addAllPerpsToWatchlist,
+                            onRemovePair = viewModel::removeSymbolFromWatchlist
+                        )
+
+                        BotDestination.ALERTS -> AlertsScreen(
+                            alertPrefs = alertPrefs,
+                            alertRules = alertRules,
+                            triggeredAlerts = triggeredAlerts,
+                            botConfig = config,
+                            allPerpContracts = allPerpContracts,
+                            tradeNotifPrefs = tradeNotifPrefs,
+                            fcmSyncState = fcmSyncState,
+                            alertDiagnostics = alertDiagnostics,
+                            onUpdateAlertPrefs = viewModel::updateAlertPreferences,
+                            onUpdateTradeNotifPrefs = viewModel::updateTradeNotificationPreferences,
+                            onToggleBackgroundMonitor = viewModel::toggleBackgroundMonitor,
+                            onCreateRule = viewModel::createAlertRule,
+                            onToggleRule = viewModel::toggleAlertRuleEnabled,
+                            onDeleteRule = viewModel::deleteAlertRule,
+                            onClearHistory = viewModel::clearAlertHistory,
+                            onSendTestAlert = viewModel::sendLiveTestNotification,
+                            onSyncFcmToken = { viewModel.syncFcmToken() },
+                            onNotificationPermissionResult = viewModel::onNotificationPermissionResult,
+                            onOpenChart = { symbol, tf ->
+                                viewModel.selectSymbol(symbol, tf)
+                                currentTab = BotDestination.CHART
+                            }
+                        )
+
+                        BotDestination.CONFIG -> BotConfigScreen(
+                            config = config,
+                            authState = authState,
+                            fcmSyncState = fcmSyncState,
+                            onOpenAccountSheet = { showAccountSheet = true },
+                            onUpdateConfig = viewModel::updateBotSettings
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAccountSheet) {
+        AccountAuthSheet(
+            authState = authState,
+            fcmSyncState = fcmSyncState,
+            onSignIn = viewModel::signInWithSupabase,
+            onSignUp = viewModel::signUpWithSupabase,
+            onSignOut = viewModel::signOutFromSupabase,
+            onSyncFcmToken = { viewModel.syncFcmToken() },
+            onClearFeedback = viewModel::clearAuthFeedback,
+            onDismiss = { showAccountSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun V2BottomNavBar(
+    currentTab: BotDestination,
+    unreadAlertCount: Int,
+    onSelectTab: (BotDestination) -> Unit
+) {
+    Surface(
+        color = androidx.compose.ui.graphics.Color(0xF7101318),
+        tonalElevation = 0.dp
+    ) {
+        Column(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
+            HorizontalDivider(color = TerminalBorder, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BotDestination.entries.forEach { dest ->
+                    val selected = currentTab == dest
+                    val iconColor = if (selected) BinanceGold else TextSecondary
+                    val labelColor = if (selected) TextPrimary else TextSecondary
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .clickable { onSelectTab(dest) }
+                            .padding(vertical = 5.dp)
+                            .testTag("nav_tab_${dest.name.lowercase()}")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(width = 52.dp, height = 28.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) BinanceGold.copy(alpha = 0.18f)
+                                    else androidx.compose.ui.graphics.Color.Transparent
+                                )
+                        ) {
+                            DestinationIcon(
+                                dest = dest,
+                                selected = selected,
+                                unreadAlertCount = unreadAlertCount,
+                                tint = iconColor
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = dest.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = labelColor,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DestinationIcon(
+    dest: BotDestination,
+    selected: Boolean,
+    unreadAlertCount: Int,
+    tint: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified
+) {
+    val icon = if (selected) dest.selectedIcon else dest.unselectedIcon
+    if (dest == BotDestination.ALERTS && unreadAlertCount > 0) {
+        BadgedBox(
+            badge = {
+                Badge(containerColor = BearCrimson, contentColor = androidx.compose.ui.graphics.Color.White) {
+                    Text(if (unreadAlertCount > 9) "9+" else "$unreadAlertCount")
+                }
+            }
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = dest.label,
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    } else {
+        Icon(
+            imageVector = icon,
+            contentDescription = dest.label,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}

@@ -1,0 +1,1317 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.analysis.TradeTrackingEngine
+import com.example.data.AuthOperationResult
+import com.example.data.BinanceFuturesStreamClient
+import com.example.data.BotPreferencesStore
+import com.example.data.FcmSyncState
+import com.example.data.FcmTokenRepository
+import com.example.data.FuturesRepository
+import com.example.data.SupabaseAuthRepository
+import com.example.data.SupabaseAuthState
+import com.example.data.TrackedTradesStore
+import com.example.model.AlertPreferences
+import com.example.model.AlertTriggerCondition
+import com.example.model.AnalysisMode
+import com.example.model.BacktestReport
+import com.example.model.BotConfig
+import com.example.model.ChartAnalysis
+import com.example.model.FeedDiagnosticsState
+import com.example.model.HighAccuracyDecision
+import com.example.model.HighAccuracyEvaluation
+import com.example.model.LiveKlineUpdate
+import com.example.model.MarketFeedSource
+import com.example.model.MarketPriceTick
+import com.example.model.OscillatorType
+import com.example.model.PerpContractInfo
+import com.example.model.ScannerFilter
+import com.example.model.ScannerSort
+import com.example.model.ScannerUniverse
+import com.example.model.SignalAlertRule
+import com.example.model.SignalDirection
+import com.example.model.Timeframe
+import com.example.model.TrackedTradeRecord
+import com.example.model.TrackingConnectionStatus
+import com.example.model.TradeDirection
+import com.example.model.TradeEntryMethod
+import com.example.model.TradeNotificationEvent
+import com.example.model.TradeNotificationPreferences
+import com.example.model.TradePriceSource
+import com.example.model.TrendReversalAnalysis
+import com.example.model.TriggeredAlertEvent
+import com.example.notifications.FuturesMonitorService
+import com.example.notifications.SignalAlertEngine
+import com.example.notifications.SignalNotificationHelper
+import com.example.ui.components.formatPrice
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+import kotlin.math.abs
+
+sealed interface ChartUiState {
+    data object Loading : ChartUiState
+    data class Success(val analysis: ChartAnalysis) : ChartUiState
+    data class Error(val message: String) : ChartUiState
+}
+
+sealed interface BacktestUiState {
+    data object Idle : BacktestUiState
+    data class Running(val symbol: String) : BacktestUiState
+    data class Result(val report: BacktestReport) : BacktestUiState
+    data class Error(val message: String) : BacktestUiState
+}
+
+data class ScannerUiState(
+    val isScanning: Boolean = false,
+    val progressDone: Int = 0,
+    val progressTotal: Int = 0,
+    val results: List<ChartAnalysis> = emptyList(),
+    val filter: ScannerFilter = ScannerFilter.ALL,
+    val sort: ScannerSort = ScannerSort.CONFIDENCE,
+    val errorMessage: String? = null,
+    val lastScanMillis: Long? = null
+) {
+    val filteredResults: List<ChartAnalysis>
+        get() {
+            val filtered = when (filter) {
+                ScannerFilter.ALL -> results
+                ScannerFilter.LONGS -> results.filter { item ->
+                    val ha = item.highAccuracy
+                    if (ha != null) ha.decision == HighAccuracyDecision.CONFIRMED_LONG
+                    else item.direction == SignalDirection.LONG || item.direction == SignalDirection.STRONG_LONG
+                }
+                ScannerFilter.SHORTS -> results.filter { item ->
+                    val ha = item.highAccuracy
+                    if (ha != null) ha.decision == HighAccuracyDecision.CONFIRMED_SHORT
+                    else item.direction == SignalDirection.SHORT || item.direction == SignalDirection.STRONG_SHORT
+                }
+                ScannerFilter.HIGH_CONF -> results.filter { item ->
+                    val ha = item.highAccuracy
+                    if (ha != null) ha.decision != HighAccuracyDecision.NO_TRADE || ha.confluenceScore >= 80
+                    else item.confidencePct >= 60
+                }
+            }
+            return when (sort) {
+                ScannerSort.CONFIDENCE -> filtered.sortedByDescending { item ->
+                    val ha = item.highAccuracy
+                    if (ha != null) {
+                        val confirmedBonus = if (ha.decision != HighAccuracyDecision.NO_TRADE) 1000 else 0
+                        confirmedBonus + ha.confluenceScore
+                    } else {
+                        abs(item.confluenceScore)
+                    }
+                }
+                ScannerSort.CHANGE_24H -> filtered.sortedByDescending { abs(it.ticker.priceChangePercent24h) }
+                ScannerSort.VOLUME -> filtered.sortedByDescending { it.ticker.quoteVolume24h }
+            }
+        }
+}
+
+class FuturesViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val prefsStore = BotPreferencesStore(application)
+    private val tradesStore = TrackedTradesStore(application)
+    private val fcmTokenRepo = FcmTokenRepository(application)
+    private val authRepo = SupabaseAuthRepository(application)
+    private val streamClient = BinanceFuturesStreamClient()
+    private val repository = FuturesRepository.obtainShared(
+        streamClient = streamClient,
+        context = application.applicationContext
+    )
+    private val tradeMutationMutex = Mutex()
+    private val alertEvaluationMutex = Mutex()
+
+    private val _config = MutableStateFlow(BotConfig())
+    val config: StateFlow<BotConfig> = _config.asStateFlow()
+
+    private val _alertPreferences = MutableStateFlow(AlertPreferences())
+    val alertPreferences: StateFlow<AlertPreferences> = _alertPreferences.asStateFlow()
+
+    private val _alertRules = MutableStateFlow<List<SignalAlertRule>>(emptyList())
+    val alertRules: StateFlow<List<SignalAlertRule>> = _alertRules.asStateFlow()
+
+    private val _triggeredAlerts = MutableStateFlow<List<TriggeredAlertEvent>>(emptyList())
+    val triggeredAlerts: StateFlow<List<TriggeredAlertEvent>> = _triggeredAlerts.asStateFlow()
+
+    private val _unreadAlertCount = MutableStateFlow(0)
+    val unreadAlertCount: StateFlow<Int> = _unreadAlertCount.asStateFlow()
+
+    private val _alertDiagnostics = MutableStateFlow<List<String>>(emptyList())
+    val alertDiagnostics: StateFlow<List<String>> = _alertDiagnostics.asStateFlow()
+
+    private val _inAppAlertBanner = MutableSharedFlow<TriggeredAlertEvent>(extraBufferCapacity = 8)
+    val inAppAlertBanner: SharedFlow<TriggeredAlertEvent> = _inAppAlertBanner.asSharedFlow()
+
+    private val _chartState = MutableStateFlow<ChartUiState>(ChartUiState.Loading)
+    val chartState: StateFlow<ChartUiState> = _chartState.asStateFlow()
+
+    private val _backtestState = MutableStateFlow<BacktestUiState>(BacktestUiState.Idle)
+    val backtestState: StateFlow<BacktestUiState> = _backtestState.asStateFlow()
+
+    private val _scannerState = MutableStateFlow(ScannerUiState())
+    val scannerState: StateFlow<ScannerUiState> = _scannerState.asStateFlow()
+
+    private val _secondsUntilNextRefresh = MutableStateFlow(20)
+    val secondsUntilNextRefresh: StateFlow<Int> = _secondsUntilNextRefresh.asStateFlow()
+
+    private val _oscillatorType = MutableStateFlow(OscillatorType.RSI)
+    val oscillatorType: StateFlow<OscillatorType> = _oscillatorType.asStateFlow()
+
+    private val _visibleCandlesCount = MutableStateFlow(80)
+    val visibleCandlesCount: StateFlow<Int> = _visibleCandlesCount.asStateFlow()
+
+    private val _trackedTrades = MutableStateFlow<List<TrackedTradeRecord>>(emptyList())
+    val trackedTrades: StateFlow<List<TrackedTradeRecord>> = _trackedTrades.asStateFlow()
+
+    private val _tradeNotifPrefs = MutableStateFlow(TradeNotificationPreferences())
+    val tradeNotifPrefs: StateFlow<TradeNotificationPreferences> = _tradeNotifPrefs.asStateFlow()
+
+    private val _pendingTradeDraft = MutableStateFlow<TrackedTradeRecord?>(null)
+    val pendingTradeDraft: StateFlow<TrackedTradeRecord?> = _pendingTradeDraft.asStateFlow()
+
+    private val _selectedTradeDetailId = MutableStateFlow<String?>(null)
+    val selectedTradeDetailId: StateFlow<String?> = _selectedTradeDetailId.asStateFlow()
+
+    private val _reversalBySymbol = MutableStateFlow<Map<String, TrendReversalAnalysis>>(emptyMap())
+    val reversalBySymbol: StateFlow<Map<String, TrendReversalAnalysis>> = _reversalBySymbol.asStateFlow()
+
+    private val _fcmSyncState = MutableStateFlow(FcmSyncState())
+    val fcmSyncState: StateFlow<FcmSyncState> = _fcmSyncState.asStateFlow()
+
+    private val _authState = MutableStateFlow(SupabaseAuthState())
+    val authState: StateFlow<SupabaseAuthState> = _authState.asStateFlow()
+
+    private val _notificationTabRequests = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val notificationTabRequests: SharedFlow<String> = _notificationTabRequests.asSharedFlow()
+
+    val streamConnectionStatus: StateFlow<TrackingConnectionStatus> = streamClient.connectionState
+    val feedDiagnostics: StateFlow<FeedDiagnosticsState> = repository.diagnostics
+
+    private val _allPerpContracts = MutableStateFlow<List<PerpContractInfo>>(
+        BotConfig.DEFAULT_WATCHLIST.map {
+            PerpContractInfo(
+                symbol = it,
+                baseAsset = it.removeSuffix("USDT"),
+                quoteAsset = "USDT"
+            )
+        }
+    )
+    val allPerpContracts: StateFlow<List<PerpContractInfo>> = _allPerpContracts.asStateFlow()
+
+    private var cooldownsCache: Map<String, Long> = emptyMap()
+    private var activeChartJob: Job? = null
+    private var activeScannerJob: Job? = null
+    private var autoLoopJob: Job? = null
+    private var activeBacktestJob: Job? = null
+
+    init {
+        SignalNotificationHelper.ensureChannels(appContext)
+
+        viewModelScope.launch {
+            val initialConfig = prefsStore.configFlow.first()
+            _config.value = initialConfig
+            _alertPreferences.value = prefsStore.alertPreferencesFlow.first()
+            _alertRules.value = prefsStore.alertRulesFlow.first()
+            _triggeredAlerts.value = prefsStore.triggeredAlertsFlow.first()
+            cooldownsCache = prefsStore.cooldownsFlow.first()
+            _trackedTrades.value = tradesStore.tradesFlow.first()
+            _tradeNotifPrefs.value = tradesStore.notificationPreferencesFlow.first()
+            _secondsUntilNextRefresh.value = initialConfig.scanIntervalSeconds
+
+            syncStreamSubscriptions(_trackedTrades.value)
+            streamClient.setActiveChartStream(initialConfig.selectedSymbol, initialConfig.timeframe)
+
+            _allPerpContracts.value = repository.getAllPerpContracts()
+
+            repository.ensureStabilityRestored()
+            refreshActiveChart(showLoading = true)
+            scanCurrentUniverse()
+            startAutoRefreshLoop()
+            startTradeTrackingLoop()
+
+            launch {
+                prefsStore.configFlow.collect { _config.value = it }
+            }
+            launch {
+                prefsStore.alertPreferencesFlow.collect { _alertPreferences.value = it }
+            }
+            launch {
+                prefsStore.alertRulesFlow.collect { _alertRules.value = it }
+            }
+            launch {
+                prefsStore.triggeredAlertsFlow.collect { _triggeredAlerts.value = it }
+            }
+            launch {
+                prefsStore.cooldownsFlow.collect { latest ->
+                    alertEvaluationMutex.withLock {
+                        cooldownsCache = latest
+                    }
+                }
+            }
+            launch {
+                tradesStore.tradesFlow.collect { trades ->
+                    _trackedTrades.value = trades
+                    syncStreamSubscriptions(trades)
+                }
+            }
+            launch {
+                tradesStore.notificationPreferencesFlow.collect { _tradeNotifPrefs.value = it }
+            }
+            launch {
+                streamClient.ticks.collect { tick ->
+                    processIncomingTick(tick)
+                    applyLiveTickToActiveChart(tick)
+                }
+            }
+            launch {
+                streamClient.klineUpdates.collect { klineUpdate ->
+                    applyLiveKlineToActiveChart(klineUpdate)
+                }
+            }
+            launch {
+                fcmTokenRepo.syncStateFlow.collect { state ->
+                    _fcmSyncState.value = state
+                }
+            }
+            launch {
+                authRepo.authStateFlow.collect { state ->
+                    _authState.update { prev ->
+                        state.copy(
+                            isLoading = prev.isLoading,
+                            statusMessage = prev.statusMessage,
+                            errorMessage = prev.errorMessage
+                        )
+                    }
+                }
+            }
+            launch {
+                val auth = authRepo.authStateFlow.first()
+                val token = authRepo.getValidAccessToken()
+                fcmTokenRepo.fetchAndSyncCurrentToken(
+                    userId = auth.userId,
+                    userAccessToken = token
+                )
+            }
+        }
+    }
+
+    private fun syncStreamSubscriptions(trades: List<TrackedTradeRecord>) {
+        val symbols = trades
+            .filter { it.lifecycleState.isLiveTrackable && !it.isPaused }
+            .map { it.originalSignal.symbol }
+            .toSet()
+        streamClient.updateSubscriptions(symbols)
+    }
+
+    private suspend fun processIncomingTick(tick: MarketPriceTick) {
+        val current = _trackedTrades.value
+        if (current.none { it.lifecycleState.isLiveTrackable && !it.isPaused && it.originalSignal.symbol == tick.symbol }) {
+            return
+        }
+        tradeMutationMutex.withLock {
+            val prefs = _tradeNotifPrefs.value
+            val now = System.currentTimeMillis()
+            val emittedNotifications = mutableListOf<TradeNotificationEvent>()
+            val updatedList = _trackedTrades.value.map { trade ->
+                if (trade.lifecycleState.isLiveTrackable && !trade.isPaused && trade.originalSignal.symbol == tick.symbol) {
+                    val outcome = TradeTrackingEngine.evaluatePriceUpdate(
+                        trade = trade,
+                        tick = tick,
+                        prefs = prefs,
+                        nowMillis = now,
+                        config = _config.value
+                    )
+                    emittedNotifications += outcome.notifications
+                    outcome.updatedTrade
+                } else {
+                    trade
+                }
+            }
+            if (updatedList != _trackedTrades.value) {
+                _trackedTrades.value = updatedList
+                tradesStore.saveTrades(updatedList)
+                syncStreamSubscriptions(updatedList)
+            }
+            dispatchTradeNotifications(emittedNotifications)
+        }
+    }
+
+    private fun startTradeTrackingLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(6_000L)
+                val liveTrades = _trackedTrades.value.filter { it.lifecycleState.isLiveTrackable && !it.isPaused }
+                if (liveTrades.isEmpty()) continue
+
+                val now = System.currentTimeMillis()
+                val wsState = streamClient.connectionState.value
+                val needsRestSync = wsState != TrackingConnectionStatus.CONNECTED_WS ||
+                    liveTrades.any { (now - (it.lastMarketUpdateMillis ?: 0L)) > 12_000L }
+
+                if (needsRestSync) {
+                    val bulkTickers = repository.fetchBulkTickersForTracking()
+                    tradeMutationMutex.withLock {
+                        val prefs = _tradeNotifPrefs.value
+                        val emitted = mutableListOf<TradeNotificationEvent>()
+                        val checkNow = System.currentTimeMillis()
+                        val updatedList = _trackedTrades.value.map { trade ->
+                            if (!trade.lifecycleState.isLiveTrackable || trade.isPaused) {
+                                trade
+                            } else {
+                                val snap = bulkTickers[trade.originalSignal.symbol]
+                                if (snap != null && (snap.lastPrice > 0.0 || (snap.markPrice ?: 0.0) > 0.0)) {
+                                    val tick = MarketPriceTick(
+                                        symbol = trade.originalSignal.symbol,
+                                        lastPrice = snap.lastPrice.takeIf { it > 0.0 },
+                                        markPrice = snap.markPrice?.takeIf { it > 0.0 },
+                                        timestampMillis = checkNow,
+                                        source = TrackingConnectionStatus.CONNECTED_REST_FALLBACK
+                                    )
+                                    val outcome = TradeTrackingEngine.evaluatePriceUpdate(trade, tick, prefs, checkNow, config = _config.value)
+                                    emitted += outcome.notifications
+                                    outcome.updatedTrade
+                                } else if ((checkNow - (trade.lastMarketUpdateMillis ?: 0L)) > 45_000L) {
+                                    val outcome = TradeTrackingEngine.handleConnectionTransition(
+                                        trade = trade,
+                                        isConnected = false,
+                                        nextStatus = TrackingConnectionStatus.DISCONNECTED,
+                                        prefs = prefs,
+                                        reason = "No WebSocket or REST price update for ${trade.originalSignal.symbol} (>45s).",
+                                        nowMillis = checkNow
+                                    )
+                                    emitted += outcome.notifications
+                                    outcome.updatedTrade
+                                } else {
+                                    trade
+                                }
+                            }
+                        }
+                        if (updatedList != _trackedTrades.value) {
+                            _trackedTrades.value = updatedList
+                            tradesStore.saveTrades(updatedList)
+                            syncStreamSubscriptions(updatedList)
+                        }
+                        dispatchTradeNotifications(emitted)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun dispatchTradeNotifications(events: List<TradeNotificationEvent>) {
+        if (events.isEmpty()) return
+        val alertEvents = events.map { notif ->
+            SignalNotificationHelper.postTradeAlert(appContext, notif)
+            val mapped = TriggeredAlertEvent(
+                id = notif.id,
+                symbol = notif.symbol,
+                timeframeCode = notif.timeframeCode,
+                title = notif.title,
+                message = notif.message,
+                directionName = if (notif.direction == TradeDirection.LONG) {
+                    SignalDirection.LONG.name
+                } else {
+                    SignalDirection.SHORT.name
+                },
+                triggerPrice = notif.triggerPrice,
+                stopLoss = notif.stopLoss,
+                takeProfit1 = notif.tp1,
+                confidencePct = 100,
+                triggeredAtMillis = notif.timestampMillis
+            )
+            _inAppAlertBanner.tryEmit(mapped)
+            mapped
+        }
+        prefsStore.appendTriggeredAlerts(alertEvents)
+        _unreadAlertCount.update { it + alertEvents.size }
+    }
+
+    private fun startAutoRefreshLoop() {
+        autoLoopJob?.cancel()
+        autoLoopJob = viewModelScope.launch {
+            while (isActive) {
+                val cfg = _config.value
+                if (cfg.autoScanEnabled) {
+                    val remaining = _secondsUntilNextRefresh.value
+                    if (remaining <= 1) {
+                        _secondsUntilNextRefresh.value = cfg.scanIntervalSeconds
+                        refreshActiveChart(showLoading = false)
+                        if (!_scannerState.value.isScanning && cfg.scannerUniverse != ScannerUniverse.ALL_PERPS) {
+                            scanCurrentUniverse()
+                        }
+                    } else {
+                        _secondsUntilNextRefresh.value = remaining - 1
+                    }
+                }
+                delay(1000L)
+            }
+        }
+    }
+
+    private fun applyLiveTickToActiveChart(tick: MarketPriceTick) {
+        val current = _chartState.value as? ChartUiState.Success ?: return
+        val analysis = current.analysis
+        // Never overwrite Spot fallback chart metrics with Futures WS ticks
+        if (analysis.ticker.feedSource != MarketFeedSource.BINANCE_FUTURES) return
+        if (analysis.symbol != tick.symbol) return
+
+        val nextLast = tick.lastPrice?.takeIf { it > 0.0 } ?: analysis.ticker.lastPrice
+        val nextMark = tick.markPrice?.takeIf { it > 0.0 } ?: analysis.ticker.markPrice
+        if (nextLast == analysis.ticker.lastPrice && nextMark == analysis.ticker.markPrice) return
+
+        _chartState.value = ChartUiState.Success(
+            analysis.copy(
+                ticker = analysis.ticker.copy(
+                    lastPrice = nextLast,
+                    markPrice = nextMark
+                )
+            )
+        )
+    }
+
+    private fun applyLiveKlineToActiveChart(update: LiveKlineUpdate) {
+        val current = _chartState.value as? ChartUiState.Success ?: return
+        val analysis = current.analysis
+        if (analysis.ticker.feedSource != MarketFeedSource.BINANCE_FUTURES) return
+        if (analysis.symbol != update.symbol || analysis.timeframe.code != update.timeframeCode) return
+
+        val candles = analysis.candles
+        if (candles.isEmpty()) return
+        val updatedCandles = if (candles.last().openTime == update.candle.openTime) {
+            candles.dropLast(1) + update.candle
+        } else if (update.candle.openTime > candles.last().openTime) {
+            candles + update.candle
+        } else {
+            candles
+        }
+        _chartState.value = ChartUiState.Success(
+            analysis.copy(
+                candles = updatedCandles,
+                ticker = analysis.ticker.copy(lastPrice = update.candle.close)
+            )
+        )
+        if (update.isClosed) {
+            refreshActiveChart(showLoading = false, forceFuturesProbe = false)
+        }
+    }
+
+    fun refreshActiveChart(
+        showLoading: Boolean = true,
+        forceFuturesProbe: Boolean = showLoading
+    ) {
+        activeChartJob?.cancel()
+        activeChartJob = viewModelScope.launch {
+            val cfg = _config.value
+            streamClient.setActiveChartStream(cfg.selectedSymbol, cfg.timeframe)
+            if (showLoading) {
+                _chartState.value = ChartUiState.Loading
+            }
+            try {
+                val analysis = repository.analyzeSymbol(
+                    symbol = cfg.selectedSymbol,
+                    timeframe = cfg.timeframe,
+                    config = cfg,
+                    includeMicrostructure = true,
+                    forceFuturesProbe = forceFuturesProbe
+                )
+                _chartState.value = ChartUiState.Success(analysis)
+                evaluateSignalsAndNotify(listOf(analysis))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (_chartState.value !is ChartUiState.Success || showLoading) {
+                    _chartState.value = ChartUiState.Error(
+                        e.localizedMessage ?: "Unable to fetch live Binance market feed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun scanCurrentUniverse() {
+        activeScannerJob?.cancel()
+        activeScannerJob = viewModelScope.launch {
+            val cfg = _config.value
+            if (_allPerpContracts.value.size <= BotConfig.DEFAULT_WATCHLIST.size) {
+                _allPerpContracts.value = repository.getAllPerpContracts()
+            }
+
+            val allSymbols = _allPerpContracts.value.map { it.symbol }
+            val symbolsToScan = when (cfg.scannerUniverse) {
+                ScannerUniverse.WATCHLIST -> cfg.watchlist
+                ScannerUniverse.TOP_30 -> allSymbols.take(30)
+                ScannerUniverse.ALL_PERPS -> allSymbols
+            }
+
+            _scannerState.update {
+                it.copy(
+                    isScanning = true,
+                    progressDone = 0,
+                    progressTotal = symbolsToScan.size,
+                    errorMessage = null
+                )
+            }
+
+            try {
+                val results = repository.scanWatchlist(
+                    symbols = symbolsToScan,
+                    timeframe = cfg.timeframe,
+                    config = cfg
+                ) { done, total, partialResults ->
+                    _scannerState.update {
+                        it.copy(
+                            progressDone = done,
+                            progressTotal = total,
+                            results = partialResults
+                        )
+                    }
+                }
+
+                _scannerState.update {
+                    it.copy(
+                        isScanning = false,
+                        results = results,
+                        lastScanMillis = System.currentTimeMillis(),
+                        errorMessage = if (results.isEmpty()) {
+                            "No market data received from Binance feed. Check connectivity and retry."
+                        } else null
+                    )
+                }
+
+                evaluateSignalsAndNotify(results)
+            } catch (e: CancellationException) {
+                _scannerState.update { it.copy(isScanning = false) }
+                throw e
+            } catch (e: Exception) {
+                _scannerState.update {
+                    it.copy(
+                        isScanning = false,
+                        errorMessage = e.localizedMessage ?: "Watchlist scan failed."
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun evaluateSignalsAndNotify(analyses: List<ChartAnalysis>) {
+        val latestAlertPrefs = _alertPreferences.value
+        val latestRules = _alertRules.value
+        val latestConfig = _config.value
+
+        val existingKeys = analyses.map { "${it.symbol.trim().uppercase()}_${it.timeframe.code}" }.toHashSet()
+        val fetchErrors = mutableListOf<String>()
+        val extraRuleAnalyses = if (latestAlertPrefs.notificationsEnabled) {
+            latestRules
+                .filter { it.enabled }
+                .map { it.symbol.trim().uppercase() to it.timeframe }
+                .distinct()
+                .filter { (sym, tf) -> "${sym}_${tf.code}" !in existingKeys }
+                .mapNotNull { (sym, tf) ->
+                    runCatching { repository.analyzeSymbol(sym, tf, latestConfig) }
+                        .onFailure { err ->
+                            fetchErrors += "Rule fetch failed for $sym (${tf.code}): ${err.message ?: "network error"}"
+                        }
+                        .getOrNull()
+                }
+        } else {
+            emptyList()
+        }
+
+        val combinedAnalyses = (analyses + extraRuleAnalyses)
+            .distinctBy { "${it.symbol.trim().uppercase()}_${it.timeframe.code}" }
+        if (combinedAnalyses.isEmpty() && fetchErrors.isEmpty()) return
+
+        val discoveredReversals = buildMap<String, TrendReversalAnalysis> {
+            combinedAnalyses.forEach { analysis ->
+                val rev = analysis.highAccuracy?.institutionalAnalysis?.trendReversal
+                if (rev != null) {
+                    put(analysis.symbol.trim().uppercase(), rev)
+                }
+            }
+        }
+        if (discoveredReversals.isNotEmpty()) {
+            _reversalBySymbol.update { prev -> prev + discoveredReversals }
+        }
+
+        alertEvaluationMutex.withLock {
+            val outcome = SignalAlertEngine.evaluateAnalysesDetailed(
+                analyses = combinedAnalyses,
+                rules = latestRules,
+                alertPrefs = latestAlertPrefs,
+                botConfig = latestConfig,
+                lastFiredMap = cooldownsCache,
+                nowMillis = repository.exchangeNowMillis()
+            )
+
+            _alertDiagnostics.value = (fetchErrors + outcome.missingDataReports.map { it.reason }).distinct()
+
+            if (outcome.updatedCooldowns != cooldownsCache) {
+                cooldownsCache = outcome.updatedCooldowns
+                prefsStore.saveCooldowns(outcome.updatedCooldowns)
+            }
+
+            if (outcome.triggered.isNotEmpty()) {
+                outcome.triggered.forEach { event ->
+                    SignalNotificationHelper.postSignalAlert(appContext, event)
+                    _inAppAlertBanner.tryEmit(event)
+                }
+                prefsStore.appendTriggeredAlerts(outcome.triggered)
+                _unreadAlertCount.update { it + outcome.triggered.size }
+            }
+        }
+
+        evaluateTradeReversalWarnings(discoveredReversals)
+    }
+
+    private suspend fun evaluateTradeReversalWarnings(
+        reversalUpdates: Map<String, TrendReversalAnalysis>
+    ) {
+        if (reversalUpdates.isEmpty()) return
+        val hasCandidate = _trackedTrades.value.any { trade ->
+            trade.lifecycleState.isLiveTrackable &&
+                !trade.isPaused &&
+                trade.originalSignal.symbol.trim().uppercase() in reversalUpdates
+        }
+        if (!hasCandidate) return
+
+        tradeMutationMutex.withLock {
+            val prefs = _tradeNotifPrefs.value
+            val now = System.currentTimeMillis()
+            val emitted = mutableListOf<TradeNotificationEvent>()
+            val updatedList = _trackedTrades.value.map { trade ->
+                if (!trade.lifecycleState.isLiveTrackable || trade.isPaused) {
+                    trade
+                } else {
+                    val rev = reversalUpdates[trade.originalSignal.symbol.trim().uppercase()]
+                    val outcome = TradeTrackingEngine.evaluateReversalWarning(trade, rev, prefs, now)
+                    emitted += outcome.notifications
+                    outcome.updatedTrade
+                }
+            }
+            if (updatedList != _trackedTrades.value) {
+                _trackedTrades.value = updatedList
+                tradesStore.saveTrades(updatedList)
+            }
+            dispatchTradeNotifications(emitted)
+        }
+    }
+
+    fun sendLiveTestNotification() {
+        viewModelScope.launch {
+            val currentSuccess = (_chartState.value as? ChartUiState.Success)?.analysis
+            val analysis = currentSuccess ?: runCatching {
+                val cfg = _config.value
+                repository.analyzeSymbol(cfg.selectedSymbol, cfg.timeframe, cfg)
+            }.getOrNull()
+
+            if (analysis != null) {
+                val plan = analysis.tradePlan
+                val dirLabel = if (plan == null || analysis.direction == SignalDirection.NEUTRAL) {
+                    "NO TRADE"
+                } else {
+                    analysis.direction.label
+                }
+                val event = TriggeredAlertEvent(
+                    id = UUID.randomUUID().toString(),
+                    symbol = analysis.symbol,
+                    timeframeCode = analysis.timeframe.code,
+                    title = "$dirLabel • ${analysis.symbol} (${analysis.timeframe.label}) • ${analysis.confidencePct}%",
+                    message = "Live signal check at ${formatPrice(analysis.ticker.lastPrice)} — ${analysis.factors.firstOrNull()?.title ?: analysis.marketRegime}",
+                    directionName = analysis.direction.name,
+                    triggerPrice = plan?.entryPrice ?: analysis.candles.lastOrNull()?.close ?: analysis.ticker.lastPrice,
+                    stopLoss = plan?.stopLoss ?: 0.0,
+                    takeProfit1 = plan?.takeProfit1 ?: 0.0,
+                    confidencePct = analysis.confidencePct,
+                    triggeredAtMillis = System.currentTimeMillis()
+                )
+                SignalNotificationHelper.postSignalAlert(appContext, event)
+                prefsStore.appendTriggeredAlerts(listOf(event))
+                _inAppAlertBanner.tryEmit(event)
+            }
+        }
+    }
+
+    fun toggleBackgroundMonitor(enable: Boolean) {
+        viewModelScope.launch {
+            prefsStore.updateAlertPreferences { it.copy(backgroundMonitorActive = enable) }
+            _alertPreferences.update { it.copy(backgroundMonitorActive = enable) }
+
+            if (enable) {
+                val intent = Intent(appContext, FuturesMonitorService::class.java)
+                ContextCompat.startForegroundService(appContext, intent)
+            } else {
+                val stopIntent = Intent(appContext, FuturesMonitorService::class.java).apply {
+                    action = FuturesMonitorService.ACTION_STOP
+                }
+                appContext.startService(stopIntent)
+            }
+        }
+    }
+
+    fun updateAlertPreferences(transform: (AlertPreferences) -> AlertPreferences) {
+        viewModelScope.launch {
+            prefsStore.updateAlertPreferences(transform)
+        }
+    }
+
+    fun createAlertRule(
+        symbol: String,
+        timeframe: Timeframe,
+        condition: AlertTriggerCondition,
+        targetPrice: Double?
+    ) {
+        val cleanSymbol = symbol.trim().uppercase()
+        if (cleanSymbol.isBlank()) return
+        viewModelScope.launch {
+            val newRule = SignalAlertRule(
+                id = UUID.randomUUID().toString(),
+                symbol = cleanSymbol,
+                timeframeCode = timeframe.code,
+                conditionName = condition.name,
+                targetPrice = targetPrice,
+                minConfidencePct = _config.value.minConfidencePct,
+                enabled = true
+            )
+            prefsStore.updateAlertRules { list -> listOf(newRule) + list }
+            // Also ensure asset is in watchlist so background/foreground monitor tracks it
+            if (cleanSymbol !in _config.value.watchlist) {
+                prefsStore.updateConfig { cfg -> cfg.copy(watchlist = cfg.watchlist + cleanSymbol) }
+            }
+            // Immediately evaluate against live feed for instant feedback
+            runCatching {
+                val analysis = repository.analyzeSymbol(cleanSymbol, timeframe, _config.value)
+                evaluateSignalsAndNotify(listOf(analysis))
+            }.onFailure { err ->
+                _alertDiagnostics.update { prev ->
+                    (prev + "Immediate rule check failed for $cleanSymbol (${timeframe.code}): ${err.message ?: "network error"}").distinct()
+                }
+            }
+        }
+    }
+
+    fun toggleAlertRuleEnabled(ruleId: String) {
+        viewModelScope.launch {
+            prefsStore.updateAlertRules { list ->
+                list.map { if (it.id == ruleId) it.copy(enabled = !it.enabled) else it }
+            }
+        }
+    }
+
+    fun deleteAlertRule(ruleId: String) {
+        viewModelScope.launch {
+            prefsStore.updateAlertRules { list -> list.filterNot { it.id == ruleId } }
+        }
+    }
+
+    fun clearAlertHistory() {
+        viewModelScope.launch {
+            prefsStore.clearTriggeredAlerts()
+            _unreadAlertCount.value = 0
+        }
+    }
+
+    fun markAlertsRead() {
+        _unreadAlertCount.value = 0
+    }
+
+    fun stopScan() {
+        activeScannerJob?.cancel()
+        _scannerState.update { it.copy(isScanning = false) }
+    }
+
+    fun setScannerUniverse(universe: ScannerUniverse) {
+        viewModelScope.launch {
+            prefsStore.updateConfig { it.copy(scannerUniverse = universe) }
+            _config.update { it.copy(scannerUniverse = universe) }
+            scanCurrentUniverse()
+        }
+    }
+
+    fun selectSymbol(symbol: String, timeframe: Timeframe? = null) {
+        val clean = symbol.trim().uppercase()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            prefsStore.updateConfig { cfg ->
+                val updatedWatchlist = if (clean in cfg.watchlist) cfg.watchlist else cfg.watchlist + clean
+                cfg.copy(
+                    selectedSymbol = clean,
+                    timeframe = timeframe ?: cfg.timeframe,
+                    watchlist = updatedWatchlist
+                )
+            }
+            _config.update { cfg ->
+                val updatedWatchlist = if (clean in cfg.watchlist) cfg.watchlist else cfg.watchlist + clean
+                cfg.copy(
+                    selectedSymbol = clean,
+                    timeframe = timeframe ?: cfg.timeframe,
+                    watchlist = updatedWatchlist
+                )
+            }
+            _secondsUntilNextRefresh.value = _config.value.scanIntervalSeconds
+            refreshActiveChart(showLoading = true)
+        }
+    }
+
+    fun selectTimeframe(timeframe: Timeframe) {
+        viewModelScope.launch {
+            prefsStore.updateConfig { it.copy(timeframe = timeframe) }
+            _config.update { it.copy(timeframe = timeframe) }
+            _secondsUntilNextRefresh.value = _config.value.scanIntervalSeconds
+            refreshActiveChart(showLoading = true)
+            scanCurrentUniverse()
+        }
+    }
+
+    fun toggleAutoScan() {
+        viewModelScope.launch {
+            prefsStore.updateConfig { cfg ->
+                val next = !cfg.autoScanEnabled
+                if (next) _secondsUntilNextRefresh.value = cfg.scanIntervalSeconds
+                cfg.copy(autoScanEnabled = next)
+            }
+        }
+    }
+
+    fun setOscillatorType(type: OscillatorType) {
+        _oscillatorType.value = type
+    }
+
+    fun cycleVisibleCandlesCount() {
+        _visibleCandlesCount.value = when (_visibleCandlesCount.value) {
+            50 -> 80
+            80 -> 130
+            else -> 50
+        }
+    }
+
+    fun setScannerFilter(filter: ScannerFilter) {
+        _scannerState.update { it.copy(filter = filter) }
+    }
+
+    fun setScannerSort(sort: ScannerSort) {
+        _scannerState.update { it.copy(sort = sort) }
+    }
+
+    fun addSymbolToWatchlist(symbol: String) {
+        val clean = symbol.trim().uppercase()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            prefsStore.updateConfig { cfg ->
+                if (clean in cfg.watchlist) cfg else cfg.copy(watchlist = cfg.watchlist + clean)
+            }
+            if (_config.value.scannerUniverse == ScannerUniverse.WATCHLIST) {
+                scanCurrentUniverse()
+            }
+        }
+    }
+
+    fun addAllPerpsToWatchlist() {
+        viewModelScope.launch {
+            val allSymbols = _allPerpContracts.value.map { it.symbol }
+            if (allSymbols.isNotEmpty()) {
+                prefsStore.updateConfig { cfg ->
+                    cfg.copy(
+                        watchlist = (cfg.watchlist + allSymbols).distinct(),
+                        scannerUniverse = ScannerUniverse.ALL_PERPS
+                    )
+                }
+                scanCurrentUniverse()
+            }
+        }
+    }
+
+    fun removeSymbolFromWatchlist(symbol: String) {
+        viewModelScope.launch {
+            prefsStore.updateConfig { cfg ->
+                val filtered = cfg.watchlist.filterNot { it == symbol }
+                if (filtered.isEmpty()) cfg else cfg.copy(watchlist = filtered)
+            }
+            _scannerState.update { state ->
+                state.copy(results = state.results.filterNot { it.symbol == symbol })
+            }
+        }
+    }
+
+    fun runBacktestForSelectedSymbol() {
+        activeBacktestJob?.cancel()
+        val cfg = _config.value
+        val symbol = cfg.selectedSymbol
+        val tf = cfg.timeframe
+        activeBacktestJob = viewModelScope.launch {
+            _backtestState.value = BacktestUiState.Running(symbol)
+            try {
+                val report = repository.runHistoricalBacktest(symbol, tf, cfg)
+                _backtestState.value = BacktestUiState.Result(report)
+                // Re-evaluate active chart so any freshly computed OOS calibration buckets appear immediately
+                refreshActiveChart(showLoading = false)
+            } catch (e: CancellationException) {
+                _backtestState.value = BacktestUiState.Idle
+                throw e
+            } catch (e: Exception) {
+                _backtestState.value = BacktestUiState.Error(
+                    e.localizedMessage ?: "Historical backtest failed."
+                )
+            }
+        }
+    }
+
+    fun dismissBacktest() {
+        activeBacktestJob?.cancel()
+        _backtestState.value = BacktestUiState.Idle
+    }
+
+    fun updateBotSettings(transform: (BotConfig) -> BotConfig) {
+        viewModelScope.launch {
+            val prevMode = _config.value.analysisMode
+            val updated = transform(_config.value)
+            _config.value = updated
+            prefsStore.updateConfig(transform)
+            _secondsUntilNextRefresh.value = updated.scanIntervalSeconds
+            refreshActiveChart(showLoading = false)
+            if (updated.analysisMode != prevMode) {
+                scanCurrentUniverse()
+            }
+        }
+    }
+
+    // --- C. BOTH METHODS Trade Tracking Actions ---
+
+    fun openTradeDraftFromHighAccuracy(
+        eval: HighAccuracyEvaluation,
+        currentMarkPrice: Double? = null,
+        currentLastPrice: Double? = null
+    ) {
+        val contract = _allPerpContracts.value.firstOrNull { it.symbol == eval.symbol }
+        val draft = TradeTrackingEngine.createDraftFromHighAccuracy(
+            eval = eval,
+            contractInfo = contract,
+            config = _config.value,
+            currentMarkPrice = currentMarkPrice,
+            currentLastPrice = currentLastPrice
+        )
+        _pendingTradeDraft.value = draft
+    }
+
+    fun openTradeDraftFromStandard(analysis: ChartAnalysis) {
+        val contract = _allPerpContracts.value.firstOrNull { it.symbol == analysis.symbol }
+        val draft = TradeTrackingEngine.createDraftFromStandard(
+            analysis = analysis,
+            contractInfo = contract,
+            config = _config.value
+        )
+        _pendingTradeDraft.value = draft
+    }
+
+    fun dismissTradeDraft() {
+        _pendingTradeDraft.value = null
+    }
+
+    fun confirmTradeDraft(
+        entryMethod: TradeEntryMethod,
+        actualEntryPrice: Double,
+        quantity: Double,
+        leverage: Int,
+        stopLoss: Double,
+        tp1: Double,
+        tp2: Double,
+        tp3: Double,
+        onError: (String) -> Unit = {},
+        onSuccess: () -> Unit = {}
+    ) {
+        val draft = _pendingTradeDraft.value ?: return
+        val outcome = TradeTrackingEngine.confirmEntry(
+            draft = draft,
+            entryMethod = entryMethod,
+            actualEntryPrice = actualEntryPrice,
+            quantity = quantity,
+            leverage = leverage,
+            stopLoss = stopLoss,
+            tp1 = tp1,
+            tp2 = tp2,
+            tp3 = tp3,
+            prefs = _tradeNotifPrefs.value
+        )
+        if (outcome.rejectedReason != null) {
+            onError(outcome.rejectedReason)
+            return
+        }
+        _pendingTradeDraft.value = null
+        viewModelScope.launch {
+            tradeMutationMutex.withLock {
+                val nextList = listOf(outcome.updatedTrade) + _trackedTrades.value
+                _trackedTrades.value = nextList
+                tradesStore.saveTrades(nextList)
+                syncStreamSubscriptions(nextList)
+            }
+            dispatchTradeNotifications(outcome.notifications)
+            if (_alertPreferences.value.backgroundMonitorActive) {
+                val intent = Intent(appContext, FuturesMonitorService::class.java)
+                ContextCompat.startForegroundService(appContext, intent)
+            }
+            onSuccess()
+        }
+    }
+
+    fun openTradeDetails(tradeId: String) {
+        _selectedTradeDetailId.value = tradeId
+    }
+
+    fun dismissTradeDetails() {
+        _selectedTradeDetailId.value = null
+    }
+
+    fun confirmPartialExit(
+        tradeId: String,
+        exitedQty: Double,
+        exitPrice: Double,
+        priceSource: TradePriceSource,
+        milestoneLabel: String,
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            tradeMutationMutex.withLock {
+                val target = _trackedTrades.value.firstOrNull { it.tradeId == tradeId } ?: return@withLock
+                val outcome = TradeTrackingEngine.confirmPartialExit(
+                    trade = target,
+                    exitedQty = exitedQty,
+                    exitPrice = exitPrice,
+                    priceSource = priceSource,
+                    milestoneLabel = milestoneLabel
+                )
+                if (outcome.rejectedReason != null) {
+                    onError(outcome.rejectedReason)
+                    return@withLock
+                }
+                val nextList = _trackedTrades.value.map {
+                    if (it.tradeId == tradeId) outcome.updatedTrade else it
+                }
+                _trackedTrades.value = nextList
+                tradesStore.saveTrades(nextList)
+                syncStreamSubscriptions(nextList)
+            }
+        }
+    }
+
+    fun editTrackedTradeLevels(
+        tradeId: String,
+        stopLoss: Double,
+        tp1: Double,
+        tp2: Double,
+        tp3: Double,
+        onError: (String) -> Unit = {},
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            tradeMutationMutex.withLock {
+                val target = _trackedTrades.value.firstOrNull { it.tradeId == tradeId } ?: return@withLock
+                val outcome = TradeTrackingEngine.editLevels(target, stopLoss, tp1, tp2, tp3)
+                if (outcome.rejectedReason != null) {
+                    onError(outcome.rejectedReason)
+                    return@withLock
+                }
+                val nextList = _trackedTrades.value.map {
+                    if (it.tradeId == tradeId) outcome.updatedTrade else it
+                }
+                _trackedTrades.value = nextList
+                tradesStore.saveTrades(nextList)
+                onSuccess()
+            }
+        }
+    }
+
+    fun togglePauseTrackedTrade(tradeId: String) {
+        viewModelScope.launch {
+            tradeMutationMutex.withLock {
+                val nextList = _trackedTrades.value.map { trade ->
+                    if (trade.tradeId != tradeId) trade
+                    else if (trade.isPaused) TradeTrackingEngine.resumeTracking(trade)
+                    else TradeTrackingEngine.pauseTracking(trade)
+                }
+                _trackedTrades.value = nextList
+                tradesStore.saveTrades(nextList)
+                syncStreamSubscriptions(nextList)
+            }
+        }
+    }
+
+    fun closeTrackedTradeManually(tradeId: String, closePrice: Double? = null) {
+        viewModelScope.launch {
+            tradeMutationMutex.withLock {
+                val nextList = _trackedTrades.value.map { trade ->
+                    if (trade.tradeId == tradeId) TradeTrackingEngine.closeManually(trade, closePrice) else trade
+                }
+                _trackedTrades.value = nextList
+                tradesStore.saveTrades(nextList)
+                syncStreamSubscriptions(nextList)
+            }
+        }
+    }
+
+    fun deleteTrackedTrade(tradeId: String) {
+        viewModelScope.launch {
+            tradeMutationMutex.withLock {
+                if (_selectedTradeDetailId.value == tradeId) {
+                    _selectedTradeDetailId.value = null
+                }
+                val nextList = _trackedTrades.value.filterNot { it.tradeId == tradeId }
+                _trackedTrades.value = nextList
+                tradesStore.saveTrades(nextList)
+                syncStreamSubscriptions(nextList)
+            }
+        }
+    }
+
+    fun updateTradeNotificationPreferences(
+        transform: (TradeNotificationPreferences) -> TradeNotificationPreferences
+    ) {
+        viewModelScope.launch {
+            tradesStore.updateNotificationPreferences(transform)
+        }
+    }
+
+    fun syncFcmToken(
+        notificationsEnabled: Boolean = SignalNotificationHelper.hasNotificationPermission(appContext)
+    ) {
+        viewModelScope.launch {
+            val auth = _authState.value
+            val token = authRepo.getValidAccessToken()
+            fcmTokenRepo.fetchAndSyncCurrentToken(
+                notificationsEnabled = notificationsEnabled,
+                userId = auth.userId,
+                userAccessToken = token
+            )
+        }
+    }
+
+    fun onNotificationPermissionResult(granted: Boolean) {
+        viewModelScope.launch {
+            val auth = _authState.value
+            val token = authRepo.getValidAccessToken()
+            fcmTokenRepo.fetchAndSyncCurrentToken(
+                notificationsEnabled = granted,
+                userId = auth.userId,
+                userAccessToken = token
+            )
+        }
+    }
+
+    fun signInWithSupabase(email: String, password: String) {
+        viewModelScope.launch {
+            _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
+            when (val result = authRepo.signIn(email, password)) {
+                is AuthOperationResult.Success -> {
+                    _authState.value = result.state.copy(
+                        isLoading = false,
+                        statusMessage = "Signed in as ${result.state.email}"
+                    )
+                    syncFcmToken()
+                }
+                is AuthOperationResult.PendingConfirmation -> {
+                    _authState.update { it.copy(isLoading = false, statusMessage = result.message, errorMessage = null) }
+                }
+                is AuthOperationResult.Error -> {
+                    _authState.update { it.copy(isLoading = false, errorMessage = result.message, statusMessage = null) }
+                }
+            }
+        }
+    }
+
+    fun signUpWithSupabase(email: String, password: String) {
+        viewModelScope.launch {
+            _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
+            when (val result = authRepo.signUp(email, password)) {
+                is AuthOperationResult.Success -> {
+                    _authState.value = result.state.copy(
+                        isLoading = false,
+                        statusMessage = "Account created & signed in as ${result.state.email}"
+                    )
+                    syncFcmToken()
+                }
+                is AuthOperationResult.PendingConfirmation -> {
+                    _authState.update { it.copy(isLoading = false, statusMessage = result.message, errorMessage = null) }
+                }
+                is AuthOperationResult.Error -> {
+                    _authState.update { it.copy(isLoading = false, errorMessage = result.message, statusMessage = null) }
+                }
+            }
+        }
+    }
+
+    fun signOutFromSupabase() {
+        viewModelScope.launch {
+            _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
+            authRepo.signOut()
+            _authState.update {
+                it.copy(
+                    isLoading = false,
+                    isSignedIn = false,
+                    userId = null,
+                    email = null,
+                    accessToken = null,
+                    refreshToken = null,
+                    statusMessage = "Signed out of cloud account"
+                )
+            }
+            syncFcmToken()
+        }
+    }
+
+    fun clearAuthFeedback() {
+        _authState.update { it.copy(errorMessage = null, statusMessage = null) }
+    }
+
+    fun handleNotificationNavigation(
+        symbol: String?,
+        timeframeCode: String?,
+        destinationTab: String?,
+        tradeId: String?
+    ) {
+        val cleanSymbol = symbol?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val cleanTradeId = tradeId?.trim()?.takeIf { it.isNotBlank() }
+        val tf = timeframeCode?.trim()?.takeIf { it.isNotBlank() }?.let { Timeframe.fromCode(it) }
+
+        if (cleanTradeId != null) {
+            _selectedTradeDetailId.value = cleanTradeId
+        }
+        if (cleanSymbol != null) {
+            selectSymbol(cleanSymbol, tf)
+        }
+
+        val normalizedTab = destinationTab?.trim()?.uppercase()
+        when {
+            normalizedTab == "ALERTS" -> {
+                markAlertsRead()
+                _notificationTabRequests.tryEmit("ALERTS")
+            }
+            normalizedTab == "SCANNER" -> _notificationTabRequests.tryEmit("SCANNER")
+            normalizedTab == "CONFIG" -> _notificationTabRequests.tryEmit("CONFIG")
+            normalizedTab == "CHART" || cleanSymbol != null || cleanTradeId != null -> {
+                _notificationTabRequests.tryEmit("CHART")
+            }
+        }
+    }
+
+    override fun onCleared() {
+        streamClient.disconnect()
+        super.onCleared()
+    }
+}

@@ -1,0 +1,820 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.AnalysisMode
+import com.example.model.BotConfig
+import com.example.model.ChartAnalysis
+import com.example.model.HighAccuracyDecision
+import com.example.model.MarketFeedSource
+import com.example.model.PerpContractInfo
+import com.example.model.ScannerFilter
+import com.example.model.ScannerSort
+import com.example.model.ScannerUniverse
+import com.example.model.SignalDirection
+import com.example.ui.ScannerUiState
+import com.example.ui.components.PairPickerSheet
+import com.example.ui.components.SignalBadge
+import com.example.ui.components.V2Badge
+import com.example.ui.components.decisionColors
+import com.example.ui.components.formatClockTime
+import com.example.ui.components.formatPrice
+import com.example.ui.components.signalColors
+import com.example.ui.components.splitPerpSymbol
+import com.example.ui.theme.BadgeShape
+import com.example.ui.theme.BearCrimson
+import com.example.ui.theme.BinanceGold
+import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.ButtonShape
+import com.example.ui.theme.CardShape
+import com.example.ui.theme.InfoCyan
+import com.example.ui.theme.MonoCaption
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.PillShape
+import com.example.ui.theme.SegControlShape
+import com.example.ui.theme.SegItemShape
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TerminalSurfaceHigh
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TileShape
+import java.util.Locale
+
+@Composable
+fun ScannerScreen(
+    scannerState: ScannerUiState,
+    config: BotConfig,
+    allPerpContracts: List<PerpContractInfo>,
+    onScanNow: () -> Unit,
+    onStopScan: () -> Unit,
+    onSelectUniverse: (ScannerUniverse) -> Unit,
+    onSelectFilter: (ScannerFilter) -> Unit,
+    onSelectSort: (ScannerSort) -> Unit,
+    onOpenChart: (String) -> Unit,
+    onAddPair: (String) -> Unit,
+    onAddAllPerps: () -> Unit,
+    onRemovePair: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showAddPairSheet by remember { mutableStateOf(false) }
+
+    // 60 FPS Optimization: memoize sorted/filtered list rather than sorting inside composition
+    val displayed = remember(scannerState.results, scannerState.filter, scannerState.sort) {
+        scannerState.filteredResults
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianBg),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 860.dp)
+        ) {
+            // HTML v2 Scanner Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "Binance Perp Scanner",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary
+                    )
+                    val statusText = when {
+                        scannerState.isScanning ->
+                            "Analyzing ${scannerState.progressDone} / ${scannerState.progressTotal} perps • ${config.timeframe.label}"
+                        scannerState.lastScanMillis != null ->
+                            "Analyzed ${scannerState.results.size} perps • ${config.timeframe.label}"
+                        else -> "${allPerpContracts.size} Binance perps • ${config.timeframe.label}"
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    val usingSpotFallback = scannerState.results.any {
+                        it.ticker.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR
+                    }
+                    V2Badge(
+                        text = when {
+                            usingSpotFallback -> "SPOT FALLBACK"
+                            config.analysisMode == AnalysisMode.HIGH_ACCURACY -> "PERPS • HA"
+                            else -> "PERPS"
+                        },
+                        fgColor = if (usingSpotFallback) BinanceGold else TextSecondary,
+                        bgColor = if (usingSpotFallback) BinanceGold.copy(alpha = 0.14f) else TerminalSurfaceHigh,
+                        borderColor = if (usingSpotFallback) BinanceGold.copy(alpha = 0.45f) else TerminalBorder
+                    )
+                    Surface(
+                        color = TerminalSurfaceHigh,
+                        border = BorderStroke(1.dp, TerminalBorder),
+                        shape = BadgeShape,
+                        modifier = Modifier
+                            .clip(BadgeShape)
+                            .clickable { showAddPairSheet = true }
+                            .testTag("add_pair_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "Browse or add Binance perps",
+                                tint = BinanceGold,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text(
+                                text = "Perps",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Full-width ButtonShape (10dp) Gold SCAN / STOP CTA matching HTML v2
+            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                if (scannerState.isScanning) {
+                    Button(
+                        onClick = onStopScan,
+                        shape = ButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BearCrimson,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .testTag("stop_scan_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Stop,
+                            contentDescription = "Stop scan",
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("STOP SCAN", fontWeight = FontWeight.ExtraBold)
+                    }
+                } else {
+                    Button(
+                        onClick = onScanNow,
+                        shape = ButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BinanceGold,
+                            contentColor = Color(0xFF141414)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .testTag("scan_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Scan selected universe",
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Text("SCAN", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+
+            if (scannerState.isScanning) {
+                val progress = if (scannerState.progressTotal > 0) {
+                    scannerState.progressDone.toFloat() / scannerState.progressTotal.toFloat()
+                } else 0f
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        color = BinanceGold,
+                        trackColor = TerminalSurfaceHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            // UNIVERSE Segmented Control matching HTML .seg
+            Column(modifier = Modifier.padding(horizontal = 14.dp)) {
+                Text(
+                    text = "UNIVERSE",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.2.sp
+                    ),
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    color = TerminalSurfaceHigh,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = SegControlShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        ScannerUniverse.entries.forEach { universe ->
+                            val active = universe == config.scannerUniverse
+                            val label = when (universe) {
+                                ScannerUniverse.WATCHLIST -> "Watchlist (${config.watchlist.size})"
+                                ScannerUniverse.TOP_30 -> "Top 30 Vol"
+                                ScannerUniverse.ALL_PERPS -> "All Perps (${allPerpContracts.size})"
+                            }
+                            Surface(
+                                color = if (active) TerminalSurface else Color.Transparent,
+                                border = if (active) BorderStroke(1.dp, TerminalBorder) else null,
+                                shape = SegItemShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(SegItemShape)
+                                    .clickable { onSelectUniverse(universe) }
+                                    .testTag("scanner_universe_${universe.name.lowercase()}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp
+                                        ),
+                                        color = if (active) BinanceGold else TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Filter chips + SORT badge matching HTML
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ScannerFilter.entries.forEach { filter ->
+                    val active = filter == scannerState.filter
+                    Surface(
+                        color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
+                        border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
+                        shape = PillShape,
+                        modifier = Modifier
+                            .clip(PillShape)
+                            .clickable { onSelectFilter(filter) }
+                            .testTag("scanner_filter_${filter.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = filter.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = if (active) BinanceGold else TextSecondary,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(2.dp))
+                val nextSort = ScannerSort.entries[(scannerState.sort.ordinal + 1) % ScannerSort.entries.size]
+                Surface(
+                    color = TerminalSurfaceHigh,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = BadgeShape,
+                    modifier = Modifier
+                        .clip(BadgeShape)
+                        .clickable { onSelectSort(nextSort) }
+                        .testTag("scanner_sort_button")
+                ) {
+                    Text(
+                        text = "SORT: ${scannerState.sort.label.uppercase()} ▾",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.5.sp,
+                            letterSpacing = 0.4.sp
+                        ),
+                        color = TextSecondary,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (displayed.isEmpty() && !scannerState.isScanning) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.Radar,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(42.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = scannerState.errorMessage ?: "No setups match the current filter.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(
+                        items = displayed,
+                        key = { it.symbol },
+                        contentType = { "scanner_signal_card" }
+                    ) { item ->
+                        ScannerSignalCard(
+                            analysis = item,
+                            canRemove = config.scannerUniverse == ScannerUniverse.WATCHLIST && config.watchlist.size > 1,
+                            onClick = { onOpenChart(item.symbol) },
+                            onRemove = { onRemovePair(item.symbol) }
+                        )
+                    }
+
+                    if (displayed.isNotEmpty()) {
+                        item(key = "scanner_footer_meta", contentType = "footer_meta") {
+                            val updatedText = scannerState.lastScanMillis?.let { " • updated ${formatClockTime(it)}" } ?: ""
+                            Text(
+                                text = "${displayed.size} pairs shown$updatedText",
+                                style = MonoCaption.copy(fontSize = 11.sp),
+                                color = TextMuted,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddPairSheet) {
+        PairPickerSheet(
+            title = "All Binance Perpetuals",
+            availableContracts = allPerpContracts,
+            selectedOrWatchlistPairs = config.watchlist.toSet(),
+            isAddMode = true,
+            onSelectPair = { onAddPair(it) },
+            onAddAllPerps = onAddAllPerps,
+            onDismiss = { showAddPairSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun ScannerSignalCard(
+    analysis: ChartAnalysis,
+    canRemove: Boolean,
+    onClick: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val ticker = analysis.ticker
+    val isUp24h = ticker.priceChangePercent24h >= 0
+    val changeColor = if (isUp24h) BullEmerald else BearCrimson
+    val ha = analysis.highAccuracy
+    val (sigAccent, sigContainer) = if (ha != null) {
+        decisionColors(ha.decision)
+    } else {
+        signalColors(analysis.direction)
+    }
+    val (base, quote) = splitPerpSymbol(analysis.symbol)
+    val sparkCloses = remember(analysis.candles) { analysis.candles.takeLast(24).map { it.close } }
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, TerminalBorder),
+        shape = CardShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CardShape)
+            .clickable { onClick() }
+            .testTag("scanner_card_${analysis.symbol}")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Bold)) {
+                                append(base)
+                            }
+                            withStyle(SpanStyle(color = TextSecondary, fontWeight = FontWeight.Medium)) {
+                                append(" /$quote")
+                            }
+                        },
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${formatPrice(ticker.lastPrice)}  ·  ${if (isUp24h) "+" else ""}${String.format(Locale.US, "%.2f", ticker.priceChangePercent24h)}%",
+                        style = MonoCaption.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                        color = changeColor,
+                        maxLines = 1
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MiniSparkline(
+                        closes = sparkCloses,
+                        lineColor = BinanceGold,
+                        modifier = Modifier
+                            .width(52.dp)
+                            .height(18.dp)
+                    )
+
+                    if (ha != null) {
+                        V2Badge(
+                            text = ha.decision.shortLabel,
+                            fgColor = sigAccent,
+                            bgColor = sigContainer,
+                            borderColor = sigAccent.copy(alpha = 0.42f),
+                            shape = PillShape
+                        )
+                    } else {
+                        SignalBadge(direction = analysis.direction, compact = true, filled = true)
+                    }
+
+                    if (canRemove) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(BadgeShape)
+                                .clickable { onRemove() }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Remove ${analysis.symbol}",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(11.dp))
+
+            val headlineText = if (ha != null) {
+                if (ha.decision == HighAccuracyDecision.NO_TRADE) {
+                    ha.rejectionReasons.firstOrNull() ?: "Validation gates not satisfied"
+                } else {
+                    "${ha.signalQuality.label} • ${ha.priceAction.structure.label}"
+                }
+            } else {
+                analysis.factors.firstOrNull()?.title ?: analysis.marketRegime
+            }
+            val scoreBadgeText = if (ha != null) {
+                "${ha.confluenceScore}/100  ·  ADX ${String.format(Locale.US, "%.0f", ha.adx14)}"
+            } else {
+                "${analysis.confidencePct}%  ·  RSI ${String.format(Locale.US, "%.0f", analysis.latestRsi)}"
+            }
+            val barProgress = if (ha != null) {
+                (ha.confluenceScore / 100f).coerceIn(0.05f, 1f)
+            } else {
+                (analysis.confidencePct / 100f).coerceIn(0.05f, 1f)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = headlineText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = scoreBadgeText,
+                    style = MonoCaption.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
+                    color = BinanceGold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(9.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(RoundedCornerShapeCompat)
+                    .background(TerminalSurfaceHigh)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(barProgress)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShapeCompat)
+                        .background(if (isUp24h) BullEmerald else BearCrimson)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            if (ha != null) {
+                val netPlan = ha.netTradePlan
+                if (netPlan != null && ha.decision != HighAccuracyDecision.NO_TRADE) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ScannerLevelBox(
+                            label = "SL",
+                            value = formatPrice(netPlan.stopLoss),
+                            valueColor = BearCrimson,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ScannerLevelBox(
+                            label = "TP1",
+                            value = formatPrice(netPlan.takeProfit1),
+                            valueColor = BullEmerald,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ScannerLevelBox(
+                            label = "NET R:R",
+                            value = "${String.format(Locale.US, "%.2f", netPlan.netRiskRewardTp2)}R",
+                            valueColor = InfoCyan,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "NO TRADE",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.5.sp
+                            ),
+                            color = BinanceGold
+                        )
+                        Text(
+                            text = "Gates ${ha.gates.count { it.passed }}/${ha.gates.size}",
+                            style = MonoCaption.copy(fontSize = 12.sp),
+                            color = TextSecondary,
+                            modifier = Modifier.weight(1f),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Text(
+                            text = "RSI ${String.format(Locale.US, "%.0f", analysis.latestRsi)}",
+                            style = MonoCaption.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            color = InfoCyan
+                        )
+                    }
+                }
+            } else {
+                val stdPlan = analysis.tradePlan
+                if (stdPlan != null && analysis.direction != SignalDirection.NEUTRAL) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ScannerLevelBox(
+                            label = "SL",
+                            value = formatPrice(stdPlan.stopLoss),
+                            valueColor = BearCrimson,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ScannerLevelBox(
+                            label = "TP1",
+                            value = formatPrice(stdPlan.takeProfit1),
+                            valueColor = BullEmerald,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ScannerLevelBox(
+                            label = "TP2",
+                            value = formatPrice(stdPlan.takeProfit2),
+                            valueColor = InfoCyan,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (analysis.ticker.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR) {
+                                "SPOT FALLBACK • NO TRADE"
+                            } else {
+                                "NO TRADE"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.5.sp
+                            ),
+                            color = BinanceGold
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = "RSI ${String.format(Locale.US, "%.0f", analysis.latestRsi)}",
+                            style = MonoCaption.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            color = InfoCyan
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val RoundedCornerShapeCompat = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
+
+@Composable
+private fun ScannerLevelBox(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = TerminalSurfaceHigh,
+        border = BorderStroke(1.dp, TerminalBorder),
+        shape = TileShape,
+        modifier = modifier
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.5.sp
+                ),
+                color = TextSecondary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = value,
+                style = MonoCaption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                color = valueColor,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniSparkline(
+    closes: List<Double>,
+    lineColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val bounds = remember(closes) {
+        if (closes.size < 2) null
+        else {
+            val minV = closes.min()
+            val maxV = closes.max()
+            val span = (maxV - minV).coerceAtLeast(1e-9)
+            Triple(minV, maxV, span)
+        }
+    }
+    val sparkPath = remember { Path() }
+
+    Canvas(modifier = modifier) {
+        val b = bounds ?: return@Canvas
+        val (minVal, _, span) = b
+        val stepX = size.width / (closes.size - 1)
+        sparkPath.reset()
+        for (idx in closes.indices) {
+            val x = idx * stepX
+            val y = size.height * (1f - ((closes[idx] - minVal) / span).toFloat())
+            if (idx == 0) sparkPath.moveTo(x, y) else sparkPath.lineTo(x, y)
+        }
+        drawPath(
+            path = sparkPath,
+            color = lineColor,
+            style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        val lastY = size.height * (1f - ((closes.last() - minVal) / span).toFloat())
+        drawCircle(color = lineColor, radius = 3.2f, center = Offset(size.width, lastY))
+    }
+}

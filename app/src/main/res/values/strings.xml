@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">FuturesPulse</string>
+    <string name="tab_chart">Chart Bot</string>
+    <string name="tab_scanner">Auto Scan</string>
+    <string name="tab_alerts">Alerts</string>
+    <string name="tab_config">Bot Config</string>
+
+    <string name="status_live_futures">LIVE • BINANCE FUTURES</string>
+    <string name="status_live_mirror">LIVE • BINANCE MARKET MIRROR</string>
+    <string name="status_scanning">BOT SCANNING…</string>
+    <string name="status_paused">BOT PAUSED</string>
+
+    <string name="channel_signals_name">Trading Signal Alerts</string>
+    <string name="channel_signals_desc">Real-time notifications when monitored Binance perpetuals trigger Long, Short, RSI, or Price alerts</string>
+    <string name="channel_monitor_name">Live Market Monitor</string>
+    <string name="channel_monitor_desc">Ongoing status notification while FuturesPulse monitors Binance perpetuals in real time</string>
+    <string name="channel_trade_tracker_name">Trade Lifecycle Alerts</string>
+    <string name="channel_trade_tracker_desc">Real-time notifications for confirmed entries, approaching TP/SL levels, milestone hits, and feed disconnections</string>
+    <string name="channel_fcm_push_name">Cloud Push Alerts</string>
+    <string name="channel_fcm_push_desc">Remote Firebase Cloud Messaging alerts for signals, tracked trades, and market updates</string>
+
+    <string name="btn_retry">Retry Live Feed</string>
+    <string name="btn_scan_now">Scan All Pairs</string>
+    <string name="btn_add_pair">Add Pair</string>
+    <string name="search_pairs_hint">Search USDT pairs (e.g. BTCUSDT, SUIUSDT)</string>
+
+    <string name="disclaimer_title">Quantitative Analysis Disclaimer</string>
+    <string name="disclaimer_body">FuturesPulse computes real-time technical indicators and risk/reward levels from live Binance market data for educational and decision-support purposes only. It does not place orders or constitute financial advice.</string>
+</resources>

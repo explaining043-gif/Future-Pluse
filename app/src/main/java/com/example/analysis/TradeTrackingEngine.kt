@@ -772,7 +772,10 @@ object TradeTrackingEngine {
                         milestoneLabel = "TP3 (Final)",
                         nowMillis = nowMillis
                     )
-                    working = partOutcome.updatedTrade
+                    working = partOutcome.updatedTrade.copy(
+                        lifecycleState = TradeLifecycleState.TP3_HIT,
+                        closedAtMillis = nowMillis
+                    )
                 }
             }
         }
@@ -1096,7 +1099,9 @@ object TradeTrackingEngine {
             priceSource = priceSource,
             timestampMillis = nowMillis
         )
-        val nextLifecycle = if (newRemaining <= 0.0) TradeLifecycleState.MANUALLY_CLOSED else trade.lifecycleState
+        val nextLifecycle = if (newRemaining <= 0.0) {
+            if (trade.tp3Hit || trade.lifecycleState == TradeLifecycleState.TP3_HIT) TradeLifecycleState.TP3_HIT else TradeLifecycleState.MANUALLY_CLOSED
+        } else trade.lifecycleState
         val updated = trade.copy(
             remainingQuantity = newRemaining,
             confirmedRealizedPnlUsd = trade.confirmedRealizedPnlUsd + netRealized,

@@ -1,9 +1,7 @@
 package com.example
 
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.MutablePreferences
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.emptyPreferences
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import com.example.analysis.FibonacciEngine
 import com.example.analysis.RiskManagementEngine
 import com.example.analysis.TradeTrackingEngine
@@ -30,12 +28,8 @@ import com.example.model.TradeLifecycleState
 import com.example.model.TradeNotificationPreferences
 import com.example.model.TradePriceSource
 import com.example.model.TrailingStopType
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -52,30 +46,6 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class Phase3Step5SmartRiskManagementTest {
-
-    private class RestartableFakePrefsDataStore(
-        initial: Preferences = emptyPreferences()
-    ) : DataStore<Preferences> {
-        private val mutex = Mutex()
-        private val state = MutableStateFlow(initial)
-        override val data: Flow<Preferences> = state
-
-        override suspend fun updateData(
-            transform: suspend (t: Preferences) -> Preferences
-        ): Preferences = mutex.withLock {
-            val next = transform(state.value)
-            state.value = next
-            next
-        }
-
-        suspend fun overwriteRaw(transform: (MutablePreferences) -> Unit) {
-            mutex.withLock {
-                val mutable = state.value.toMutablePreferences()
-                transform(mutable)
-                state.value = mutable
-            }
-        }
-    }
 
     @Before
     fun setup() {
@@ -417,24 +387,30 @@ class Phase3Step5SmartRiskManagementTest {
 
         // Invariant 2: Confirmed trade plan aligns with Fibonacci extensions
         val fibLevels = listOf(
-            FibLevel(ratio = 1.272, price = 61_300.0, kind = FibLevelKind.EXTENSION, distanceToPrice = 1300.0, distancePct = 2.1, interaction = FibPriceInteraction.APPROACHING, label = "1.272 Ext"),
-            FibLevel(ratio = 1.618, price = 62_600.0, kind = FibLevelKind.EXTENSION, distanceToPrice = 2600.0, distancePct = 4.3, interaction = FibPriceInteraction.APPROACHING, label = "1.618 Ext"),
-            FibLevel(ratio = 2.618, price = 64_200.0, kind = FibLevelKind.EXTENSION, distanceToPrice = 4200.0, distancePct = 7.0, interaction = FibPriceInteraction.APPROACHING, label = "2.618 Ext")
+            FibLevel(ratio = 1.272, label = "1.272 Ext", kind = FibLevelKind.EXTENSION, price = 61_300.0, distancePct = 2.1, distanceAtr = 1.3, interaction = FibPriceInteraction.APPROACHING),
+            FibLevel(ratio = 1.618, label = "1.618 Ext", kind = FibLevelKind.EXTENSION, price = 62_600.0, distancePct = 4.3, distanceAtr = 2.6, interaction = FibPriceInteraction.APPROACHING),
+            FibLevel(ratio = 2.618, label = "2.618 Ext", kind = FibLevelKind.EXTENSION, price = 64_200.0, distancePct = 7.0, distanceAtr = 4.2, interaction = FibPriceInteraction.APPROACHING)
         )
         val fibAnalysis = FibonacciAnalysis(
-            symbol = "BTCUSDT",
             timeframe = Timeframe.M15,
             direction = FibSwingDirection.BULLISH,
             swingHighPrice = 61_000.0,
             swingLowPrice = 58_000.0,
+            swingHighIndex = 40,
+            swingLowIndex = 20,
+            swingHighTimestampMillis = 1_700_040_000_000L,
+            swingLowTimestampMillis = 1_700_020_000_000L,
+            anchorConfirmedAtIndex = 43,
+            evaluatedPrice = entry,
             retracementLevels = emptyList(),
-            extensionLevels = fibLevels,
             goldenPocket = null,
-            primaryConfluenceZones = emptyList(),
+            extensionLevels = fibLevels,
             nearestLevel = fibLevels[0],
-            distanceToNearestLevelPct = 2.1,
-            dataQuality = ModuleDataQuality.CONFIRMED,
-            evaluatedAtCandleMillis = 1000L
+            activeInteraction = FibPriceInteraction.APPROACHING,
+            activeInteractionLevel = "1.272 Ext",
+            confluenceZones = emptyList(),
+            dataQuality = ModuleDataQuality.VALID,
+            summary = "Fib analysis test"
         )
 
         val plan = RiskManagementEngine.buildNetTradePlan(
@@ -460,8 +436,8 @@ class Phase3Step5SmartRiskManagementTest {
 
     @Test
     fun testPersistenceAndRestartRecovery() = runBlocking {
-        val fakeStore = RestartableFakePrefsDataStore()
-        val tradesStore = TrackedTradesStore(fakeStore)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tradesStore = TrackedTradesStore(context)
 
         val trade1 = createLongTrade(
             tradeId = "t-recover-1",

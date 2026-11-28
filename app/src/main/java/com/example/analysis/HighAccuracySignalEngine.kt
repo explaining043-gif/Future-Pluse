@@ -333,6 +333,16 @@ object HighAccuracySignalEngine {
         )
         val totalScore = categoryScores.sumOf { it.score }.coerceIn(0, 100)
 
+        // Phase 2 Institutional Sub-Engines (strictly closed candles + validated/live Futures microstructure)
+        val vwapAnalysis = VwapEngine.analyze(
+            candles = closedEntryCandles,
+            timeframe = effectiveEntryTf,
+            pivotHighs = entryInst.pivotHighs,
+            pivotLows = entryInst.pivotLows,
+            nowMillis = nowMillis,
+            allowStaleHistorical = allowStaleHistorical
+        )
+
         val fibonacciAnalysis = FibonacciEngine.getOrCompute(
             symbol = cleanSymbol,
             timeframe = effectiveEntryTf,
@@ -376,16 +386,6 @@ object HighAccuracySignalEngine {
             entryPa = entryPa,
             tfPriceActionMap = tfPriceActionMap,
             config = config
-        )
-
-        // Phase 2 Institutional Sub-Engines (strictly closed candles + validated/live Futures microstructure)
-        val vwapAnalysis = VwapEngine.analyze(
-            candles = closedEntryCandles,
-            timeframe = effectiveEntryTf,
-            pivotHighs = entryInst.pivotHighs,
-            pivotLows = entryInst.pivotLows,
-            nowMillis = nowMillis,
-            allowStaleHistorical = allowStaleHistorical
         )
         val orderFlowAnalysis = OrderFlowEngine.analyze(
             symbol = cleanSymbol,

@@ -325,7 +325,8 @@ object RiskManagementEngine {
         supports: List<Double>,
         resistances: List<Double>,
         fundingRate: Double?,
-        config: BotConfig
+        config: BotConfig,
+        fibonacci: FibonacciAnalysis? = null
     ): NetTradePlan? {
         if (decision == HighAccuracyDecision.NO_TRADE || !entryPrice.isFinite() || entryPrice <= 0.0) {
             return null
@@ -376,7 +377,7 @@ object RiskManagementEngine {
         var effectiveTp2 = tp2
         var effectiveTp3 = tp3
 
-        if (fibonacci != null && fibonacci.dataQuality == ModuleDataQuality.CONFIRMED) {
+        if (fibonacci != null && fibonacci.dataQuality == ModuleDataQuality.VALID) {
             val ext1 = fibonacci.extensionLevels.firstOrNull { it.ratio == 1.272 }?.price
             val ext2 = fibonacci.extensionLevels.firstOrNull { it.ratio == 1.618 }?.price
             val ext3 = fibonacci.extensionLevels.firstOrNull { it.ratio == 2.618 }?.price

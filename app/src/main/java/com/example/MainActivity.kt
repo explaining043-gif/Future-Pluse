@@ -10,8 +10,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -82,7 +84,9 @@ import com.example.ui.components.AccountAuthSheet
 import com.example.ui.screens.AlertsScreen
 import com.example.ui.screens.BotConfigScreen
 import com.example.ui.screens.ChartAnalysisScreen
+import com.example.ui.screens.IntroSplashSessionGuard
 import com.example.ui.screens.ScannerScreen
+import com.example.ui.screens.VideoSplashScreen
 import com.example.ui.theme.BearCrimson
 import com.example.ui.theme.BinanceGold
 import com.example.ui.theme.BinanceGoldContainer
@@ -140,6 +144,8 @@ private fun extractNotificationTapPayload(intent: Intent?): NotificationTapPaylo
 }
 
 class MainActivity : ComponentActivity() {
+    private var dismissSplashSignal by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -147,7 +153,34 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             FuturesPulseTheme {
-                FuturesPulseApp(initialTapPayload = initialTap)
+                var isSplashVisible by rememberSaveable {
+                    mutableStateOf(IntroSplashSessionGuard.shouldShowIntro())
+                }
+
+                LaunchedEffect(dismissSplashSignal) {
+                    if (dismissSplashSignal) {
+                        isSplashVisible = false
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    FuturesPulseApp(
+                        initialTapPayload = initialTap,
+                        deferStartupPrompts = isSplashVisible
+                    )
+
+                    AnimatedVisibility(
+                        visible = isSplashVisible,
+                        exit = fadeOut(animationSpec = tween(durationMillis = 250))
+                    ) {
+                        VideoSplashScreen(
+                            onSplashFinished = {
+                                IntroSplashSessionGuard.markCompleted()
+                                isSplashVisible = false
+                            }
+                        )
+                    }
+                }
             }
         }
     }
@@ -157,6 +190,8 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         val tap = extractNotificationTapPayload(intent)
         if (tap.hasNavigationTarget) {
+            IntroSplashSessionGuard.markCompleted()
+            dismissSplashSignal = true
             val vm = ViewModelProvider(this)[FuturesViewModel::class.java]
             vm.handleNotificationNavigation(
                 symbol = tap.symbol,
@@ -171,6 +206,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FuturesPulseApp(
     initialTapPayload: NotificationTapPayload = NotificationTapPayload(),
+    deferStartupPrompts: Boolean = false,
     viewModel: FuturesViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -207,8 +243,9 @@ fun FuturesPulseApp(
     val fcmSyncState by viewModel.fcmSyncState.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+    LaunchedEffect(deferStartupPrompts) {
+        if (!deferStartupPrompts &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !SignalNotificationHelper.hasNotificationPermission(context) &&
             !hasRequestedNotifPermission
         ) {

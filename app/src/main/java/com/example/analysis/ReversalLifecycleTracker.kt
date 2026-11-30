@@ -76,6 +76,11 @@ class ReversalLifecycleTracker(
         }
     }
 
+    suspend fun reloadFromPersistence(nowMillis: Long = System.currentTimeMillis()) {
+        restoredFromPersistence = false
+        ensureRestored(nowMillis)
+    }
+
     @Synchronized
     fun restoreSnapshot(snapshot: PersistedReversalSnapshot) {
         states.clear()

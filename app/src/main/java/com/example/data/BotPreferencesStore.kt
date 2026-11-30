@@ -20,6 +20,7 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.botDataStore: DataStore<Preferences> by preferencesDataStore(name = "futures_bot_prefs")
@@ -281,6 +282,81 @@ class BotPreferencesStore(private val context: Context) {
 
     suspend fun saveCooldowns(cooldowns: Map<String, Long>) {
         context.botDataStore.edit { prefs ->
+            prefs[Keys.ALERT_COOLDOWNS_JSON] = cooldownsAdapter.toJson(cooldowns)
+        }
+    }
+
+    suspend fun getConfigSnapshot(): BotConfig = configFlow.first()
+
+    suspend fun getAlertPreferencesSnapshot(): AlertPreferences = alertPreferencesFlow.first()
+
+    suspend fun getAlertRulesSnapshot(): List<SignalAlertRule> = alertRulesFlow.first()
+
+    suspend fun getTriggeredAlertsSnapshot(): List<TriggeredAlertEvent> = triggeredAlertsFlow.first()
+
+    suspend fun getCooldownsSnapshot(): Map<String, Long> = cooldownsFlow.first()
+
+    suspend fun restoreSnapshot(
+        config: BotConfig,
+        alertPreferences: AlertPreferences,
+        alertRules: List<SignalAlertRule>,
+        triggeredAlerts: List<TriggeredAlertEvent>,
+        cooldowns: Map<String, Long>
+    ) {
+        context.botDataStore.edit { prefs ->
+            prefs[Keys.SELECTED_SYMBOL] = config.selectedSymbol
+            prefs[Keys.TIMEFRAME] = config.timeframe.code
+            prefs[Keys.ANALYSIS_MODE] = config.analysisMode.name
+            prefs[Keys.SCANNER_UNIVERSE] = config.scannerUniverse.name
+            prefs[Keys.AUTO_SCAN_ENABLED] = config.autoScanEnabled
+            prefs[Keys.SCAN_INTERVAL_SEC] = config.scanIntervalSeconds
+            prefs[Keys.MIN_CONFIDENCE_PCT] = config.minConfidencePct
+            prefs[Keys.HA_SCORE_THRESHOLD] = config.highAccuracyScoreThreshold
+            prefs[Keys.MIN_NET_RR] = config.minNetRiskRewardRatio
+            prefs[Keys.TAKER_FEE_PCT] = config.takerFeeRatePct
+            prefs[Keys.SLIPPAGE_PCT] = config.slippagePct
+            prefs[Keys.FUNDING_COST_PCT] = config.estimatedFundingCostPct
+            prefs[Keys.HA_COOLDOWN_MIN] = config.signalCooldownMinutes
+            prefs[Keys.HA_EXPIRATION_BARS] = config.signalExpirationBars
+            prefs[Keys.BACKTEST_MAX_HOLD_HOURS] = config.backtestMaxHoldHours
+            prefs[Keys.ACCOUNT_EQUITY_USD] = config.accountEquityUsd
+            prefs[Keys.RISK_PER_TRADE_PCT] = config.riskPerTradePct
+            prefs[Keys.LEVERAGE] = config.leverage
+            prefs[Keys.ATR_SL_MULTIPLIER] = config.atrSlMultiplier
+            prefs[Keys.SHOW_EMA] = config.showEma
+            prefs[Keys.SHOW_BOLLINGER] = config.showBollinger
+            prefs[Keys.SHOW_SR] = config.showSupportResistance
+            prefs[Keys.SHOW_TRADE_PLAN] = config.showTradePlan
+            prefs[Keys.SHOW_VOLUME] = config.showVolume
+            prefs[Keys.WATCHLIST] = config.watchlist.joinToString(",")
+            prefs[Keys.MTF_PROFILE] = config.mtfProfile.name
+            prefs[Keys.MTF_MAIN_TREND_TF] = config.mtfMainTrendTimeframe.code
+            prefs[Keys.MTF_STRUCTURE_TF] = config.mtfStructureTimeframe.code
+            prefs[Keys.MTF_ENTRY_TF] = config.mtfEntryTimeframe.code
+            prefs[Keys.MTF_OPTIONAL_TIMING_ENABLED] = config.mtfOptionalTimingEnabled
+            prefs[Keys.MTF_TIMING_TF] = config.mtfTimingTimeframe.code
+            prefs[Keys.SMART_RISK_ENABLED] = config.smartRiskManagementEnabled
+            prefs[Keys.AUTO_BREAK_EVEN_ENABLED] = config.autoBreakEvenEnabled
+            prefs[Keys.BREAK_EVEN_TRIGGER_R] = config.breakEvenTriggerR
+            prefs[Keys.TRAILING_SL_ENABLED] = config.trailingSlEnabled
+            prefs[Keys.TRAILING_SL_ATR_MULTIPLIER] = config.trailingSlAtrMultiplier
+            prefs[Keys.PROFIT_LOCK_FLOOR_ENABLED] = config.profitLockFloorEnabled
+            prefs[Keys.PROFIT_LOCK_TRIGGER_R] = config.profitLockTriggerR
+            prefs[Keys.PROFIT_LOCK_FLOOR_PCT] = config.profitLockFloorPct
+            prefs[Keys.TRAILING_STOP_TYPE] = config.trailingStopType.name
+            prefs[Keys.PARTIAL_TP_ENABLED] = config.partialTpEnabled
+            prefs[Keys.TP1_ALLOCATION_PCT] = config.tp1AllocationPct
+            prefs[Keys.TP2_ALLOCATION_PCT] = config.tp2AllocationPct
+            prefs[Keys.TP3_ALLOCATION_PCT] = config.tp3AllocationPct
+
+            prefs[Keys.NOTIFICATIONS_ENABLED] = alertPreferences.notificationsEnabled
+            prefs[Keys.AUTO_WATCHLIST_ALERTS] = alertPreferences.autoWatchlistAlerts
+            prefs[Keys.STRONG_SIGNALS_ONLY] = alertPreferences.strongSignalsOnly
+            prefs[Keys.ALERT_COOLDOWN_MIN] = alertPreferences.cooldownMinutes
+            prefs[Keys.BACKGROUND_MONITOR_ACTIVE] = alertPreferences.backgroundMonitorActive
+
+            prefs[Keys.ALERT_RULES_JSON] = rulesAdapter.toJson(alertRules)
+            prefs[Keys.TRIGGERED_ALERTS_JSON] = eventsAdapter.toJson(triggeredAlerts.take(50))
             prefs[Keys.ALERT_COOLDOWNS_JSON] = cooldownsAdapter.toJson(cooldowns)
         }
     }

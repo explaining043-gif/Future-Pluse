@@ -15,6 +15,8 @@ import com.example.model.CalibrationBucket
 import com.example.model.Candle
 import com.example.model.HighAccuracyDecision
 import com.example.model.MarketFeedSource
+import com.example.model.MarketRegime8
+import com.example.model.MultiSymbolBacktestReport
 import com.example.model.TickerSnapshot
 import com.example.model.Timeframe
 import kotlin.math.abs
@@ -169,12 +171,19 @@ object BacktestEngine {
                     slippagePct = config.slippagePct
                 )
 
-                // Scale SL/TP distances relative to actual next-bar open fill
+                // Scale SL/TP distances relative to actual next-bar open fill using structural targets
                 val origSlDist = abs(plan.entryPrice - plan.stopLoss).coerceAtLeast(execEntry * 0.002)
+                val origTp1Dist = abs(plan.takeProfit1 - plan.entryPrice).coerceAtLeast(origSlDist * 1.05)
+                val origTp2Dist = if (plan.supportedTakeProfitCount >= 2) {
+                    abs(plan.takeProfit2 - plan.entryPrice).coerceAtLeast(origTp1Dist + origSlDist * 0.25)
+                } else {
+                    origTp1Dist + origSlDist * 0.5
+                }
+                val origTp3Dist = abs(plan.takeProfit3 - plan.entryPrice).coerceAtLeast(origTp2Dist + origSlDist * 0.5)
                 val execSl = if (!isShort) execEntry - origSlDist else execEntry + origSlDist
-                val execTp1 = if (!isShort) execEntry + origSlDist * 1.5 else execEntry - origSlDist * 1.5
-                val execTp2 = if (!isShort) execEntry + origSlDist * 2.5 else execEntry - origSlDist * 2.5
-                val execTp3 = if (!isShort) execEntry + origSlDist * 3.5 else execEntry - origSlDist * 3.5
+                val execTp1 = if (!isShort) execEntry + origTp1Dist else execEntry - origTp1Dist
+                val execTp2 = if (!isShort) execEntry + origTp2Dist else execEntry - origTp2Dist
+                val execTp3 = if (!isShort) execEntry + origTp3Dist else execEntry - origTp3Dist
 
                 // Risk-based position sizing aligned with RiskManagementEngine net friction
                 val postFillFriction = RiskManagementEngine.calculatePostFillFrictionMetrics(
@@ -301,6 +310,12 @@ object BacktestEngine {
                 }
 
                 val (trendRegime, volRegime) = classifyBarRegime(entrySlice)
+                val reportSnapshot = rawEval.explainableReport
+                val setupCat = reportSnapshot?.patternReport?.primaryConfirmedPattern?.kind?.label
+                    ?: reportSnapshot?.entryTriggerType?.label
+                    ?: "Breakout / Structure"
+                val lRegime = reportSnapshot?.regimeReport?.regime ?: MarketRegime8.WEAK_TREND
+
                 trades += BacktestTrade(
                     symbol = symbol,
                     timeframe = effectiveEntryTf,
@@ -318,7 +333,9 @@ object BacktestEngine {
                     exitReason = exitReason,
                     regime = trendRegime,
                     volatilityRegime = volRegime,
-                    split = split
+                    split = split,
+                    setupCategory = setupCat,
+                    layeredRegime = lRegime
                 )
 
                 t = exitIdx + 1
@@ -347,6 +364,14 @@ object BacktestEngine {
         val tfStats = listOf(computeSegmentStats(effectiveEntryTf.label, trades))
         val oosTrades = trades.filter { it.split == BacktestSplit.OUT_OF_SAMPLE }
         val calibrationBuckets = buildCalibrationBuckets(oosTrades.ifEmpty { trades })
+        val maxConsecLosses = computeMaxConsecutiveLosses(trades)
+        val setupCategoryStats = trades
+            .groupBy { it.setupCategory }
+            .map { (cat, list) -> computeSegmentStats(cat, list) }
+            .sortedByDescending { it.trades }
+        val layeredRegimeStats = MarketRegime8.entries.map { r ->
+            computeSegmentStats(r.label, trades.filter { it.layeredRegime == r })
+        }
 
         val netProfitUsd = equity - initialEq
         val netProfitPct = (netProfitUsd / initialEq) * 100.0
@@ -373,8 +398,71 @@ object BacktestEngine {
             splitStats = splitStats,
             timeframeStats = tfStats,
             calibrationBuckets = calibrationBuckets,
-            trades = trades
+            trades = trades,
+            maxConsecutiveLosses = maxConsecLosses,
+            setupCategoryStats = setupCategoryStats,
+            layeredRegimeStats = layeredRegimeStats
         )
+    }
+
+    fun runMultiSymbol(
+        candlesBySymbolAndTf: Map<String, Map<Timeframe, List<Candle>>>,
+        entryTimeframe: Timeframe = Timeframe.M15,
+        config: BotConfig,
+        fundingRatesBySymbol: Map<String, Double?> = emptyMap()
+    ): MultiSymbolBacktestReport {
+        val reports = candlesBySymbolAndTf.map { (sym, tfMap) ->
+            run(
+                symbol = sym,
+                entryTimeframe = entryTimeframe,
+                candlesByTimeframe = tfMap,
+                config = config,
+                fundingRate = fundingRatesBySymbol[sym]
+            )
+        }
+        val allTrades = reports.flatMap { it.trades }.sortedBy { it.entryTimeMillis }
+        val aggStats = computeSegmentStats("All Symbols", allTrades)
+        val oosStats = computeSegmentStats(
+            BacktestSplit.OUT_OF_SAMPLE.label,
+            allTrades.filter { it.split == BacktestSplit.OUT_OF_SAMPLE }
+        )
+        val combinedRegimes = MarketRegime8.entries.map { r ->
+            computeSegmentStats(r.label, allTrades.filter { it.layeredRegime == r })
+        }
+        val combinedPatterns = allTrades
+            .groupBy { it.setupCategory }
+            .map { (cat, list) -> computeSegmentStats(cat, list) }
+            .sortedByDescending { it.trades }
+
+        return MultiSymbolBacktestReport(
+            entryTimeframe = reports.firstOrNull()?.timeframe ?: entryTimeframe,
+            symbolReports = reports,
+            totalSymbolsTested = reports.size,
+            totalTrades = allTrades.size,
+            aggregateWinRatePct = aggStats.winRatePct,
+            aggregateProfitFactor = aggStats.profitFactor,
+            aggregateNetProfitUsd = reports.sumOf { it.netProfitUsd },
+            aggregateExpectancyR = aggStats.expectancyR,
+            worstMaxDrawdownPct = reports.maxOfOrNull { it.maxDrawdownPct } ?: 0.0,
+            maxConsecutiveLossesAcrossSymbols = reports.maxOfOrNull { it.maxConsecutiveLosses } ?: 0,
+            combinedOosStats = oosStats,
+            combinedRegimeStats = combinedRegimes,
+            combinedPatternStats = combinedPatterns
+        )
+    }
+
+    private fun computeMaxConsecutiveLosses(trades: List<BacktestTrade>): Int {
+        var maxLosses = 0
+        var current = 0
+        for (t in trades) {
+            if (t.netPnlUsd <= 0.0) {
+                current++
+                if (current > maxLosses) maxLosses = current
+            } else {
+                current = 0
+            }
+        }
+        return maxLosses
     }
 
     private fun computeSegmentStats(label: String, trades: List<BacktestTrade>): BacktestSegmentStats {

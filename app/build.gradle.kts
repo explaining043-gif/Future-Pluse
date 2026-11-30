@@ -98,11 +98,31 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystorePath = cleanSecretValue(
+        providers.environmentVariable("KEYSTORE_PATH").orNull
+          ?: dotEnvValues["KEYSTORE_PATH"]
+          ?: providers.gradleProperty("KEYSTORE_PATH").orNull
+      ).ifBlank { "${rootDir}/futurespulse-release-key.jks" }
+      val releaseKeyAlias = cleanSecretValue(
+        providers.environmentVariable("KEY_ALIAS").orNull
+          ?: dotEnvValues["KEY_ALIAS"]
+          ?: providers.gradleProperty("KEY_ALIAS").orNull
+      ).ifBlank { "futurespulse" }
+      val releaseStorePassword = cleanSecretValue(
+        providers.environmentVariable("STORE_PASSWORD").orNull
+          ?: dotEnvValues["STORE_PASSWORD"]
+          ?: providers.gradleProperty("STORE_PASSWORD").orNull
+      ).ifBlank { null }
+      val releaseKeyPassword = cleanSecretValue(
+        providers.environmentVariable("KEY_PASSWORD").orNull
+          ?: dotEnvValues["KEY_PASSWORD"]
+          ?: providers.gradleProperty("KEY_PASSWORD").orNull
+      ).ifBlank { null }
+
       storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      storePassword = releaseStorePassword
+      keyAlias = releaseKeyAlias
+      keyPassword = releaseKeyPassword
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -164,7 +184,17 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
-  ignoreList.addAll(listOf("FIREBASE_APPCHECK_DEBUG_TOKEN", "SUPABASE_URL", "SUPABASE_ANON_KEY"))
+  ignoreList.addAll(
+    listOf(
+      "FIREBASE_APPCHECK_DEBUG_TOKEN",
+      "SUPABASE_URL",
+      "SUPABASE_ANON_KEY",
+      "KEYSTORE_PATH",
+      "KEY_ALIAS",
+      "STORE_PASSWORD",
+      "KEY_PASSWORD"
+    )
+  )
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

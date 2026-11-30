@@ -89,6 +89,7 @@ import com.example.ui.ChartUiState
 import com.example.ui.components.ActiveTradesSection
 import com.example.ui.components.BacktestResultSheet
 import com.example.ui.components.ConfluenceMeter
+import com.example.ui.components.ExplainableAnalysisCard
 import com.example.ui.components.HighAccuracyChecklistCard
 import com.example.ui.components.HighAccuracyModeBadge
 import com.example.ui.components.HighAccuracyVerdictCard
@@ -104,6 +105,7 @@ import com.example.ui.components.V2StatGrid
 import com.example.ui.components.decisionColors
 import com.example.ui.components.formatCompactUsd
 import com.example.ui.components.formatPrice
+import com.example.ui.components.outcomeColors
 import com.example.ui.components.signalColors
 import com.example.ui.components.splitPerpSymbol
 import com.example.ui.theme.BadgeShape
@@ -542,6 +544,12 @@ fun ChartAnalysisScreen(
                             item(key = "high_acc_checklist", contentType = "ha_checklist") {
                                 HighAccuracyChecklistCard(eval = haEval)
                             }
+
+                            haEval.explainableReport?.let { rep ->
+                                item(key = "explainable_analysis_report", contentType = "explainable_report") {
+                                    ExplainableAnalysisCard(report = rep)
+                                }
+                            }
                         } else {
                             item(key = "bot_verdict", contentType = "std_verdict") {
                                 BotVerdictCard(
@@ -641,9 +649,9 @@ private fun TickerHeroCard(analysis: ChartAnalysis) {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     val ha = analysis.highAccuracy
                     if (ha != null) {
-                        val (haFg, haBg) = decisionColors(ha.decision)
+                        val (haFg, haBg) = outcomeColors(ha.finalOutcome)
                         V2Badge(
-                            text = ha.decision.shortLabel,
+                            text = ha.finalOutcome.shortLabel,
                             fgColor = haFg,
                             bgColor = haBg,
                             borderColor = haFg.copy(alpha = 0.42f)

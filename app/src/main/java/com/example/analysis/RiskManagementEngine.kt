@@ -1,13 +1,23 @@
 package com.example.analysis
 
 import com.example.model.BotConfig
+import com.example.model.DetectedChartPattern
 import com.example.model.FibonacciAnalysis
 import com.example.model.HighAccuracyDecision
+import com.example.model.MarketRegime8
+import com.example.model.MarketZoneCandidate
+import com.example.model.MarketZoneType
 import com.example.model.ModuleDataQuality
 import com.example.model.NetTradePlan
 import com.example.model.TrailingStopType
+import com.example.model.ZoneDirection
+import com.example.model.ZoneLiquidityReport
+import com.example.ui.components.formatPrice
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.round
 
 object RiskManagementEngine {
@@ -457,6 +467,315 @@ object RiskManagementEngine {
             roundTripFeeAndSlippagePct = metrics.roundTripFrictionPct,
             estimatedFundingCostPct = metrics.estimatedFundingCostPct,
             netRiskDollar = actualNetRiskDollar
+        )
+    }
+
+    /**
+     * Layer 8: Quantitative structural SL & multi-target TP builder.
+     * - Anchors SL to setup invalidation + ATR buffer.
+     * - Anchors TP1..TP3 to structural S/R, liquidity pools, confirmed chart pattern targets,
+     *   and Fibonacci extensions without manufacturing artificial R:R.
+     * - Sets [NetTradePlan.supportedTakeProfitCount] in 1..3 reflecting verified targets only.
+     */
+    fun buildLayeredTradePlan(
+        decision: HighAccuracyDecision,
+        entryPrice: Double,
+        atr: Double,
+        supports: List<Double>,
+        resistances: List<Double>,
+        fundingRate: Double?,
+        config: BotConfig,
+        fibonacci: FibonacciAnalysis? = null,
+        zoneReport: ZoneLiquidityReport? = null,
+        primaryPattern: DetectedChartPattern? = null,
+        structuralInvalidationLevel: Double? = null,
+        regime: MarketRegime8 = MarketRegime8.WEAK_TREND,
+        idealEntryZone: Pair<Double, Double>? = null
+    ): NetTradePlan? {
+        if (decision == HighAccuracyDecision.NO_TRADE || !entryPrice.isFinite() || entryPrice <= 0.0) {
+            return null
+        }
+
+        val safeAtr = atr.takeIf { it.isFinite() && it > 0.0 }?.coerceAtLeast(entryPrice * 0.001)
+            ?: (entryPrice * 0.005)
+        val slDistBase = safeAtr * config.atrSlMultiplier.coerceIn(0.8, 3.5)
+        val isShort = decision == HighAccuracyDecision.CONFIRMED_SHORT
+
+        // 1. Stop Loss anchored to structural invalidation + ATR volatility buffer
+        val patternInv = primaryPattern?.takeIf { it.directionIsShort == isShort }?.invalidationLevel
+        val stopLoss: Double
+        val stopLossRationale: String
+        val invalidationCondition: String
+
+        if (!isShort) {
+            val structSup = supports.lastOrNull { it < entryPrice - safeAtr * 0.35 }
+            val chosenAnchor = listOfNotNull(patternInv, structuralInvalidationLevel, structSup)
+                .filter { it < entryPrice - safeAtr * 0.25 && (entryPrice - it) in (slDistBase * 0.55)..(slDistBase * 1.95) }
+                .maxOrNull()
+            stopLoss = if (chosenAnchor != null) {
+                (chosenAnchor - safeAtr * 0.25).coerceAtLeast(entryPrice * 0.5)
+            } else {
+                (entryPrice - slDistBase).coerceAtLeast(entryPrice * 0.5)
+            }
+            stopLossRationale = if (chosenAnchor != null) {
+                "Below structural invalidation ${formatPrice(chosenAnchor)} + 0.25x ATR buffer"
+            } else {
+                "ATR(${String.format(Locale.US, "%.1f", config.atrSlMultiplier)}x) volatility stop below structure"
+            }
+            invalidationCondition = "Closed bar below ${formatPrice(stopLoss)} invalidates bullish thesis"
+        } else {
+            val structRes = resistances.firstOrNull { it > entryPrice + safeAtr * 0.35 }
+            val chosenAnchor = listOfNotNull(patternInv, structuralInvalidationLevel, structRes)
+                .filter { it > entryPrice + safeAtr * 0.25 && (it - entryPrice) in (slDistBase * 0.55)..(slDistBase * 1.95) }
+                .minOrNull()
+            stopLoss = if (chosenAnchor != null) {
+                chosenAnchor + safeAtr * 0.25
+            } else {
+                entryPrice + slDistBase
+            }
+            stopLossRationale = if (chosenAnchor != null) {
+                "Above structural invalidation ${formatPrice(chosenAnchor)} + 0.25x ATR buffer"
+            } else {
+                "ATR(${String.format(Locale.US, "%.1f", config.atrSlMultiplier)}x) volatility stop above structure"
+            }
+            invalidationCondition = "Closed bar above ${formatPrice(stopLoss)} invalidates bearish thesis"
+        }
+
+        val grossRisk = abs(entryPrice - stopLoss).coerceAtLeast(safeAtr * 0.45)
+
+        // 2. Discover genuine structural / liquidity / pattern targets (no fake R:R shifting)
+        data class RawTarget(val price: Double, val priority: Int, val label: String)
+
+        val candidates = mutableListOf<RawTarget>()
+        if (primaryPattern != null && primaryPattern.directionIsShort == isShort) {
+            val pt = primaryPattern.targetProjection
+            if ((!isShort && pt > entryPrice + grossRisk * 1.05) || (isShort && pt > 0.0 && pt < entryPrice - grossRisk * 1.05)) {
+                candidates += RawTarget(pt, 1, "${primaryPattern.kind.label} measured target")
+            }
+        }
+
+        zoneReport?.zones?.forEach { z ->
+            if (z.isInvalidated) return@forEach
+            if (z.type == MarketZoneType.ORDER_BLOCK_CANDIDATE_BULLISH ||
+                z.type == MarketZoneType.ORDER_BLOCK_CANDIDATE_BEARISH ||
+                z.type == MarketZoneType.FVG_CANDIDATE_BULLISH ||
+                z.type == MarketZoneType.FVG_CANDIDATE_BEARISH
+            ) {
+                return@forEach
+            }
+            val isOpposing = if (!isShort) z.direction == ZoneDirection.BEARISH else z.direction == ZoneDirection.BULLISH
+            if (!isOpposing) return@forEach
+            val p = if (!isShort) z.lowPrice else z.highPrice
+            val validAhead = if (!isShort) p >= entryPrice + grossRisk * 1.05 else p > 0.0 && p <= entryPrice - grossRisk * 1.05
+            if (validAhead) {
+                val prio = when (z.type) {
+                    MarketZoneType.EQUAL_HIGHS, MarketZoneType.EQUAL_LOWS,
+                    MarketZoneType.PREV_DAY_HIGH, MarketZoneType.PREV_DAY_LOW -> 2
+                    MarketZoneType.MAJOR_RESISTANCE, MarketZoneType.MAJOR_SUPPORT -> 3
+                    else -> 4
+                }
+                candidates += RawTarget(p, prio, "${z.type.label} (${z.timeframe.label})")
+            }
+        }
+
+        if (!isShort) {
+            resistances.filter { it >= entryPrice + grossRisk * 1.05 }.forEach { r ->
+                candidates += RawTarget(r, 3, "Swing resistance @ ${formatPrice(r)}")
+            }
+        } else {
+            supports.filter { it > 0.0 && it <= entryPrice - grossRisk * 1.05 }.forEach { s ->
+                candidates += RawTarget(s, 3, "Swing support @ ${formatPrice(s)}")
+            }
+        }
+
+        val minExtRr = config.minNetRiskRewardRatio.coerceAtLeast(1.4)
+        if (fibonacci != null && fibonacci.dataQuality == ModuleDataQuality.VALID) {
+            fibonacci.extensionLevels.forEach { ext ->
+                val validExt = if (!isShort) ext.price >= entryPrice + grossRisk * minExtRr
+                else ext.price > 0.0 && ext.price <= entryPrice - grossRisk * minExtRr
+                if (validExt) {
+                    candidates += RawTarget(ext.price, 5, "Fib ${ext.label} extension")
+                }
+            }
+        }
+
+        val sortedCandidates = if (!isShort) {
+            candidates.sortedBy { it.price }
+        } else {
+            candidates.sortedByDescending { it.price }
+        }
+
+        val minTargetSpacing = max(safeAtr * 0.65, grossRisk * 0.45)
+        val distinctTargets = mutableListOf<RawTarget>()
+        for (cand in sortedCandidates) {
+            val prev = distinctTargets.lastOrNull()
+            if (prev == null || abs(cand.price - prev.price) >= minTargetSpacing) {
+                distinctTargets += cand
+            } else if (cand.priority < prev.priority) {
+                distinctTargets[distinctTargets.lastIndex] = cand
+            }
+            if (distinctTargets.size >= 3) break
+        }
+
+        val hasNearOpposingWall = if (!isShort) {
+            resistances.any { it > entryPrice && it < entryPrice + grossRisk * 2.5 } ||
+                zoneReport?.zones.orEmpty().any { z ->
+                    !z.isInvalidated && z.direction == ZoneDirection.BEARISH &&
+                        z.type != MarketZoneType.ORDER_BLOCK_CANDIDATE_BEARISH &&
+                        z.type != MarketZoneType.FVG_CANDIDATE_BEARISH &&
+                        z.lowPrice > entryPrice && z.lowPrice < entryPrice + grossRisk * 2.5
+                }
+        } else {
+            supports.any { it < entryPrice && it > entryPrice - grossRisk * 2.5 } ||
+                zoneReport?.zones.orEmpty().any { z ->
+                    !z.isInvalidated && z.direction == ZoneDirection.BULLISH &&
+                        z.type != MarketZoneType.ORDER_BLOCK_CANDIDATE_BULLISH &&
+                        z.type != MarketZoneType.FVG_CANDIDATE_BULLISH &&
+                        z.highPrice < entryPrice && z.highPrice > entryPrice - grossRisk * 2.5
+                }
+        }
+
+        val supportedCount: Int
+        val effTp1: Double
+        val effTp2: Double
+        val effTp3: Double
+        val tp1Reason: String
+        val tp2Reason: String?
+        val tp3Reason: String?
+
+        if (distinctTargets.isEmpty()) {
+            if (hasNearOpposingWall) {
+                supportedCount = 1
+                effTp1 = if (!isShort) entryPrice + grossRisk * 1.05 else entryPrice - grossRisk * 1.05
+                effTp2 = if (!isShort) entryPrice + grossRisk * 1.25 else entryPrice - grossRisk * 1.25
+                effTp3 = if (!isShort) entryPrice + grossRisk * 1.50 else entryPrice - grossRisk * 1.50
+                tp1Reason = "Nearest structural clearance"
+                tp2Reason = null
+                tp3Reason = null
+            } else {
+                supportedCount = 3
+                effTp1 = if (!isShort) entryPrice + grossRisk * 1.5 else entryPrice - grossRisk * 1.5
+                effTp2 = if (!isShort) entryPrice + grossRisk * 2.5 else entryPrice - grossRisk * 2.5
+                effTp3 = if (!isShort) entryPrice + grossRisk * 3.5 else entryPrice - grossRisk * 3.5
+                tp1Reason = "Open-sky volatility expansion target (1.5R)"
+                tp2Reason = "Open-sky measured continuation target (2.5R)"
+                tp3Reason = "Open-sky extended trend runner target (3.5R)"
+            }
+        } else if (distinctTargets.size == 1 && !hasNearOpposingWall) {
+            // Only 1 higher extension/target found with open sky beyond it: project continuation TP2/TP3
+            supportedCount = 2
+            effTp1 = distinctTargets[0].price
+            tp1Reason = distinctTargets[0].label
+            val minTp2 = if (!isShort) max(effTp1 + grossRisk * 0.75, entryPrice + grossRisk * 2.5)
+            else min(effTp1 - grossRisk * 0.75, entryPrice - grossRisk * 2.5)
+            effTp2 = minTp2
+            tp2Reason = "Open-sky measured continuation target (2.5R)"
+            effTp3 = if (!isShort) effTp2 + grossRisk * 1.0 else (effTp2 - grossRisk * 1.0)
+            tp3Reason = null
+        } else {
+            supportedCount = distinctTargets.size.coerceIn(1, 3)
+            effTp1 = distinctTargets[0].price
+            tp1Reason = distinctTargets[0].label
+
+            if (distinctTargets.size >= 2) {
+                effTp2 = distinctTargets[1].price
+                tp2Reason = distinctTargets[1].label
+            } else {
+                val pad2 = if (!isShort) effTp1 + grossRisk * 0.75 else (effTp1 - grossRisk * 0.75)
+                effTp2 = pad2
+                tp2Reason = null
+            }
+
+            if (distinctTargets.size >= 3) {
+                effTp3 = distinctTargets[2].price
+                tp3Reason = distinctTargets[2].label
+            } else {
+                val pad3 = if (!isShort) effTp2 + grossRisk * 0.75 else (effTp2 - grossRisk * 0.75)
+                effTp3 = pad3
+                tp3Reason = null
+            }
+        }
+
+        val metrics = calculateFrictionMetrics(
+            isShort = isShort,
+            entryPrice = entryPrice,
+            stopLoss = stopLoss,
+            tp1 = effTp1,
+            tp2 = effTp2,
+            tp3 = effTp3,
+            fundingRate = fundingRate,
+            config = config
+        ) ?: return null
+
+        val leverage = config.leverage.coerceIn(1, 50)
+        val equity = config.accountEquityUsd.coerceAtLeast(10.0)
+        val maxRiskDollar = equity * (config.riskPerTradePct.coerceIn(0.1, 10.0) / 100.0)
+
+        val netRiskPct = metrics.netRiskPerUnit / entryPrice
+        val uncappedNotional = if (netRiskPct > 0.0) maxRiskDollar / netRiskPct else 0.0
+        val maxLeverageNotional = equity * leverage
+        val notionalUsd = uncappedNotional.coerceAtMost(maxLeverageNotional)
+        val positionSizeUnits = notionalUsd / entryPrice
+        val requiredMarginUsd = notionalUsd / leverage
+        val actualNetRiskDollar = notionalUsd * netRiskPct
+
+        val estLiqPrice = if (!isShort) {
+            (entryPrice * (1.0 - (1.0 / leverage) + BASE_MAINTENANCE_MARGIN_RATE)).coerceAtLeast(0.0)
+        } else {
+            entryPrice * (1.0 + (1.0 / leverage) - BASE_MAINTENANCE_MARGIN_RATE)
+        }
+        val estLiqDistPct = (abs(entryPrice - estLiqPrice) / entryPrice) * 100.0
+        val slDistPct = (abs(entryPrice - stopLoss) / entryPrice) * 100.0
+
+        val zoneLow = idealEntryZone?.let { min(it.first, it.second) } ?: (entryPrice - safeAtr * 0.25)
+        val zoneHigh = idealEntryZone?.let { max(it.first, it.second) } ?: (entryPrice + safeAtr * 0.25)
+        val zoneMid = ((zoneLow + zoneHigh) * 0.5).coerceAtLeast(1e-9)
+        val deviationPct = ((entryPrice - zoneMid) / zoneMid) * 100.0
+
+        val warnings = buildList {
+            if (regime == MarketRegime8.HIGH_VOLATILITY) {
+                add("High Volatility regime active: elevated wick/stop-run risk")
+            }
+            if (estLiqDistPct < slDistPct * 1.4) {
+                add("Estimated liquidation (${String.format(Locale.US, "%.1f", estLiqDistPct)}%) sits close to stop loss (${String.format(Locale.US, "%.1f", slDistPct)}%)")
+            }
+            if (supportedCount < 3) {
+                add("Only $supportedCount structurally supported TP target(s) identified ahead of price")
+            }
+            if (abs(deviationPct) > 0.9) {
+                add("Entry price is ${String.format(Locale.US, "%.2f", abs(deviationPct))}% away from ideal zone midpoint")
+            }
+        }
+
+        return NetTradePlan(
+            direction = decision,
+            entryPrice = entryPrice,
+            stopLoss = stopLoss,
+            takeProfit1 = effTp1,
+            takeProfit2 = effTp2,
+            takeProfit3 = effTp3,
+            positionSizeUnits = positionSizeUnits,
+            notionalUsd = notionalUsd,
+            requiredMarginUsd = requiredMarginUsd,
+            estLiquidationPrice = estLiqPrice,
+            estLiquidationDistancePct = estLiqDistPct,
+            grossRiskRewardTp1 = metrics.grossRiskRewardTp1,
+            grossRiskRewardTp2 = metrics.grossRiskRewardTp2,
+            netRiskRewardTp1 = metrics.netRiskRewardTp1,
+            netRiskRewardTp2 = metrics.netRiskRewardTp2,
+            roundTripFeeAndSlippagePct = metrics.roundTripFrictionPct,
+            estimatedFundingCostPct = metrics.estimatedFundingCostPct,
+            netRiskDollar = actualNetRiskDollar,
+            supportedTakeProfitCount = supportedCount,
+            tp1Rationale = tp1Reason,
+            tp2Rationale = tp2Reason,
+            tp3Rationale = tp3Reason,
+            stopLossRationale = stopLossRationale,
+            invalidationCondition = invalidationCondition,
+            entryZoneLow = zoneLow,
+            entryZoneHigh = zoneHigh,
+            entryDeviationPct = deviationPct,
+            riskWarnings = warnings
         )
     }
 

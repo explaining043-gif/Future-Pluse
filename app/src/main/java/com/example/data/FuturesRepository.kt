@@ -173,6 +173,12 @@ class FuturesRepository(
         reversalTracker.ensureRestored(nowMillis = now)
     }
 
+    suspend fun reloadPersistedStates() {
+        val now = exchangeNowMillis()
+        stabilityTracker.reloadFromPersistence(nowMillis = now)
+        reversalTracker.reloadFromPersistence(nowMillis = now)
+    }
+
     fun isUsingSpotFallback(): Boolean = preferMirror
 
     fun exchangeNowMillis(): Long = localClockMillis() + serverTimeOffsetMillis
@@ -814,28 +820,11 @@ class FuturesRepository(
         config: BotConfig,
         expectedFeedSource: MarketFeedSource
     ): Map<Timeframe, List<Candle>> = coroutineScope {
-        val useIntraday = when (config.mtfProfile) {
-            MtfProfile.INTRADAY_5M -> true
-            MtfProfile.MACRO_15M -> false
-            MtfProfile.AUTO -> entryTimeframe == Timeframe.M5 || entryTimeframe == Timeframe.M1
-        }
-        val baseRequired = if (useIntraday) {
-            listOfNotNull(
-                config.mtfMainTrendTimeframe,
-                config.mtfStructureTimeframe,
-                config.mtfEntryTimeframe,
-                entryTimeframe,
-                if (config.mtfOptionalTimingEnabled) config.mtfTimingTimeframe else null
-            )
-        } else {
-            listOfNotNull(
-                Timeframe.D1,
-                Timeframe.H4,
-                Timeframe.H1,
-                entryTimeframe,
-                if (config.mtfOptionalTimingEnabled) config.mtfTimingTimeframe else null
-            )
-        }.distinct()
+        val baseRequired = HighAccuracySignalEngine.resolveMtfTimeframePlan(
+            entryTimeframe = entryTimeframe,
+            candlesByTimeframe = emptyMap(),
+            config = config
+        ).requiredTimeframes
 
         val deferredByTf = baseRequired.associateWith { tf ->
             async {

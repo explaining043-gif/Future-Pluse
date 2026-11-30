@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,19 +20,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +88,13 @@ fun BotConfigScreen(
     fcmSyncState: FcmSyncState = FcmSyncState(),
     onOpenAccountSheet: () -> Unit = {},
     onUpdateConfig: ((BotConfig) -> BotConfig) -> Unit,
+    trackedTradesCount: Int = 0,
+    alertRulesCount: Int = 0,
+    triggeredAlertsCount: Int = 0,
+    backupStatusMessage: String? = null,
+    onExportLocalBackup: () -> Unit = {},
+    onRestoreLocalBackup: () -> Unit = {},
+    onClearBackupStatus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAdvancedGates by rememberSaveable { mutableStateOf(false) }
@@ -241,8 +256,9 @@ fun BotConfigScreen(
                                         }
                                         .testTag("mtf_optional_1m_toggle")
                                 ) {
+                                    val optTimingLabel = if (config.mtfProfile == MtfProfile.SWING_4H_15M) "5m" else "1m"
                                     Text(
-                                        text = if (config.mtfOptionalTimingEnabled) "+1m Timing ON" else "+1m Timing OFF",
+                                        text = if (config.mtfOptionalTimingEnabled) "+$optTimingLabel Timing ON" else "+$optTimingLabel Timing OFF",
                                         style = MonoCaption.copy(fontWeight = FontWeight.Bold),
                                         color = if (config.mtfOptionalTimingEnabled) BinanceGold else TextSecondary,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
@@ -251,12 +267,15 @@ fun BotConfigScreen(
                             }
                             Spacer(modifier = Modifier.height(7.dp))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 listOf(
                                     MtfProfile.AUTO to "Auto",
                                     MtfProfile.INTRADAY_5M to "1H→15M→5M",
+                                    MtfProfile.SWING_4H_15M to "4H→1H→15M",
                                     MtfProfile.MACRO_15M to "1D→4H→1H"
                                 ).forEach { (profile, label) ->
                                     val selected = config.mtfProfile == profile
@@ -279,23 +298,32 @@ fun BotConfigScreen(
                                 }
                             }
                             Spacer(modifier = Modifier.height(7.dp))
-                            val useIntradayPreview = config.mtfProfile == MtfProfile.INTRADAY_5M ||
-                                (config.mtfProfile == MtfProfile.AUTO &&
-                                    (config.timeframe == Timeframe.M5 || config.timeframe == Timeframe.M1))
-                            val stackItems = if (useIntradayPreview) {
-                                listOf(
+                            val useSwingPreview = config.mtfProfile == MtfProfile.SWING_4H_15M
+                            val useIntradayPreview = !useSwingPreview && (
+                                config.mtfProfile == MtfProfile.INTRADAY_5M ||
+                                    (config.mtfProfile == MtfProfile.AUTO &&
+                                        (config.timeframe == Timeframe.M5 || config.timeframe == Timeframe.M1))
+                                )
+                            val stackItems = when {
+                                useSwingPreview -> listOf("4H", "1H")
+                                useIntradayPreview -> listOf(
                                     config.mtfMainTrendTimeframe.label.uppercase(),
                                     config.mtfStructureTimeframe.label.uppercase()
                                 )
-                            } else {
-                                listOf("1D", "4H", "1H")
+                                else -> listOf("1D", "4H", "1H")
                             }
-                            val entryPreviewLabel = if (useIntradayPreview && config.mtfProfile == MtfProfile.INTRADAY_5M && config.timeframe == Timeframe.M15) {
-                                config.mtfEntryTimeframe.label.uppercase()
-                            } else {
-                                config.timeframe.label.uppercase()
+                            val entryPreviewLabel = when {
+                                useSwingPreview -> if (config.timeframe == Timeframe.M5 || config.timeframe == Timeframe.M1) {
+                                    "15M"
+                                } else {
+                                    config.timeframe.label.uppercase()
+                                }
+                                useIntradayPreview && config.mtfProfile == MtfProfile.INTRADAY_5M && config.timeframe == Timeframe.M15 ->
+                                    config.mtfEntryTimeframe.label.uppercase()
+                                else -> config.timeframe.label.uppercase()
                             }
                             Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -315,7 +343,7 @@ fun BotConfigScreen(
                                 if (config.mtfOptionalTimingEnabled) {
                                     Text("→", color = TextMuted, style = MonoCaption)
                                     V2Badge(
-                                        text = "1M OPT",
+                                        text = if (useSwingPreview) "5M OPT" else "1M OPT",
                                         fgColor = InfoCyan,
                                         bgColor = InfoCyan.copy(alpha = 0.14f),
                                         borderColor = InfoCyan.copy(alpha = 0.4f)
@@ -910,6 +938,117 @@ fun BotConfigScreen(
                             tint = TextSecondary,
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+            }
+
+            // 5b. Local Data JSON Export & Restore Card (for unsynced trades, rules, config & history)
+            item(key = "local_backup_card", contentType = "backup_card") {
+                Surface(
+                    color = TerminalSurface,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = CardShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Local Data Backup & Restore",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            V2Badge(
+                                text = "JSON",
+                                fgColor = InfoCyan
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Trades, history, alert rules, bot settings & reversal states stay on-device (not synced to Supabase). Export JSON before reinstalling; passwords & keys are excluded.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "$trackedTradesCount trades • $alertRulesCount alert rules • $triggeredAlertsCount alert events",
+                            style = MonoCaption.copy(fontSize = 11.sp),
+                            color = BinanceGold
+                        )
+
+                        if (!backupStatusMessage.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Surface(
+                                color = TerminalSurfaceHigh,
+                                border = BorderStroke(1.dp, InfoCyan.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(9.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onClearBackupStatus() }
+                            ) {
+                                Text(
+                                    text = backupStatusMessage,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                    color = InfoCyan,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onExportLocalBackup,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BinanceGold,
+                                    contentColor = Color(0xFF141414)
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("export_local_backup_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = "Export local data backup",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Export JSON",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onRestoreLocalBackup,
+                                border = BorderStroke(1.dp, InfoCyan.copy(alpha = 0.55f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("restore_local_backup_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.UploadFile,
+                                    contentDescription = "Restore local data backup",
+                                    tint = InfoCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Restore JSON",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = InfoCyan
+                                )
+                            }
+                        }
                     }
                 }
             }

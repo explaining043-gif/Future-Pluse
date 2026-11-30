@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.AnalysisMode
 import com.example.model.BotConfig
 import com.example.model.ChartAnalysis
+import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
 import com.example.model.MarketFeedSource
 import com.example.model.PerpContractInfo
@@ -76,6 +77,7 @@ import com.example.ui.components.V2Badge
 import com.example.ui.components.decisionColors
 import com.example.ui.components.formatClockTime
 import com.example.ui.components.formatPrice
+import com.example.ui.components.outcomeColors
 import com.example.ui.components.signalColors
 import com.example.ui.components.splitPerpSymbol
 import com.example.ui.theme.BadgeShape
@@ -482,7 +484,7 @@ private fun ScannerSignalCard(
     val changeColor = if (isUp24h) BullEmerald else BearCrimson
     val ha = analysis.highAccuracy
     val (sigAccent, sigContainer) = if (ha != null) {
-        decisionColors(ha.decision)
+        outcomeColors(ha.finalOutcome)
     } else {
         signalColors(analysis.direction)
     }
@@ -542,7 +544,7 @@ private fun ScannerSignalCard(
 
                     if (ha != null) {
                         V2Badge(
-                            text = ha.decision.shortLabel,
+                            text = ha.finalOutcome.shortLabel,
                             fgColor = sigAccent,
                             bgColor = sigContainer,
                             borderColor = sigAccent.copy(alpha = 0.42f),
@@ -574,10 +576,11 @@ private fun ScannerSignalCard(
             Spacer(modifier = Modifier.height(11.dp))
 
             val headlineText = if (ha != null) {
-                if (ha.decision == HighAccuracyDecision.NO_TRADE) {
-                    ha.rejectionReasons.firstOrNull() ?: "Validation gates not satisfied"
-                } else {
-                    "${ha.signalQuality.label} • ${ha.priceAction.structure.label}"
+                when (ha.finalOutcome) {
+                    FinalSignalOutcome.WAIT -> ha.waitCondition ?: "Awaiting closed-bar entry trigger"
+                    FinalSignalOutcome.CONFIRMED_LONG,
+                    FinalSignalOutcome.CONFIRMED_SHORT -> "${ha.signalQuality.label} • ${ha.priceAction.structure.label}"
+                    else -> ha.rejectionReasons.firstOrNull() ?: "Validation gates not satisfied"
                 }
             } else {
                 analysis.factors.firstOrNull()?.title ?: analysis.marketRegime
@@ -664,13 +667,13 @@ private fun ScannerSignalCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "NO TRADE",
+                            text = ha.finalOutcome.shortLabel,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 0.5.sp
                             ),
-                            color = BinanceGold
+                            color = sigAccent
                         )
                         Text(
                             text = "Gates ${ha.gates.count { it.passed }}/${ha.gates.size}",

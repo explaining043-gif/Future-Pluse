@@ -115,7 +115,7 @@ private data class ChartScaleCache(
     val maxPrice: Double,
     val adjustedSpan: Double,
     val maxVolume: Double,
-    val activePlanBounds: Triple<Double, Double, Double>?,
+    val activePlanBounds: Triple<Double, Double, Double?>?,
     val macdMaxAbs: Double
 )
 
@@ -158,18 +158,18 @@ fun InteractiveFuturesChart(
 
         val haEval = analysis.highAccuracy
         val stdPlan = analysis.tradePlan
-        val planBounds: Triple<Double, Double, Double>? = if (haEval != null) {
+        val planBounds: Triple<Double, Double, Double?>? = if (haEval != null) {
             val np = haEval.netTradePlan
             if (haEval.decision != HighAccuracyDecision.NO_TRADE && np != null) {
-                Triple(np.stopLoss, np.takeProfit1, np.takeProfit2)
+                Triple(np.stopLoss, np.takeProfit1, if (np.supportedTakeProfitCount >= 2) np.takeProfit2 else null)
             } else null
         } else if (analysis.direction != SignalDirection.NEUTRAL && stdPlan != null) {
             Triple(stdPlan.stopLoss, stdPlan.takeProfit1, stdPlan.takeProfit2)
         } else null
 
         if (config.showTradePlan && planBounds != null) {
-            maxP = max(maxP, max(planBounds.first, max(planBounds.second, planBounds.third)))
-            minP = min(minP, min(planBounds.first, min(planBounds.second, planBounds.third)))
+            maxP = max(maxP, max(planBounds.first, max(planBounds.second, planBounds.third ?: planBounds.second)))
+            minP = min(minP, min(planBounds.first, min(planBounds.second, planBounds.third ?: planBounds.second)))
         }
 
         val span = (maxP - minP).coerceAtLeast(maxP * 0.002)
@@ -213,7 +213,7 @@ fun InteractiveFuturesChart(
     val planTagLayouts = remember(scaleCache.activePlanBounds) {
         val bounds = scaleCache.activePlanBounds
         if (bounds == null) emptyList()
-        else listOf(
+        else listOfNotNull(
             textMeasurer.measure(
                 "SL ${formatPrice(bounds.first)}",
                 style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = BearCrimson)
@@ -222,10 +222,12 @@ fun InteractiveFuturesChart(
                 "TP1 ${formatPrice(bounds.second)}",
                 style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = BullEmerald)
             ),
-            textMeasurer.measure(
-                "TP2 ${formatPrice(bounds.third)}",
-                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = BullEmerald)
-            )
+            bounds.third?.let { tp2 ->
+                textMeasurer.measure(
+                    "TP2 ${formatPrice(tp2)}",
+                    style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = BullEmerald)
+                )
+            }
         )
     }
 
@@ -741,12 +743,15 @@ private fun DrawScope.drawMainCandlestickStaticLayer(
 
     // Left-aligned dashed SL / TP1 / TP2 pills (de-overlapped cleanly, matching HTML drawChart)
     val planBounds = scaleCache.activePlanBounds
-    if (config.showTradePlan && planBounds != null && planTagLayouts.size == 3) {
-        val rawLevels = listOf(
-            Triple(yForPrice(planBounds.first), BearCrimson, planTagLayouts[0]),
-            Triple(yForPrice(planBounds.second), BullEmerald, planTagLayouts[1]),
-            Triple(yForPrice(planBounds.third), BullEmerald, planTagLayouts[2])
-        ).sortedBy { it.first }
+    if (config.showTradePlan && planBounds != null && planTagLayouts.size >= 2) {
+        val rawLevels = buildList {
+            add(Triple(yForPrice(planBounds.first), BearCrimson, planTagLayouts[0]))
+            add(Triple(yForPrice(planBounds.second), BullEmerald, planTagLayouts[1]))
+            val tp2 = planBounds.third
+            if (tp2 != null && planTagLayouts.size >= 3) {
+                add(Triple(yForPrice(tp2), BullEmerald, planTagLayouts[2]))
+            }
+        }.sortedBy { it.first }
 
         val adjustedTagYs = FloatArray(rawLevels.size)
         val minSpacing = 22f

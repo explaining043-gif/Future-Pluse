@@ -51,6 +51,16 @@ class TrackedTradesStore(private val context: Context) {
         }
     }
 
+    suspend fun restoreSnapshot(
+        trades: List<TrackedTradeRecord>,
+        notificationPreferences: TradeNotificationPreferences
+    ) {
+        context.trackedTradesDataStore.edit { prefs ->
+            prefs[Keys.TRADES_JSON] = serializeTrades(trades)
+            prefs[Keys.TRADE_NOTIF_PREFS_JSON] = serializeNotificationPreferences(notificationPreferences)
+        }
+    }
+
     suspend fun updateNotificationPreferences(
         transform: (TradeNotificationPreferences) -> TradeNotificationPreferences
     ) {

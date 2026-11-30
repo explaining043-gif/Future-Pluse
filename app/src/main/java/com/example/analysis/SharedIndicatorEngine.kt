@@ -133,7 +133,8 @@ object SharedIndicatorEngine {
                     bbMiddle = emptyList(),
                     bbLower = emptyList(),
                     atr14 = emptyList(),
-                    volumeSma20 = emptyList()
+                    volumeSma20 = emptyList(),
+                    ema20 = emptyList()
                 ),
                 adx14 = null,
                 bbWidthPct = 0.0,
@@ -147,6 +148,7 @@ object SharedIndicatorEngine {
         val volumes = closedCandles.map { it.volume }
 
         val ema9 = TechnicalAnalyzer.computeEma(closes, 9)
+        val ema20 = TechnicalAnalyzer.computeEma(closes, 20)
         val ema21 = TechnicalAnalyzer.computeEma(closes, 21)
         val ema50 = TechnicalAnalyzer.computeEma(closes, 50)
         val ema200 = TechnicalAnalyzer.computeEma(closes, 200)
@@ -181,7 +183,8 @@ object SharedIndicatorEngine {
             bbMiddle = bbMiddle,
             bbLower = bbLower,
             atr14 = atr14,
-            volumeSma20 = volSma20
+            volumeSma20 = volSma20,
+            ema20 = ema20
         )
 
         return SharedIndicatorBundle(

@@ -253,8 +253,25 @@ fun FuturesPulseApp(
     val backgroundServiceActive by viewModel.backgroundServiceActive.collectAsStateWithLifecycle()
     val fcmSyncState by viewModel.fcmSyncState.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
     val activeLiveTradesCount = remember(trackedTrades) {
         trackedTrades.count { it.lifecycleState.isLiveTrackable && !it.isPaused }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportLocalBackupToUri(uri)
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreLocalBackupFromUri(uri)
+        }
     }
 
     LaunchedEffect(deferStartupPrompts) {
@@ -504,7 +521,18 @@ fun FuturesPulseApp(
                             authState = authState,
                             fcmSyncState = fcmSyncState,
                             onOpenAccountSheet = { showAccountSheet = true },
-                            onUpdateConfig = viewModel::updateBotSettings
+                            onUpdateConfig = viewModel::updateBotSettings,
+                            trackedTradesCount = trackedTrades.size,
+                            alertRulesCount = alertRules.size,
+                            triggeredAlertsCount = triggeredAlerts.size,
+                            backupStatusMessage = backupStatusMessage,
+                            onExportLocalBackup = {
+                                exportBackupLauncher.launch(viewModel.suggestBackupFileName())
+                            },
+                            onRestoreLocalBackup = {
+                                restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            onClearBackupStatus = viewModel::clearBackupStatusMessage
                         )
                     }
                 }

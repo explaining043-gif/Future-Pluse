@@ -212,10 +212,16 @@ class InstitutionalAnalysisEngineTest {
 
         assertNotNull(eval.institutionalAnalysis)
         assertTrue(eval.institutionalAnalysis!!.mtfSnapshots.size == 4)
-        // Category score sums cleanly <= 100 and Price Action <= 20 (never double-counted)
-        val paCat = eval.categoryScores.first { it.category == "Price Action" }
-        assertTrue(paCat.score <= 20)
-        assertEquals(eval.categoryScores.sumOf { it.score }, eval.confluenceScore)
+        // 8 weighted categories totaling 100 maxScore without double-counting, plus penalty-adjusted finalScore
+        assertEquals(8, eval.categoryScores.size)
+        assertEquals(100, eval.categoryScores.sumOf { it.maxScore })
+        val srCat = eval.categoryScores.first { it.category == "S&R & Liquidity Quality" }
+        assertTrue(srCat.score <= 15)
+        val report = eval.explainableReport!!
+        assertEquals(
+            (report.scoreBreakdown.rawScore - report.scoreBreakdown.totalPenalty).coerceIn(0, 100),
+            eval.confluenceScore
+        )
 
         val gate10 = eval.gates.first { it.gateNumber == 10 }
         assertFalse("Opposing Bearish BSL Sweep trap should fail Gate 10 for LONG setup", gate10.passed)

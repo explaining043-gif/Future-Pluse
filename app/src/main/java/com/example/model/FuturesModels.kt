@@ -69,7 +69,8 @@ data class LiveKlineUpdate(
 enum class MtfProfile(val label: String) {
     AUTO("Auto (5m Intraday / 15m+ Macro)"),
     INTRADAY_5M("1H -> 15M -> 5M (+opt 1M)"),
-    MACRO_15M("1D -> 4H -> 1H -> Entry");
+    MACRO_15M("1D -> 4H -> 1H -> Entry"),
+    SWING_4H_15M("4H -> 1H -> 15M (+opt 5M)");
 
     companion object {
         fun fromName(name: String?): MtfProfile =
@@ -143,7 +144,8 @@ data class IndicatorSeries(
     val bbMiddle: List<Double?>,
     val bbLower: List<Double?>,
     val atr14: List<Double?>,
-    val volumeSma20: List<Double?>
+    val volumeSma20: List<Double?>,
+    val ema20: List<Double?> = emptyList()
 )
 
 enum class SignalDirection(val label: String, val shortLabel: String) {

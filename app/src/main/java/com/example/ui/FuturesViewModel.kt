@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +13,7 @@ import com.example.data.FcmSyncState
 import com.example.data.FcmTokenRepository
 import com.example.data.FuturesLiveCoordinator
 import com.example.data.FuturesRepository
+import com.example.data.LocalDataBackupManager
 import com.example.data.SupabaseAuthRepository
 import com.example.data.SupabaseAuthState
 import com.example.data.TrackedTradesStore
@@ -138,6 +140,18 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         streamClient = streamClient,
         context = application.applicationContext
     )
+    private val backupManager = LocalDataBackupManager(
+        context = application.applicationContext,
+        prefsStore = prefsStore,
+        tradesStore = tradesStore,
+        onStateRestored = {
+            repository.reloadPersistedStates()
+            ensureBackgroundMonitorSynced(
+                trades = tradesStore.getTradesSnapshot(),
+                signalMonitorActive = prefsStore.getAlertPreferencesSnapshot().backgroundMonitorActive
+            )
+        }
+    )
     private val tradeMutationMutex = FuturesLiveCoordinator.tradeMutationMutex
     private val alertEvaluationMutex = Mutex()
 
@@ -200,6 +214,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     private val _authState = MutableStateFlow(SupabaseAuthState())
     val authState: StateFlow<SupabaseAuthState> = _authState.asStateFlow()
+
+    private val _backupStatusMessage = MutableStateFlow<String?>(null)
+    val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
 
     private val _notificationTabRequests = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val notificationTabRequests: SharedFlow<String> = _notificationTabRequests.asSharedFlow()
@@ -1426,6 +1443,36 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearAuthFeedback() {
         _authState.update { it.copy(errorMessage = null, statusMessage = null) }
+    }
+
+    fun suggestBackupFileName(): String = LocalDataBackupManager.suggestBackupFileName()
+
+    fun clearBackupStatusMessage() {
+        _backupStatusMessage.value = null
+    }
+
+    fun exportLocalBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            val result = backupManager.writeBackupToUri(uri)
+            _backupStatusMessage.value = result.fold(
+                onSuccess = { tradeCount ->
+                    "Backup exported ($tradeCount trades, rules, alerts & bot config)."
+                },
+                onFailure = { err ->
+                    "Backup export failed: ${err.localizedMessage ?: "unable to write file"}"
+                }
+            )
+        }
+    }
+
+    fun restoreLocalBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val outcome = backupManager.restoreFromUri(uri)
+            _backupStatusMessage.value = outcome.summaryMessage()
+            if (outcome.success) {
+                refreshActiveChart(showLoading = false)
+            }
+        }
     }
 
     fun handleNotificationNavigation(

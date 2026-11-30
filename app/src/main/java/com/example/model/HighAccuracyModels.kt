@@ -87,7 +87,8 @@ data class TimeframeTrendStatus(
     val macdHist: Double,
     val atr14: Double,
     val marketStructure: MarketStructureState,
-    val closedAtMillis: Long
+    val closedAtMillis: Long,
+    val ema20: Double = ema21
 )
 
 enum class ObstacleCategory(val label: String) {
@@ -173,7 +174,17 @@ data class NetTradePlan(
     val netRiskRewardTp2: Double,
     val roundTripFeeAndSlippagePct: Double,
     val estimatedFundingCostPct: Double,
-    val netRiskDollar: Double
+    val netRiskDollar: Double,
+    val supportedTakeProfitCount: Int = 3,
+    val tp1Rationale: String = "",
+    val tp2Rationale: String? = null,
+    val tp3Rationale: String? = null,
+    val stopLossRationale: String = "",
+    val invalidationCondition: String = "",
+    val entryZoneLow: Double = entryPrice,
+    val entryZoneHigh: Double = entryPrice,
+    val entryDeviationPct: Double = 0.0,
+    val riskWarnings: List<String> = emptyList()
 )
 
 data class CalibrationBucket(
@@ -213,7 +224,14 @@ data class HighAccuracyEvaluation(
     val spotFallbackBlocked: Boolean = false,
     val signalId: String? = null,
     val invalidationReason: String? = null,
-    val invalidatedAtMillis: Long? = null
+    val invalidatedAtMillis: Long? = null,
+    val finalOutcome: FinalSignalOutcome = when (decision) {
+        HighAccuracyDecision.CONFIRMED_LONG -> FinalSignalOutcome.CONFIRMED_LONG
+        HighAccuracyDecision.CONFIRMED_SHORT -> FinalSignalOutcome.CONFIRMED_SHORT
+        HighAccuracyDecision.NO_TRADE -> FinalSignalOutcome.NO_TRADE
+    },
+    val waitCondition: String? = null,
+    val explainableReport: ExplainableAnalysisReport? = null
 )
 
 enum class BacktestRegime(val label: String) {
@@ -254,7 +272,9 @@ data class BacktestTrade(
     val exitReason: BacktestExitReason,
     val regime: BacktestRegime,
     val volatilityRegime: BacktestRegime,
-    val split: BacktestSplit
+    val split: BacktestSplit,
+    val setupCategory: String = "Breakout / Structure",
+    val layeredRegime: MarketRegime8 = MarketRegime8.WEAK_TREND
 )
 
 data class BacktestSegmentStats(
@@ -289,5 +309,8 @@ data class BacktestReport(
     val splitStats: List<BacktestSegmentStats>,
     val timeframeStats: List<BacktestSegmentStats>,
     val calibrationBuckets: List<CalibrationBucket>,
-    val trades: List<BacktestTrade>
+    val trades: List<BacktestTrade>,
+    val maxConsecutiveLosses: Int = 0,
+    val setupCategoryStats: List<BacktestSegmentStats> = emptyList(),
+    val layeredRegimeStats: List<BacktestSegmentStats> = emptyList()
 )

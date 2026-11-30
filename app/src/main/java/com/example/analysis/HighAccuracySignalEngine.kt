@@ -8,16 +8,20 @@ import com.example.model.Candle
 import com.example.model.CandlePatternType
 import com.example.model.CategoryScore
 import com.example.model.DataValidationResult
+import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
 import com.example.model.HighAccuracyEvaluation
 import com.example.model.HighAccuracySignalState
 import com.example.model.InstitutionalAnalysisBundle
 import com.example.model.LiquidityAnalysis
 import com.example.model.MarketFeedSource
+import com.example.model.MarketRegime8
 import com.example.model.MarketStructureAnalysis
 import com.example.model.MarketStructureState
 import com.example.model.MtfProfile
 import com.example.model.NetTradePlan
+import com.example.model.PatternDetectionReport
+import com.example.model.PatternState
 import com.example.model.PersistedReversalStateRecord
 import com.example.model.PriceActionSetup
 import com.example.model.SignalGateResult
@@ -80,9 +84,38 @@ object HighAccuracySignalEngine {
         candlesByTimeframe: Map<Timeframe, List<Candle>>,
         config: BotConfig
     ): ResolvedMtfStack {
+        if (config.mtfProfile == MtfProfile.SWING_4H_15M) {
+            val effectiveEntryTf = if (entryTimeframe == Timeframe.M5 || entryTimeframe == Timeframe.M1) {
+                Timeframe.M15
+            } else {
+                entryTimeframe
+            }
+            val swingTimingTf = if (config.mtfOptionalTimingEnabled) Timeframe.M5 else null
+            val roles = linkedMapOf(
+                Timeframe.H4 to "Major Trend",
+                Timeframe.H1 to "Intermediate Structure",
+                effectiveEntryTf to "Setup Execution"
+            )
+            if (swingTimingTf != null && swingTimingTf != effectiveEntryTf) {
+                roles[swingTimingTf] = "Entry Timing (Opt)"
+            }
+            val required = listOfNotNull(Timeframe.H4, Timeframe.H1, effectiveEntryTf, swingTimingTf).distinct()
+            return ResolvedMtfStack(
+                isIntradayStack = false,
+                macroTf = null,
+                mainTrendTf = Timeframe.H4,
+                confirmTf = Timeframe.H1,
+                entryTf = effectiveEntryTf,
+                optionalTimingTf = swingTimingTf,
+                roleLabels = roles,
+                requiredTimeframes = required
+            )
+        }
+
         val useIntraday = when (config.mtfProfile) {
             MtfProfile.INTRADAY_5M -> true
             MtfProfile.MACRO_15M -> false
+            MtfProfile.SWING_4H_15M -> false
             MtfProfile.AUTO -> {
                 entryTimeframe == Timeframe.M5 ||
                     entryTimeframe == Timeframe.M1 ||
@@ -231,7 +264,8 @@ object HighAccuracySignalEngine {
                 volumeRatio = 1.0,
                 evaluatedAtMillis = nowMillis,
                 calibrationSampleCount = 0,
-                spotFallbackBlocked = isSpotFallback
+                spotFallbackBlocked = isSpotFallback,
+                finalOutcome = if (isSpotFallback) FinalSignalOutcome.NO_TRADE else FinalSignalOutcome.DATA_UNAVAILABLE
             )
         }
 
@@ -281,13 +315,15 @@ object HighAccuracySignalEngine {
             bullishMtf = mainBull && confirmBull && entryNotBear && timingOkBull
             bearishMtf = mainBear && confirmBear && entryNotBull && timingOkBear
         } else {
+            val macroAllowsBull = stack.macroTf == null || (macroStatus != null && !macroStatus.trend.isBearish)
+            val macroAllowsBear = stack.macroTf == null || (macroStatus != null && !macroStatus.trend.isBullish)
             bullishMtf = mainTrendStatus != null && confirmStatus != null &&
                 mainTrendStatus.trend.isBullish && confirmStatus.trend.isBullish &&
-                (macroStatus != null && !macroStatus.trend.isBearish) &&
+                macroAllowsBull &&
                 (timingStatus == null || !timingStatus.trend.isBearish)
             bearishMtf = mainTrendStatus != null && confirmStatus != null &&
                 mainTrendStatus.trend.isBearish && confirmStatus.trend.isBearish &&
-                (macroStatus != null && !macroStatus.trend.isBullish) &&
+                macroAllowsBear &&
                 (timingStatus == null || !timingStatus.trend.isBullish)
         }
 
@@ -318,8 +354,8 @@ object HighAccuracySignalEngine {
             HighAccuracyDecision.CONFIRMED_SHORT
         }
 
-        // Category Scoring (0..100, non-overlapping orthogonal buckets)
-        val categoryScores = computeCategoryScores(
+        // Legacy pre-category scores kept solely for strict Gate 6 (PA readiness) + SmartEntryTiming gate check
+        val legacyCategoryScores = computeCategoryScores(
             isShort = candidateIsShort,
             stack = stack,
             macro = macroStatus,
@@ -331,7 +367,7 @@ object HighAccuracySignalEngine {
             entryMetrics = entryMetrics,
             entryInst = entryInst
         )
-        val totalScore = categoryScores.sumOf { it.score }.coerceIn(0, 100)
+        val legacyPriceActionScore = legacyCategoryScores.first { it.category == "Price Action" }.score
 
         // Phase 2 Institutional Sub-Engines (strictly closed candles + validated/live Futures microstructure)
         val vwapAnalysis = VwapEngine.analyze(
@@ -358,12 +394,107 @@ object HighAccuracySignalEngine {
             allowStaleHistorical = allowStaleHistorical
         )
 
-        // Net Risk Plan computed using strictly closed entry candle close (null if Spot fallback active)
+        // ==================== LAYERED 9-LAYER TA ENGINES ====================
+        // Layer 1: 8-Regime Classifier
+        val regimeReport = MarketRegimeClassifier.classify(
+            closedCandles = closedEntryCandles,
+            series = entryInst.bundle.series,
+            adxSeries = entryInst.bundle.adx14,
+            evalIndex = closedEntryCandles.lastIndex
+        )
+
+        // Layer 2: Multi-Timeframe Structure & Trendline Alignment Analyzer
+        val closedByTf = stack.requiredTimeframes.associateWith { tf ->
+            validations[tf]?.closedCandles.orEmpty()
+        }
+        val mtfReport = MultiTimeframeStructureAnalyzer.analyze(
+            configuredStackLabel = stack.requiredTimeframes.joinToString(" -> ") { it.label },
+            majorTimeframe = stack.macroTf ?: stack.mainTrendTf,
+            intermediateTimeframe = if (stack.macroTf != null) stack.mainTrendTf else stack.confirmTf,
+            setupTimeframe = effectiveEntryTf,
+            timingTimeframe = stack.optionalTimingTf,
+            orderedTimeframes = stack.requiredTimeframes,
+            candlesByTimeframe = closedByTf,
+            statusesByTimeframe = tfStatusMap,
+            structureByTimeframe = tfInstMap.mapValues { it.value.causalStructure }
+        )
+
+        // Layer 3: Unified S/R, Liquidity & Zone Engine
+        val zoneReport = UnifiedZoneLiquidityEngine.buildReport(
+            entryTimeframe = effectiveEntryTf,
+            closedCandles = closedEntryCandles,
+            atr = entryStatus.atr14,
+            entryPa = entryPa,
+            liquidity = entryInst.liquidity,
+            smc = entryInst.smc
+        )
+
+        // Layer 4: Strictly Causal Chart & Candlestick Patterns
+        val detectedCandles = CandlestickPatternDetector.detect(
+            candles = closedEntryCandles,
+            atr = entryStatus.atr14,
+            volumeSma20 = entryInst.volumeSmaSeries,
+            evalIndex = closedEntryCandles.lastIndex,
+            zoneReport = zoneReport
+        )
+        val detectedChartPatterns = ChartPatternDetector.detect(
+            candles = closedEntryCandles,
+            timeframe = effectiveEntryTf,
+            atr = entryStatus.atr14,
+            volumeSma20 = entryInst.volumeSmaSeries,
+            evalIndex = closedEntryCandles.lastIndex
+        )
+        val primaryConfirmedPattern = detectedChartPatterns.firstOrNull {
+            it.directionIsShort == candidateIsShort &&
+                (it.state == PatternState.CONFIRMED_BREAKOUT || it.state == PatternState.RETESTING_BREAKOUT)
+        } ?: detectedChartPatterns.firstOrNull {
+            it.state == PatternState.CONFIRMED_BREAKOUT || it.state == PatternState.RETESTING_BREAKOUT
+        }
+        val patternReport = PatternDetectionReport(
+            chartPatterns = detectedChartPatterns,
+            candlestickPatterns = detectedCandles,
+            primaryConfirmedPattern = primaryConfirmedPattern,
+            summary = buildString {
+                if (primaryConfirmedPattern != null) {
+                    append(primaryConfirmedPattern.kind.label)
+                } else if (detectedChartPatterns.isNotEmpty()) {
+                    append("${detectedChartPatterns.first().kind.label} (Forming)")
+                } else {
+                    append("No Chart Pattern")
+                }
+                if (detectedCandles.isNotEmpty()) {
+                    append(" • ${detectedCandles.first().kind.label}")
+                }
+            }
+        )
+
+        // Layer 5: EMA 20/50/200 & Momentum/Volume/VWAP Analyzer
+        val momentumReport = MomentumVolumeAnalyzer.analyze(
+            closedCandles = closedEntryCandles,
+            series = entryInst.bundle.series,
+            adxSeries = entryInst.bundle.adx14,
+            rsiDivergence = entryInst.bundle.rsiDivergence,
+            vwap = vwapAnalysis,
+            evalIndex = closedEntryCandles.lastIndex
+        )
+
+        // Layer 8: Structural Risk Plan computed strictly from closed entry candle close
         val entryPrice = closedEntryCandles.last().close
+        val structuralInvAnchor = if (!candidateIsShort) {
+            entryInst.structure.externalSwingLow ?: entryInst.structure.lastSwingLow
+        } else {
+            entryInst.structure.externalSwingHigh ?: entryInst.structure.lastSwingHigh
+        }
+        val idealEntryZone = if (!candidateIsShort) {
+            zoneReport.nearestSupportZone?.let { it.lowPrice to it.highPrice }
+        } else {
+            zoneReport.nearestResistanceZone?.let { it.lowPrice to it.highPrice }
+        }
+
         val candidatePlan = if (isSpotFallback) {
             null
         } else {
-            RiskManagementEngine.buildNetTradePlan(
+            RiskManagementEngine.buildLayeredTradePlan(
                 decision = candidateDecision,
                 entryPrice = entryPrice,
                 atr = entryStatus.atr14,
@@ -371,7 +502,12 @@ object HighAccuracySignalEngine {
                 resistances = entryPa.swingHighs,
                 fundingRate = ticker.fundingRate,
                 config = config,
-                fibonacci = fibonacciAnalysis
+                fibonacci = fibonacciAnalysis,
+                zoneReport = zoneReport,
+                primaryPattern = primaryConfirmedPattern,
+                structuralInvalidationLevel = structuralInvAnchor,
+                regime = regimeReport.regime,
+                idealEntryZone = idealEntryZone
             )
         }
 
@@ -419,6 +555,10 @@ object HighAccuracySignalEngine {
             weights = config.confirmationWeights
         )
 
+        val paConfirmedForGate6 = legacyPriceActionScore >= 12 ||
+            primaryConfirmedPattern != null ||
+            detectedCandles.any { it.kind.isBullish == !candidateIsShort && it.qualityScore >= 72 }
+
         val gates = evaluateStrictGates(
             isShort = candidateIsShort,
             stack = stack,
@@ -433,7 +573,7 @@ object HighAccuracySignalEngine {
             entryMetrics = entryMetrics,
             entryInst = entryInst,
             closedEntryCandles = closedEntryCandles,
-            priceActionScore = categoryScores.first { it.category == "Price Action" }.score,
+            paConfirmed = paConfirmedForGate6,
             candidatePlan = candidatePlan,
             obstacleAssessment = obstacleAssessment,
             confirmationConflicts = confirmationResult.conflictReasons,
@@ -445,8 +585,6 @@ object HighAccuracySignalEngine {
 
         val failedGates = gates.filter { !it.passed }
         val threshold = config.highAccuracyScoreThreshold.coerceIn(50, 98)
-        val scoreGatePassed = totalScore >= threshold
-
 
         val failedBreakoutAnalysis = FailedBreakoutDetector.getOrCompute(
             symbol = cleanSymbol,
@@ -486,13 +624,6 @@ object HighAccuracySignalEngine {
             nowMillis = nowMillis
         )
 
-        val coreGatesAndConsensusPassed = !isSpotFallback &&
-            failedGates.isEmpty() &&
-            hasMtfConsensus &&
-            scoreGatePassed &&
-            confirmationResult.signalQualityFilterPassed &&
-            !trendReversalAnalysis.invalidationTriggered
-
         val smartEntryTimingAnalysis = SmartEntryTimingEngine.analyze(
             symbol = cleanSymbol,
             timeframe = effectiveEntryTf,
@@ -519,15 +650,84 @@ object HighAccuracySignalEngine {
             estimatedFundingCostPct = config.estimatedFundingCostPct,
             highAccuracyGatesPassed = !isSpotFallback && failedGates.isEmpty(),
             hasMtfConsensus = hasMtfConsensus,
-            highAccuracyScorePassed = scoreGatePassed && confirmationResult.signalQualityFilterPassed && !trendReversalAnalysis.invalidationTriggered,
+            highAccuracyScorePassed = legacyCategoryScores.sumOf { it.score }.coerceIn(0, 100) >= threshold &&
+                confirmationResult.signalQualityFilterPassed &&
+                !trendReversalAnalysis.invalidationTriggered,
             liquidity = entryInst.liquidity
         )
 
+        // Layers 6, 7, 9 + Phase 4 Explainable Analysis Report
+        val prelimScoreEstimate = legacyCategoryScores.sumOf { it.score }.coerceIn(0, 100)
+        val (calibratedProbPrelim, sampleCount, calibrationNote) = TechnicalAnalyzer.calibrateWinProbability(
+            score = prelimScoreEstimate,
+            calibrationBuckets = calibrationBuckets
+        )
+
+        val scoringBundle = SetupValidationAndScoringEngine.evaluate(
+            symbol = cleanSymbol,
+            entryTimeframe = effectiveEntryTf,
+            evaluatedAtMillis = nowMillis,
+            closedEntryCandles = closedEntryCandles,
+            candidateIsShort = candidateIsShort,
+            isSpotFallback = isSpotFallback,
+            hasMtfConsensus = hasMtfConsensus,
+            ticker = ticker,
+            config = config,
+            regimeReport = regimeReport,
+            mtfReport = mtfReport,
+            zoneReport = zoneReport,
+            patternReport = patternReport,
+            momentumReport = momentumReport,
+            entryStatus = entryStatus,
+            entryPa = entryPa,
+            liquidity = entryInst.liquidity,
+            smc = entryInst.smc,
+            obstacleAssessment = obstacleAssessment,
+            orderFlow = orderFlowAnalysis,
+            openInterest = openInterestAnalysis,
+            failedBreakout = failedBreakoutAnalysis,
+            trendReversal = trendReversalAnalysis,
+            smartEntryTiming = smartEntryTimingAnalysis,
+            strictGates = gates,
+            confirmationConflicts = confirmationResult.conflictReasons,
+            candidatePlan = candidatePlan,
+            calibratedProb = calibratedProbPrelim,
+            calibrationSampleCount = sampleCount,
+            calibrationNote = calibrationNote
+        )
+
+        val totalScore = scoringBundle.scoreBreakdown.finalScore
+        val categoryScores = scoringBundle.scoreBreakdown.categories
+        val scoreGatePassed = totalScore >= threshold
+        val (calibratedProb, _, _) = TechnicalAnalyzer.calibrateWinProbability(
+            score = totalScore,
+            calibrationBuckets = calibrationBuckets
+        )
+        val finalExplainableReport = if (calibratedProb != calibratedProbPrelim) {
+            scoringBundle.report.copy(calibratedWinProbabilityPct = calibratedProb)
+        } else {
+            scoringBundle.report
+        }
+
+        val coreGatesAndConsensusPassed = !isSpotFallback &&
+            failedGates.isEmpty() &&
+            hasMtfConsensus &&
+            scoreGatePassed &&
+            confirmationResult.signalQualityFilterPassed &&
+            !trendReversalAnalysis.invalidationTriggered
+
         val timingReady = smartEntryTimingAnalysis.timingState == SmartEntryTimingState.ENTER_NOW
-        // High confidence / score can NEVER override failed gates, missing MTF agreement, institutional conflicts, Spot fallback, or non-ready timing
-        val allPassed = coreGatesAndConsensusPassed && timingReady
+        val layeredClear = scoringBundle.scoreBreakdown.hardRejections.isEmpty() &&
+            (scoringBundle.finalOutcome == FinalSignalOutcome.CONFIRMED_LONG ||
+                scoringBundle.finalOutcome == FinalSignalOutcome.CONFIRMED_SHORT)
+
+        // High confidence / score can NEVER override failed gates, missing MTF agreement, hard rejections, institutional conflicts, Spot fallback, or non-ready timing
+        val allPassed = coreGatesAndConsensusPassed && timingReady && layeredClear
 
         val rejectionReasons = buildList {
+            scoringBundle.scoreBreakdown.hardRejections.forEach { hr ->
+                add("Hard Reject: ${hr.label}")
+            }
             failedGates.forEach { add("Gate ${it.gateNumber} (${it.name}): ${it.reason}") }
             if (!hasMtfConsensus && failedGates.none { it.gateNumber in 2..4 }) {
                 add("MTF disagreement across ${stack.requiredTimeframes.joinToString("/") { it.label }}")
@@ -546,9 +746,18 @@ object HighAccuracySignalEngine {
             if (!timingReady) {
                 add("Smart Entry Timing (${smartEntryTimingAnalysis.timingState.label}, ${smartEntryTimingAnalysis.entryQualityScore}/100): ${smartEntryTimingAnalysis.confirmationCondition ?: smartEntryTimingAnalysis.summary}")
             }
-        }
+        }.distinct()
 
         val finalDecision = if (allPassed) candidateDecision else HighAccuracyDecision.NO_TRADE
+        val finalOutcome = when {
+            finalDecision == HighAccuracyDecision.CONFIRMED_LONG -> FinalSignalOutcome.CONFIRMED_LONG
+            finalDecision == HighAccuracyDecision.CONFIRMED_SHORT -> FinalSignalOutcome.CONFIRMED_SHORT
+            else -> scoringBundle.finalOutcome.let {
+                if (it == FinalSignalOutcome.CONFIRMED_LONG || it == FinalSignalOutcome.CONFIRMED_SHORT) {
+                    FinalSignalOutcome.NO_TRADE
+                } else it
+            }
+        }
         val signalQuality = when {
             finalDecision == HighAccuracyDecision.NO_TRADE -> SignalQuality.NONE
             totalScore >= 90 -> SignalQuality.ELITE
@@ -556,11 +765,6 @@ object HighAccuracySignalEngine {
             totalScore >= 65 -> SignalQuality.MODERATE
             else -> SignalQuality.LOW
         }
-
-        val (calibratedProb, sampleCount, calibrationNote) = TechnicalAnalyzer.calibrateWinProbability(
-            score = totalScore,
-            calibrationBuckets = calibrationBuckets
-        )
 
         val institutionalBundle = buildInstitutionalBundle(
             isShort = candidateIsShort,
@@ -607,11 +811,15 @@ object HighAccuracySignalEngine {
             obstacleAssessment = obstacleAssessment,
             institutionalAnalysis = institutionalBundle,
             calibrationSampleCount = sampleCount,
-            spotFallbackBlocked = isSpotFallback
+            spotFallbackBlocked = isSpotFallback,
+            finalOutcome = finalOutcome,
+            waitCondition = if (finalOutcome == FinalSignalOutcome.WAIT) scoringBundle.waitMissingConfirmation else null,
+            explainableReport = finalExplainableReport.copy(finalOutcome = finalOutcome)
         )
     }
 
     private data class TfInstitutional(
+        val bundle: SharedIndicatorBundle,
         val causalStructure: MarketStructureEngine.CausalStructureResult,
         val structure: MarketStructureAnalysis,
         val liquidity: LiquidityAnalysis,
@@ -733,6 +941,7 @@ object HighAccuracySignalEngine {
             else -> TrendBias.NEUTRAL
         }
 
+        val ema20 = (series.ema20.ifEmpty { ema21Series })[lastIdx] ?: ema21
         val status = TimeframeTrendStatus(
             timeframe = tf,
             roleLabel = roleLabel,
@@ -748,7 +957,8 @@ object HighAccuracySignalEngine {
             macdHist = macdHist,
             atr14 = atr,
             marketStructure = pa.structure,
-            closedAtMillis = closedCandles.last().closeTime
+            closedAtMillis = closedCandles.last().closeTime,
+            ema20 = ema20
         )
 
         return AnalyzedTimeframe(
@@ -763,6 +973,7 @@ object HighAccuracySignalEngine {
                 closePrice = closePrice
             ),
             institutional = TfInstitutional(
+                bundle = bundle,
                 causalStructure = msResult,
                 structure = msResult.analysis,
                 liquidity = liquidity,
@@ -982,7 +1193,7 @@ object HighAccuracySignalEngine {
         entryMetrics: TfMetrics,
         entryInst: TfInstitutional,
         closedEntryCandles: List<Candle>,
-        priceActionScore: Int,
+        paConfirmed: Boolean,
         candidatePlan: NetTradePlan?,
         obstacleAssessment: com.example.model.StructuralObstacleAssessment,
         confirmationConflicts: List<String>,
@@ -1008,7 +1219,7 @@ object HighAccuracySignalEngine {
         val gate2Name: String
         val gate2Passed: Boolean
         val gate2Reason: String
-        if (stack.isIntradayStack) {
+        if (stack.isIntradayStack || stack.macroTf == null) {
             gate2Name = "Market Structure (${stack.confirmTf.label})"
             val confirmDirOk = confirm != null && if (!isShort) {
                 confirm.trend.isBullish && confirm.marketStructure != MarketStructureState.DOWNTREND_LH_LL
@@ -1116,13 +1327,12 @@ object HighAccuracySignalEngine {
             }
         )
 
-        val paConfirmed = priceActionScore >= 12
         val gate6 = SignalGateResult(
             gateNumber = 6,
             name = "Price Action Confirmation",
             passed = paConfirmed,
             reason = if (paConfirmed) {
-                entryPa.details.drop(1).firstOrNull() ?: "Confirmed PA trigger"
+                entryPa.details.drop(1).firstOrNull() ?: "Confirmed PA / pattern trigger"
             } else {
                 "No confirmed breakout, retest, S&R reaction, or reversal candle"
             }
@@ -1159,17 +1369,23 @@ object HighAccuracySignalEngine {
         )
 
         val minNetRr = config.minNetRiskRewardRatio.coerceAtLeast(1.0)
-        val rrOk = candidatePlan != null &&
-            candidatePlan.netRiskRewardTp2 >= minNetRr &&
-            candidatePlan.netRiskRewardTp1 >= 1.05
+        val rrOk = candidatePlan != null && if (candidatePlan.supportedTakeProfitCount >= 2) {
+            candidatePlan.netRiskRewardTp2 >= minNetRr && candidatePlan.netRiskRewardTp1 >= 1.05
+        } else {
+            candidatePlan.netRiskRewardTp1 >= minNetRr
+        }
         val gate9 = SignalGateResult(
             gateNumber = 9,
             name = "Minimum Net Risk-to-Reward",
             passed = rrOk,
             reason = if (rrOk) {
-                "Net TP1 ${String.format(Locale.US, "%.2f", candidatePlan!!.netRiskRewardTp1)}R • TP2 ${String.format(Locale.US, "%.2f", candidatePlan.netRiskRewardTp2)}R >= ${String.format(Locale.US, "%.1f", minNetRr)}R"
+                if (candidatePlan!!.supportedTakeProfitCount >= 2) {
+                    "Net TP1 ${String.format(Locale.US, "%.2f", candidatePlan.netRiskRewardTp1)}R • TP2 ${String.format(Locale.US, "%.2f", candidatePlan.netRiskRewardTp2)}R >= ${String.format(Locale.US, "%.1f", minNetRr)}R"
+                } else {
+                    "Net TP1 ${String.format(Locale.US, "%.2f", candidatePlan.netRiskRewardTp1)}R >= ${String.format(Locale.US, "%.1f", minNetRr)}R (1 structural TP)"
+                }
             } else {
-                "Net TP1 ${String.format(Locale.US, "%.2f", candidatePlan?.netRiskRewardTp1 ?: 0.0)}R (min 1.05R) / TP2 ${String.format(Locale.US, "%.2f", candidatePlan?.netRiskRewardTp2 ?: 0.0)}R (min ${String.format(Locale.US, "%.1f", minNetRr)}R) insufficient after fees/slippage"
+                "Net TP1 ${String.format(Locale.US, "%.2f", candidatePlan?.netRiskRewardTp1 ?: 0.0)}R / TP2 ${String.format(Locale.US, "%.2f", candidatePlan?.netRiskRewardTp2 ?: 0.0)}R (min ${String.format(Locale.US, "%.1f", minNetRr)}R) insufficient after fees/slippage"
             }
         )
 

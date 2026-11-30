@@ -16,3 +16,14 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+*.p12
+futurespulse-release-key.jks
+signing-credentials.local.txt
+backups/
+FuturesPulse-Full-Backup.zip
+FuturesPulse-Backup-With-Release-Key.zip
+
+
+

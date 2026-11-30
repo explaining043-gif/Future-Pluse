@@ -62,6 +62,7 @@ import com.example.model.BacktestSegmentStats
 import com.example.model.BotConfig
 import com.example.model.ConfirmationStatus
 import com.example.model.DealingRangePosition
+import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
 import com.example.model.HighAccuracyEvaluation
 import com.example.model.HighAccuracySignalState
@@ -69,6 +70,7 @@ import com.example.model.InstitutionalAnalysisBundle
 import com.example.model.ModuleDataQuality
 import com.example.model.ModuleDirection
 import com.example.model.ObstacleCategory
+import com.example.model.SetupTier
 import com.example.model.StructuralObstacleAssessment
 import com.example.model.Timeframe
 import com.example.model.TrendBias
@@ -134,6 +136,15 @@ fun decisionColors(decision: HighAccuracyDecision): Pair<Color, Color> = when (d
     HighAccuracyDecision.NO_TRADE -> BinanceGold to BinanceGoldContainer
 }
 
+fun outcomeColors(outcome: FinalSignalOutcome): Pair<Color, Color> = when (outcome) {
+    FinalSignalOutcome.CONFIRMED_LONG -> BullEmerald to BullEmeraldContainer
+    FinalSignalOutcome.CONFIRMED_SHORT,
+    FinalSignalOutcome.INVALID_SETUP -> BearCrimson to BearCrimsonContainer
+    FinalSignalOutcome.WAIT -> InfoCyan to InfoCyanContainer
+    FinalSignalOutcome.NO_TRADE,
+    FinalSignalOutcome.DATA_UNAVAILABLE -> BinanceGold to BinanceGoldContainer
+}
+
 @Composable
 fun HighAccuracyVerdictCard(
     eval: HighAccuracyEvaluation,
@@ -142,13 +153,14 @@ fun HighAccuracyVerdictCard(
     onTrackTrade: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val (accent, _) = decisionColors(eval.decision)
+    val (accent, _) = outcomeColors(eval.finalOutcome)
     val stateColor = when (eval.signalState) {
         HighAccuracySignalState.CONFIRMED -> BullEmerald
         HighAccuracySignalState.INVALIDATED -> BearCrimson
         HighAccuracySignalState.EXPIRED -> TextMuted
-        HighAccuracySignalState.PENDING -> BinanceGold
+        HighAccuracySignalState.PENDING -> if (eval.finalOutcome == FinalSignalOutcome.WAIT) InfoCyan else BinanceGold
     }
+    val tier = eval.explainableReport?.scoreBreakdown?.tier
     var showExtraDetails by rememberSaveable { mutableStateOf(false) }
 
     Surface(
@@ -190,16 +202,16 @@ fun HighAccuracyVerdictCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Prominent Verdict Headline + Entry Timeframe Tag
+            // Prominent Verdict Headline + Entry Timeframe & Tier Tags
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = eval.decision.label,
+                    text = eval.finalOutcome.label,
                     style = MaterialTheme.typography.headlineSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        fontSize = 21.sp
+                        fontSize = 20.sp
                     ),
                     color = accent
                 )
@@ -209,6 +221,14 @@ fun HighAccuracyVerdictCard(
                     bgColor = TerminalSurfaceHigh,
                     borderColor = TerminalBorder
                 )
+                if (tier != null && tier != SetupTier.NO_TRADE) {
+                    V2Badge(
+                        text = tier.name.substringBefore('_'),
+                        fgColor = BullEmerald,
+                        bgColor = BullEmerald.copy(alpha = 0.14f),
+                        borderColor = BullEmerald.copy(alpha = 0.4f)
+                    )
+                }
             }
 
             if (eval.spotFallbackBlocked) {
@@ -354,7 +374,7 @@ fun HighAccuracyVerdictCard(
             val plan = eval.netTradePlan
             if (plan != null && eval.decision != HighAccuracyDecision.NO_TRADE) {
                 Spacer(modifier = Modifier.height(10.dp))
-                // 2x2 Tile Grid matching HTML: ENTRY, STOP LOSS, TAKE PROFIT 1, TAKE PROFIT 2
+                // 2x2 Tile Grid matching HTML: ENTRY, STOP LOSS, TAKE PROFIT 1 (+ TP2 ONLY if structurally supported)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -368,12 +388,16 @@ fun HighAccuracyVerdictCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     V2RecessedTile("TAKE PROFIT 1", formatPrice(plan.takeProfit1), BullEmerald, Modifier.weight(1f))
-                    V2RecessedTile("TAKE PROFIT 2", formatPrice(plan.takeProfit2), BullEmerald, Modifier.weight(1f))
+                    if (plan.supportedTakeProfitCount >= 2) {
+                        V2RecessedTile("TAKE PROFIT 2", formatPrice(plan.takeProfit2), BullEmerald, Modifier.weight(1f))
+                    } else {
+                        V2RecessedTile("TARGET COUNT", "1 STRUCTURAL TP", BinanceGold, Modifier.weight(1f))
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Expandable Institutional & Risk Details (TP3, Size, Margin, Liq, Net R:R)
+                // Expandable Institutional & Risk Details (TP3 only if supported, Size, Margin, Liq, Net R:R, Rationales)
                 Surface(
                     color = DeepNavyCanvas,
                     border = BorderStroke(1.dp, TerminalBorder),
@@ -385,6 +409,16 @@ fun HighAccuracyVerdictCard(
                         .testTag("ha_extra_details_toggle")
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                        val headerTpPrefix = if (plan.supportedTakeProfitCount >= 3) {
+                            "TP3 ${formatPrice(plan.takeProfit3)} • "
+                        } else {
+                            ""
+                        }
+                        val headerRr = if (plan.supportedTakeProfitCount >= 2) {
+                            plan.netRiskRewardTp2
+                        } else {
+                            plan.netRiskRewardTp1
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -399,7 +433,7 @@ fun HighAccuracyVerdictCard(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "TP3 ${formatPrice(plan.takeProfit3)} • Net ${String.format(Locale.US, "%.2f", plan.netRiskRewardTp2)}R • ${config.leverage}x",
+                                    text = "${headerTpPrefix}Net ${String.format(Locale.US, "%.2f", headerRr)}R • ${config.leverage}x",
                                     style = MonoCaption.copy(fontWeight = FontWeight.SemiBold),
                                     color = TextPrimary
                                 )
@@ -417,8 +451,20 @@ fun HighAccuracyVerdictCard(
                                 modifier = Modifier.padding(top = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                if (plan.stopLossRationale.isNotBlank()) {
+                                    Text("SL Anchor: ${plan.stopLossRationale}", style = MonoCaption, color = BearCrimson)
+                                }
+                                if (plan.tp1Rationale.isNotBlank()) {
+                                    Text("TP1 Target: ${plan.tp1Rationale}", style = MonoCaption, color = BullEmerald)
+                                }
+                                if (plan.supportedTakeProfitCount >= 2 && !plan.tp2Rationale.isNullOrBlank()) {
+                                    Text("TP2 Target: ${plan.tp2Rationale}", style = MonoCaption, color = BullEmerald)
+                                }
+                                if (plan.supportedTakeProfitCount >= 3 && !plan.tp3Rationale.isNullOrBlank()) {
+                                    Text("TP3 Target: ${plan.tp3Rationale}", style = MonoCaption, color = BullEmerald)
+                                }
                                 Text(
-                                    text = "Size: ${String.format(Locale.US, "%.4f", plan.positionSizeUnits)} (${formatCompactUsd(plan.notionalUsd)}) • Margin ${formatCompactUsd(plan.requiredMarginUsd)}",
+                                    text = "Zone: ${formatPrice(plan.entryZoneLow)}–${formatPrice(plan.entryZoneHigh)} • Size ${String.format(Locale.US, "%.4f", plan.positionSizeUnits)} (${formatCompactUsd(plan.notionalUsd)}) • Margin ${formatCompactUsd(plan.requiredMarginUsd)}",
                                     style = MonoCaption,
                                     color = TextSecondary
                                 )
@@ -427,6 +473,9 @@ fun HighAccuracyVerdictCard(
                                     style = MonoCaption,
                                     color = TextSecondary
                                 )
+                                plan.riskWarnings.forEach { warn ->
+                                    Text("Warning: $warn", style = MonoCaption, color = BinanceGold)
+                                }
                                 Text(
                                     text = eval.calibrationSampleNote,
                                     style = MonoCaption,
@@ -462,9 +511,21 @@ fun HighAccuracyVerdictCard(
                 }
             } else {
                 Spacer(modifier = Modifier.height(10.dp))
+                val isWait = eval.finalOutcome == FinalSignalOutcome.WAIT
+                val bannerColor = if (isWait) InfoCyan else BinanceGold
+                val bannerContainer = if (isWait) InfoCyanContainer else BinanceGoldContainer.copy(alpha = 0.45f)
+                val bannerText = when {
+                    isWait && !eval.waitCondition.isNullOrBlank() -> "WAIT — ${eval.waitCondition}"
+                    eval.finalOutcome == FinalSignalOutcome.INVALID_SETUP ->
+                        "INVALID SETUP — ${eval.rejectionReasons.firstOrNull() ?: "Invalidated by opposing obstacle or reversal trap."}"
+                    eval.finalOutcome == FinalSignalOutcome.DATA_UNAVAILABLE ->
+                        "DATA UNAVAILABLE — ${eval.rejectionReasons.firstOrNull() ?: "Insufficient validated market candles."}"
+                    else ->
+                        "NO TRADE — Strict confirmation gates or score threshold (${eval.scoreThreshold}/100) not satisfied. Capital preserved."
+                }
                 Surface(
-                    color = BinanceGoldContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.45f)),
+                    color = bannerContainer,
+                    border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.45f)),
                     shape = TileShape,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -474,13 +535,13 @@ fun HighAccuracyVerdictCard(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Block,
-                            contentDescription = "No Trade",
-                            tint = BinanceGold,
+                            contentDescription = eval.finalOutcome.label,
+                            tint = bannerColor,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "NO TRADE — Strict confirmation gates or score threshold (${eval.scoreThreshold}/100) not satisfied. Capital preserved.",
+                            text = bannerText,
                             style = MaterialTheme.typography.bodySmall,
                             color = TextPrimary
                         )
@@ -1236,6 +1297,12 @@ private fun BacktestReportBody(report: BacktestReport) {
                         BearCrimson,
                         Modifier.weight(1f)
                     )
+                    V2RecessedTile(
+                        "CONSEC LOSS",
+                        "${report.maxConsecutiveLosses}",
+                        if (report.maxConsecutiveLosses >= 4) BearCrimson else TextPrimary,
+                        Modifier.weight(1f)
+                    )
                 }
             }
         }
@@ -1321,6 +1388,51 @@ private fun BacktestReportBody(report: BacktestReport) {
                         SegmentKvRow(seg)
                         if (i < report.regimeStats.lastIndex) {
                             HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (report.setupCategoryStats.isNotEmpty()) {
+            item {
+                Surface(
+                    color = TerminalSurface,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = CardShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(13.dp)) {
+                        Text("Setup / Pattern Breakdown", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        report.setupCategoryStats.forEachIndexed { i, seg ->
+                            SegmentKvRow(seg)
+                            if (i < report.setupCategoryStats.lastIndex) {
+                                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val activeLayeredRegimes = report.layeredRegimeStats.filter { it.trades > 0 }
+        if (activeLayeredRegimes.isNotEmpty()) {
+            item {
+                Surface(
+                    color = TerminalSurface,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = CardShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(13.dp)) {
+                        Text("8-Factor Market Regime Breakdown", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        activeLayeredRegimes.forEachIndexed { i, seg ->
+                            SegmentKvRow(seg)
+                            if (i < activeLayeredRegimes.lastIndex) {
+                                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+                            }
                         }
                     }
                 }

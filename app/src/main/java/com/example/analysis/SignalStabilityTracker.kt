@@ -103,6 +103,13 @@ class SignalStabilityTracker(
         }
     }
 
+    suspend fun reloadFromPersistence(
+        nowMillis: Long = System.currentTimeMillis()
+    ): SignalStabilityRestoreStatus {
+        restoredFromPersistence = false
+        return ensureRestored(nowMillis)
+    }
+
     suspend fun ensureRestored(
         nowMillis: Long = System.currentTimeMillis()
     ): SignalStabilityRestoreStatus {

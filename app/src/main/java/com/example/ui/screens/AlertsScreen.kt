@@ -657,7 +657,7 @@ private fun TradeLifecycleAlertsConfigCard(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         V2Badge(
-                            text = "${prefs.enabledAlertTypes.size}/11 ACTIVE",
+                            text = "${prefs.enabledAlertTypes.size}/${TradeAlertType.entries.size} ACTIVE",
                             fgColor = BinanceGold
                         )
                         Icon(
@@ -695,8 +695,9 @@ private fun TradeLifecycleAlertsConfigCard(
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
+                val remainingAlertTypes = (TradeAlertType.entries.size - 8).coerceAtLeast(0)
                 Text(
-                    text = "TP1 hit · TP2 hit · SL hit · Approaching TP · Approaching SL · Break-even moved · Trade closed · Partial fill +4 more",
+                    text = "TP1 hit · TP2 hit · SL hit · Approaching TP · Approaching SL · Break-even · ATR trailing · Profit lock +$remainingAlertTypes more",
                     style = MonoCaption.copy(fontSize = 11.sp),
                     color = TextSecondary
                 )

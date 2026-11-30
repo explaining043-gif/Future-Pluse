@@ -113,16 +113,47 @@ class FuturesRepository(
     private data class CachedOiHist(val points: List<OpenInterestPoint>, val fetchedAtMillis: Long)
     private data class CachedLsHist(val points: List<LongShortRatioPoint>, val fetchedAtMillis: Long)
 
+    data class CachedRiskInputs(
+        val atr14: Double?,
+        val swingAnchorLong: Double?,
+        val swingAnchorShort: Double?,
+        val structuralObstacleLong: Double?,
+        val structuralObstacleShort: Double?
+    )
+
     private val htfCandleCache = ConcurrentHashMap<String, CachedCandles>()
     private val calibrationCache = ConcurrentHashMap<String, List<CalibrationBucket>>()
     private val depthCache = ConcurrentHashMap<String, CachedDepth>()
     private val tradesCache = ConcurrentHashMap<String, CachedTrades>()
     private val oiHistCache = ConcurrentHashMap<String, CachedOiHist>()
     private val lsRatioCache = ConcurrentHashMap<String, CachedLsHist>()
+    private val riskInputsCache = ConcurrentHashMap<String, CachedRiskInputs>()
 
     private val logBuffer = ArrayDeque<ApiRequestLog>(MAX_LOG_ENTRIES)
     private val _diagnostics = MutableStateFlow(FeedDiagnosticsState())
     val diagnostics: StateFlow<FeedDiagnosticsState> = _diagnostics.asStateFlow()
+
+    fun getCachedRiskInputs(symbol: String): CachedRiskInputs? =
+        riskInputsCache[symbol.trim().uppercase()]
+
+    private fun recordAnalysisRiskInputs(analysis: ChartAnalysis) {
+        val clean = analysis.symbol.trim().uppercase()
+        val atr = analysis.latestAtr.takeIf { it.isFinite() && it > 0.0 }
+        val swingLong = analysis.supportLevels.maxOrNull()
+        val swingShort = analysis.resistanceLevels.minOrNull()
+        val refPrice = analysis.ticker.lastPrice.takeIf { it > 0.0 }
+            ?: analysis.candles.lastOrNull()?.close
+            ?: 0.0
+        val obstacleLong = analysis.resistanceLevels.filter { it > refPrice }.minOrNull()
+        val obstacleShort = analysis.supportLevels.filter { it < refPrice }.maxOrNull()
+        riskInputsCache[clean] = CachedRiskInputs(
+            atr14 = atr,
+            swingAnchorLong = swingLong,
+            swingAnchorShort = swingShort,
+            structuralObstacleLong = obstacleLong,
+            structuralObstacleShort = obstacleShort
+        )
+    }
 
     fun attachStreamClient(client: BinanceFuturesStreamClient) {
         attachedStreamClient = client
@@ -458,6 +489,7 @@ class FuturesRepository(
         }
 
         if (config.analysisMode != AnalysisMode.HIGH_ACCURACY) {
+            recordAnalysisRiskInputs(baseAnalysis)
             return baseAnalysis
         }
 
@@ -544,7 +576,9 @@ class FuturesRepository(
                 nowMillis = exchangeNow,
                 reversalInvalidationReason = revInvReason
             )
-            effectiveBaseAnalysis.copy(highAccuracy = stableHa)
+            effectiveBaseAnalysis.copy(highAccuracy = stableHa).also {
+                recordAnalysisRiskInputs(it)
+            }
         }
     }
 

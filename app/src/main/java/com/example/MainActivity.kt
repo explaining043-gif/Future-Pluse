@@ -34,10 +34,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Radar
@@ -73,23 +75,30 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.Timeframe
+import com.example.notifications.FuturesMonitorService
 import com.example.notifications.SignalNotificationHelper
 import com.example.ui.FuturesViewModel
 import com.example.ui.components.AccountAuthSheet
+import com.example.ui.components.TrackedTradeDetailSheet
+import com.example.ui.components.TradeEntryConfirmationSheet
 import com.example.ui.screens.AlertsScreen
 import com.example.ui.screens.BotConfigScreen
 import com.example.ui.screens.ChartAnalysisScreen
 import com.example.ui.screens.IntroSplashSessionGuard
 import com.example.ui.screens.ScannerScreen
+import com.example.ui.screens.TradesDashboardScreen
 import com.example.ui.screens.VideoSplashScreen
 import com.example.ui.theme.BearCrimson
 import com.example.ui.theme.BinanceGold
 import com.example.ui.theme.BinanceGoldContainer
+import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.DeepNavyCanvas
 import com.example.ui.theme.FuturesPulseTheme
 import com.example.ui.theme.ObsidianBg
@@ -106,6 +115,7 @@ enum class BotDestination(
     val unselectedIcon: ImageVector
 ) {
     CHART("Chart Bot", Icons.Filled.CandlestickChart, Icons.Outlined.CandlestickChart),
+    TRADES("Trades", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
     SCANNER("Auto Scan", Icons.Filled.Radar, Icons.Outlined.Radar),
     ALERTS("Alerts", Icons.Filled.NotificationsActive, Icons.Outlined.NotificationsActive),
     CONFIG("Bot Config", Icons.Filled.Tune, Icons.Outlined.Tune)
@@ -240,8 +250,12 @@ fun FuturesPulseApp(
     val pendingTradeDraft by viewModel.pendingTradeDraft.collectAsStateWithLifecycle()
     val selectedTradeDetailId by viewModel.selectedTradeDetailId.collectAsStateWithLifecycle()
     val streamConnectionStatus by viewModel.streamConnectionStatus.collectAsStateWithLifecycle()
+    val backgroundServiceActive by viewModel.backgroundServiceActive.collectAsStateWithLifecycle()
     val fcmSyncState by viewModel.fcmSyncState.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val activeLiveTradesCount = remember(trackedTrades) {
+        trackedTrades.count { it.lifecycleState.isLiveTrackable && !it.isPaused }
+    }
 
     LaunchedEffect(deferStartupPrompts) {
         if (!deferStartupPrompts &&
@@ -319,6 +333,7 @@ fun FuturesPulseApp(
                     V2BottomNavBar(
                         currentTab = currentTab,
                         unreadAlertCount = unreadAlertCount,
+                        activeTradesCount = activeLiveTradesCount,
                         onSelectTab = { dest ->
                             currentTab = dest
                             if (dest == BotDestination.ALERTS) viewModel.markAlertsRead()
@@ -349,10 +364,11 @@ fun FuturesPulseApp(
                                     DestinationIcon(
                                         dest = dest,
                                         selected = selected,
-                                        unreadAlertCount = unreadAlertCount
+                                        unreadAlertCount = unreadAlertCount,
+                                        activeTradesCount = activeLiveTradesCount
                                     )
                                 },
-                                label = { Text(dest.label) },
+                                label = { Text(dest.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = BinanceGold,
                                     selectedTextColor = TextPrimary,
@@ -416,6 +432,28 @@ fun FuturesPulseApp(
                             onTogglePauseTrackedTrade = viewModel::togglePauseTrackedTrade,
                             onCloseTrackedTradeManually = viewModel::closeTrackedTradeManually,
                             onDeleteTrackedTrade = viewModel::deleteTrackedTrade
+                        )
+
+                        BotDestination.TRADES -> TradesDashboardScreen(
+                            trackedTrades = trackedTrades,
+                            streamConnectionStatus = streamConnectionStatus,
+                            backgroundServiceActive = backgroundServiceActive,
+                            tradeNotifPrefs = tradeNotifPrefs,
+                            reversalBySymbol = reversalBySymbol,
+                            onOpenTradeDetails = viewModel::openTradeDetails,
+                            onTogglePauseTrackedTrade = viewModel::togglePauseTrackedTrade,
+                            onCloseTrackedTradeManually = viewModel::closeTrackedTradeManually,
+                            onDeleteTrackedTrade = viewModel::deleteTrackedTrade,
+                            onOpenSymbolChart = { symbol, tf ->
+                                viewModel.selectSymbol(symbol, tf)
+                                currentTab = BotDestination.CHART
+                            },
+                            onEnsureBackgroundTracking = {
+                                FuturesMonitorService.startSafely(context)
+                            },
+                            onGoToChart = {
+                                currentTab = BotDestination.CHART
+                            }
                         )
 
                         BotDestination.SCANNER -> ScannerScreen(
@@ -483,7 +521,36 @@ fun FuturesPulseApp(
             onSignOut = viewModel::signOutFromSupabase,
             onSyncFcmToken = { viewModel.syncFcmToken() },
             onClearFeedback = viewModel::clearAuthFeedback,
-            onDismiss = { showAccountSheet = false }
+            onDismiss = { showAccountSheet = false },
+            onResendConfirmation = viewModel::resendSupabaseConfirmation
+        )
+    }
+
+    pendingTradeDraft?.let { draft ->
+        TradeEntryConfirmationSheet(
+            draft = draft,
+            onConfirm = { method, entry, qty, lev, sl, tp1, tp2, tp3, onErr ->
+                viewModel.confirmTradeDraft(method, entry, qty, lev, sl, tp1, tp2, tp3, onError = onErr)
+            },
+            onDismiss = viewModel::dismissTradeDraft
+        )
+    }
+
+    val selectedTrade = trackedTrades.firstOrNull { it.tradeId == selectedTradeDetailId }
+    selectedTrade?.let { trade ->
+        TrackedTradeDetailSheet(
+            trade = trade,
+            targetPriceSource = tradeNotifPrefs.targetPriceSource,
+            onConfirmPartialExit = { qty, price, src, milestone, onErr ->
+                viewModel.confirmPartialExit(trade.tradeId, qty, price, src, milestone, onErr)
+            },
+            onEditLevels = { sl, tp1, tp2, tp3, onErr, onOk ->
+                viewModel.editTrackedTradeLevels(trade.tradeId, sl, tp1, tp2, tp3, onErr, onOk)
+            },
+            onTogglePause = { viewModel.togglePauseTrackedTrade(trade.tradeId) },
+            onCloseManually = { closePrice -> viewModel.closeTrackedTradeManually(trade.tradeId, closePrice) },
+            onDelete = { viewModel.deleteTrackedTrade(trade.tradeId) },
+            onDismiss = viewModel::dismissTradeDetails
         )
     }
 }
@@ -492,6 +559,7 @@ fun FuturesPulseApp(
 private fun V2BottomNavBar(
     currentTab: BotDestination,
     unreadAlertCount: Int,
+    activeTradesCount: Int,
     onSelectTab: (BotDestination) -> Unit
 ) {
     Surface(
@@ -504,7 +572,7 @@ private fun V2BottomNavBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(64.dp)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -526,7 +594,7 @@ private fun V2BottomNavBar(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(width = 52.dp, height = 28.dp)
+                                .size(width = 46.dp, height = 28.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (selected) BinanceGold.copy(alpha = 0.18f)
@@ -537,17 +605,20 @@ private fun V2BottomNavBar(
                                 dest = dest,
                                 selected = selected,
                                 unreadAlertCount = unreadAlertCount,
+                                activeTradesCount = activeTradesCount,
                                 tint = iconColor
                             )
                         }
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = dest.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.5.sp
                             ),
                             color = labelColor,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -561,17 +632,44 @@ private fun DestinationIcon(
     dest: BotDestination,
     selected: Boolean,
     unreadAlertCount: Int,
+    activeTradesCount: Int,
     tint: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified
 ) {
     val icon = if (selected) dest.selectedIcon else dest.unselectedIcon
-    if (dest == BotDestination.ALERTS && unreadAlertCount > 0) {
-        BadgedBox(
-            badge = {
-                Badge(containerColor = BearCrimson, contentColor = androidx.compose.ui.graphics.Color.White) {
-                    Text(if (unreadAlertCount > 9) "9+" else "$unreadAlertCount")
+    when {
+        dest == BotDestination.ALERTS && unreadAlertCount > 0 -> {
+            BadgedBox(
+                badge = {
+                    Badge(containerColor = BearCrimson, contentColor = androidx.compose.ui.graphics.Color.White) {
+                        Text(if (unreadAlertCount > 9) "9+" else "$unreadAlertCount")
+                    }
                 }
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = dest.label,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp)
+                )
             }
-        ) {
+        }
+        dest == BotDestination.TRADES && activeTradesCount > 0 -> {
+            BadgedBox(
+                badge = {
+                    Badge(containerColor = BullEmerald, contentColor = androidx.compose.ui.graphics.Color(0xFF0A0D12)) {
+                        Text(if (activeTradesCount > 9) "9+" else "$activeTradesCount")
+                    }
+                }
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = dest.label,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        else -> {
             Icon(
                 imageVector = icon,
                 contentDescription = dest.label,
@@ -579,12 +677,5 @@ private fun DestinationIcon(
                 modifier = Modifier.size(20.dp)
             )
         }
-    } else {
-        Icon(
-            imageVector = icon,
-            contentDescription = dest.label,
-            tint = tint,
-            modifier = Modifier.size(20.dp)
-        )
     }
 }

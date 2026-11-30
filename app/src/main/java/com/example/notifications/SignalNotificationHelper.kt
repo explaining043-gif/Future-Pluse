@@ -9,16 +9,21 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.model.SignalDirection
+import com.example.model.TradeAlertType
+import com.example.model.TradeNotificationEvent
 import com.example.model.TriggeredAlertEvent
 import com.example.ui.components.formatPrice
 
 object SignalNotificationHelper {
+
+    private const val TAG = "SignalNotification"
 
     const val CHANNEL_SIGNALS_ID = "futures_trading_signals"
     const val CHANNEL_MONITOR_ID = "futures_live_monitor"
@@ -106,6 +111,13 @@ object SignalNotificationHelper {
         }
     }
 
+    fun areNotificationsAllowed(context: Context): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        return runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(true)
+    }
+
     fun parseFcmPayload(
         data: Map<String, String>,
         notificationTitle: String? = null,
@@ -133,7 +145,11 @@ object SignalNotificationHelper {
         }
 
         val destinationTab = (data["tab"] ?: data["destination"])?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-            ?: if (symbol != null || tradeId != null) "CHART" else "ALERTS"
+            ?: when {
+                tradeId != null -> "TRADES"
+                symbol != null -> "CHART"
+                else -> "ALERTS"
+            }
 
         val title = (data["title"] ?: notificationTitle)?.takeIf { it.isNotBlank() }
             ?: if (symbol != null) "FuturesPulse • $symbol" else "FuturesPulse Alert"
@@ -156,7 +172,7 @@ object SignalNotificationHelper {
     }
 
     fun postFcmPushNotification(context: Context, payload: FcmPushPayload): Boolean {
-        if (!hasNotificationPermission(context)) return false
+        if (!areNotificationsAllowed(context)) return false
         ensureChannels(context)
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
@@ -197,7 +213,7 @@ object SignalNotificationHelper {
         }
 
         val notification = NotificationCompat.Builder(context, payload.channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setColor(accentColor)
             .setContentTitle(payload.title)
             .setContentText(payload.body)
@@ -209,22 +225,23 @@ object SignalNotificationHelper {
             .build()
 
         val notifId = (System.currentTimeMillis().toInt() xor requestCode) and 0x7FFFFFFF
-        NotificationManagerCompat.from(context).notify(notifId, notification)
-        return true
+        return notifySafely(context, notifId, notification)
     }
 
     fun postSignalAlert(context: Context, event: TriggeredAlertEvent): Boolean {
-        if (!hasNotificationPermission(context)) return false
+        if (!areNotificationsAllowed(context)) return false
         ensureChannels(context)
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_NAVIGATE_SYMBOL, event.symbol)
             putExtra(EXTRA_NAVIGATE_TIMEFRAME, event.timeframeCode)
+            putExtra(EXTRA_NAVIGATE_TAB, "CHART")
         }
+        val uniqueKey = "${event.symbol}_${event.timeframeCode}_${event.directionName}"
         val pendingIntent = PendingIntent.getActivity(
             context,
-            event.symbol.hashCode(),
+            uniqueKey.hashCode(),
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -237,12 +254,16 @@ object SignalNotificationHelper {
 
         val expandedBody = buildString {
             append(event.message)
-            append("\n")
-            append("Entry ${formatPrice(event.triggerPrice)} • SL ${formatPrice(event.stopLoss)} • TP1 ${formatPrice(event.takeProfit1)}")
+            if (event.triggerPrice > 0.0) {
+                append("\n")
+                append("Entry ${formatPrice(event.triggerPrice)}")
+                if (event.stopLoss > 0.0) append(" • SL ${formatPrice(event.stopLoss)}")
+                if (event.takeProfit1 > 0.0) append(" • TP1 ${formatPrice(event.takeProfit1)}")
+            }
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_SIGNALS_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setColor(accentColor)
             .setContentTitle(event.title)
             .setContentText(event.message)
@@ -253,16 +274,15 @@ object SignalNotificationHelper {
             .setContentIntent(pendingIntent)
             .build()
 
-        val notifId = (event.symbol + event.directionName).hashCode() and 0x7FFFFFFF
-        NotificationManagerCompat.from(context).notify(notifId, notification)
-        return true
+        val notifId = uniqueKey.hashCode() and 0x7FFFFFFF
+        return notifySafely(context, notifId, notification)
     }
 
     fun postTradeAlert(
         context: Context,
-        event: com.example.model.TradeNotificationEvent
+        event: TradeNotificationEvent
     ): Boolean {
-        if (!hasNotificationPermission(context)) return false
+        if (!areNotificationsAllowed(context)) return false
         ensureChannels(context)
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
@@ -270,23 +290,25 @@ object SignalNotificationHelper {
             putExtra(EXTRA_NAVIGATE_SYMBOL, event.symbol)
             putExtra(EXTRA_NAVIGATE_TIMEFRAME, event.timeframeCode)
             putExtra(EXTRA_NAVIGATE_TRADE_ID, event.tradeId)
+            putExtra(EXTRA_NAVIGATE_TAB, "TRADES")
         }
+        val uniqueKey = "${event.tradeId}_${event.alertType.name}"
         val pendingIntent = PendingIntent.getActivity(
             context,
-            (event.tradeId + event.alertType.name).hashCode(),
+            uniqueKey.hashCode(),
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val accentColor = when (event.alertType) {
-            com.example.model.TradeAlertType.STOP_LOSS_HIT,
-            com.example.model.TradeAlertType.STOP_LOSS_APPROACHING,
-            com.example.model.TradeAlertType.CONNECTION_LOST -> 0xFFF6465D.toInt()
-            com.example.model.TradeAlertType.TP1_HIT,
-            com.example.model.TradeAlertType.TP2_HIT,
-            com.example.model.TradeAlertType.TP3_HIT,
-            com.example.model.TradeAlertType.TRACKING_RESTORED -> 0xFF0ECB81.toInt()
-            com.example.model.TradeAlertType.REVERSAL_WARNING -> 0xFFF0B90B.toInt()
+            TradeAlertType.STOP_LOSS_HIT,
+            TradeAlertType.STOP_LOSS_APPROACHING,
+            TradeAlertType.CONNECTION_LOST -> 0xFFF6465D.toInt()
+            TradeAlertType.TP1_HIT,
+            TradeAlertType.TP2_HIT,
+            TradeAlertType.TP3_HIT,
+            TradeAlertType.TRACKING_RESTORED -> 0xFF0ECB81.toInt()
+            TradeAlertType.REVERSAL_WARNING -> 0xFFF0B90B.toInt()
             else -> 0xFFF0B90B.toInt()
         }
 
@@ -299,7 +321,7 @@ object SignalNotificationHelper {
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_TRADE_TRACKER_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setColor(accentColor)
             .setContentTitle(event.title)
             .setContentText(event.message)
@@ -310,19 +332,20 @@ object SignalNotificationHelper {
             .setContentIntent(pendingIntent)
             .build()
 
-        val notifId = (event.tradeId + event.alertType.name).hashCode() and 0x7FFFFFFF
-        NotificationManagerCompat.from(context).notify(notifId, notification)
-        return true
+        val notifId = uniqueKey.hashCode() and 0x7FFFFFFF
+        return notifySafely(context, notifId, notification)
     }
 
     fun buildMonitorNotification(
         context: Context,
-        statusText: String
+        statusText: String,
+        titleText: String = "FuturesPulse Live Tracker Active"
     ): Notification {
         ensureChannels(context)
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_NAVIGATE_TAB, "TRADES")
         }
         val openPending = PendingIntent.getActivity(
             context,
@@ -342,13 +365,28 @@ object SignalNotificationHelper {
         )
 
         return NotificationCompat.Builder(context, CHANNEL_MONITOR_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("FuturesPulse Signal Monitor Active")
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFF0B90B.toInt())
+            .setContentTitle(titleText)
             .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openPending)
             .addAction(0, "Stop Monitor", stopPending)
             .build()
+    }
+
+    private fun notifySafely(context: Context, id: Int, notification: Notification): Boolean {
+        return try {
+            NotificationManagerCompat.from(context).notify(id, notification)
+            true
+        } catch (se: SecurityException) {
+            Log.w(TAG, "Notification permission denied while posting id=$id", se)
+            false
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to post notification id=$id", t)
+            false
+        }
     }
 }

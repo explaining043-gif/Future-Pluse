@@ -601,6 +601,9 @@ private fun DrawScope.drawMainCandlestickStaticLayer(
     val volPaneHeight = (size.height - bottomPad - volPaneTop).coerceAtLeast(12f)
 
     fun yForPrice(p: Double): Float {
+        if (!p.isFinite() || !scaleCache.adjustedSpan.isFinite() || scaleCache.adjustedSpan <= 0.0) {
+            return topPad
+        }
         val ratio = ((p - scaleCache.minPrice) / scaleCache.adjustedSpan).toFloat().coerceIn(0f, 1f)
         return topPad + pricePaneHeight * (1f - ratio)
     }

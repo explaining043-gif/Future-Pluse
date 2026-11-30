@@ -584,9 +584,11 @@ object TradeTrackingEngine {
             }
         }
 
+        fun prependEvent(target: TrackedTradeRecord, record: TradeEventRecord): TrackedTradeRecord =
+            target.copy(eventHistory = (listOf(record) + target.eventHistory).take(100))
+
         val dir = working.originalSignal.direction
         val fired = working.firedNotificationKeys.toMutableSet()
-        val events = working.eventHistory.toMutableList()
         val thresholdRatio = (prefs.approachingThresholdPct / 100.0).coerceIn(0.01, 0.50)
 
         // 1. Stop Loss Hit (conservative priority if SL breached)
@@ -601,7 +603,7 @@ object TradeTrackingEngine {
                 priceSource = slSource,
                 timestampMillis = nowMillis
             )
-            events.add(0, newEvent)
+            working = prependEvent(working, newEvent)
             if (fired.add(key) && prefs.isEnabled(TradeAlertType.STOP_LOSS_HIT)) {
                 emitted += buildNotification(
                     trade = working,
@@ -617,8 +619,7 @@ object TradeTrackingEngine {
                 stopLossHit = true,
                 lifecycleState = TradeLifecycleState.STOP_LOSS_HIT,
                 closedAtMillis = nowMillis,
-                firedNotificationKeys = fired,
-                eventHistory = events
+                firedNotificationKeys = fired
             )
             return TradeEvaluationOutcome(working, emitted)
         }
@@ -627,8 +628,8 @@ object TradeTrackingEngine {
         if (tpPrice != null) {
             if (!working.tp1Hit && isTargetReached(dir, tpPrice, working.tp1)) {
                 val key = TradeAlertType.TP1_HIT.name
-                events.add(
-                    0,
+                working = prependEvent(
+                    working,
                     TradeEventRecord(
                         id = UUID.randomUUID().toString(),
                         eventType = key,
@@ -681,8 +682,8 @@ object TradeTrackingEngine {
 
             if (!working.tp2Hit && isTargetReached(dir, tpPrice, working.tp2)) {
                 val key = TradeAlertType.TP2_HIT.name
-                events.add(
-                    0,
+                working = prependEvent(
+                    working,
                     TradeEventRecord(
                         id = UUID.randomUUID().toString(),
                         eventType = key,
@@ -735,8 +736,8 @@ object TradeTrackingEngine {
 
             if (!working.tp3Hit && isTargetReached(dir, tpPrice, working.tp3)) {
                 val key = TradeAlertType.TP3_HIT.name
-                events.add(
-                    0,
+                working = prependEvent(
+                    working,
                     TradeEventRecord(
                         id = UUID.randomUUID().toString(),
                         eventType = key,
@@ -793,8 +794,8 @@ object TradeTrackingEngine {
             ) {
                 val key = TradeAlertType.STOP_LOSS_APPROACHING.name
                 if (fired.add(key)) {
-                    events.add(
-                        0,
+                    working = prependEvent(
+                        working,
                         TradeEventRecord(
                             id = UUID.randomUUID().toString(),
                             eventType = key,
@@ -820,6 +821,7 @@ object TradeTrackingEngine {
             }
 
             if (tpPrice != null) {
+                val approachEvents = mutableListOf<TradeEventRecord>()
                 checkTargetApproaching(
                     working = working,
                     tpHit = working.tp1Hit,
@@ -832,7 +834,7 @@ object TradeTrackingEngine {
                     targetLabel = "TP1",
                     prefs = prefs,
                     fired = fired,
-                    events = events,
+                    events = approachEvents,
                     emitted = emitted,
                     nowMillis = nowMillis
                 )
@@ -848,7 +850,7 @@ object TradeTrackingEngine {
                     targetLabel = "TP2",
                     prefs = prefs,
                     fired = fired,
-                    events = events,
+                    events = approachEvents,
                     emitted = emitted,
                     nowMillis = nowMillis
                 )
@@ -864,10 +866,15 @@ object TradeTrackingEngine {
                     targetLabel = "TP3",
                     prefs = prefs,
                     fired = fired,
-                    events = events,
+                    events = approachEvents,
                     emitted = emitted,
                     nowMillis = nowMillis
                 )
+                if (approachEvents.isNotEmpty()) {
+                    working = working.copy(
+                        eventHistory = (approachEvents + working.eventHistory).take(100)
+                    )
+                }
             }
         }
 
@@ -889,8 +896,7 @@ object TradeTrackingEngine {
         }
 
         working = working.copy(
-            firedNotificationKeys = fired,
-            eventHistory = working.eventHistory
+            firedNotificationKeys = fired
         )
         return TradeEvaluationOutcome(working, emitted)
     }
@@ -1425,7 +1431,8 @@ object TradeTrackingEngine {
         val fired = working.firedNotificationKeys.toMutableSet()
         val notifications = mutableListOf<TradeNotificationEvent>()
 
-        val initialRisk = abs(entry - working.stopLoss)
+        val initialRisk = abs(entry - trade.originalSignal.stopLoss).takeIf { it > 0.0 }
+            ?: abs(entry - working.stopLoss)
         if (initialRisk <= 0.0) return TradeEvaluationOutcome(trade, emptyList())
 
         val favorableMove = when (dir) {

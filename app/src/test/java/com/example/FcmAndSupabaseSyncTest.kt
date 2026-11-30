@@ -33,7 +33,7 @@ class FcmAndSupabaseSyncTest {
         assertEquals(SignalNotificationHelper.CHANNEL_TRADE_TRACKER_ID, payload.channelId)
         assertEquals("BTCUSDT", payload.symbol)
         assertEquals("15m", payload.timeframeCode)
-        assertEquals("CHART", payload.destinationTab)
+        assertEquals("TRADES", payload.destinationTab)
         assertEquals("trade-901", payload.tradeId)
         assertEquals("LONG", payload.directionName)
         assertEquals(92500.5, payload.triggerPrice ?: 0.0, 0.001)

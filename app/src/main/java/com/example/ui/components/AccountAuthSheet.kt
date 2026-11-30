@@ -88,7 +88,8 @@ fun AccountAuthSheet(
     onSignOut: () -> Unit,
     onSyncFcmToken: () -> Unit,
     onClearFeedback: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onResendConfirmation: (email: String) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isSignUpMode by remember { mutableStateOf(false) }
@@ -148,6 +149,27 @@ fun AccountAuthSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = InfoCyan,
                         modifier = Modifier.padding(12.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            val pendingEmail = authState.pendingConfirmationEmail
+            if (!authState.isSignedIn && !pendingEmail.isNullOrBlank()) {
+                OutlinedButton(
+                    onClick = { onResendConfirmation(pendingEmail) },
+                    enabled = !authState.isLoading,
+                    shape = ButtonShape,
+                    border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("auth_resend_confirmation_button")
+                ) {
+                    Text(
+                        text = "Resend Confirmation Email",
+                        color = BinanceGold,
+                        fontWeight = FontWeight.Bold
                     )
                 }
                 Spacer(modifier = Modifier.height(12.dp))

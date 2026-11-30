@@ -594,32 +594,6 @@ fun ChartAnalysisScreen(
         state = backtestState,
         onDismiss = onDismissBacktest
     )
-
-    pendingTradeDraft?.let { draft ->
-        TradeEntryConfirmationSheet(
-            draft = draft,
-            onConfirm = onConfirmTradeDraft,
-            onDismiss = onDismissTradeDraft
-        )
-    }
-
-    val selectedTrade = trackedTrades.firstOrNull { it.tradeId == selectedTradeDetailId }
-    selectedTrade?.let { trade ->
-        TrackedTradeDetailSheet(
-            trade = trade,
-            targetPriceSource = tradeNotifPrefs.targetPriceSource,
-            onConfirmPartialExit = { qty, price, src, milestone, onErr ->
-                onConfirmPartialExit(trade.tradeId, qty, price, src, milestone, onErr)
-            },
-            onEditLevels = { sl, tp1, tp2, tp3, onErr, onOk ->
-                onEditTrackedTradeLevels(trade.tradeId, sl, tp1, tp2, tp3, onErr, onOk)
-            },
-            onTogglePause = { onTogglePauseTrackedTrade(trade.tradeId) },
-            onCloseManually = { closePrice -> onCloseTrackedTradeManually(trade.tradeId, closePrice) },
-            onDelete = { onDeleteTrackedTrade(trade.tradeId) },
-            onDismiss = onDismissTradeDetails
-        )
-    }
 }
 
 @Composable

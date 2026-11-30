@@ -324,8 +324,9 @@ private fun TrackedTradeRow(
             )
         }
 
+        val srcLabel = if (metrics.evaluationPriceSource == TradePriceSource.MARK_PRICE) "Mark" else "Last"
         Text(
-            text = "Entry ${formatPrice(trade.actualEntryPrice)} · Mark ${formatPrice(metrics.evaluationPrice)} · ${trade.leverage}x · Tap for details",
+            text = "Entry ${formatPrice(trade.actualEntryPrice)} · $srcLabel ${formatPrice(metrics.evaluationPrice)} · ${trade.leverage}x · Tap for details",
             style = MonoCaption.copy(fontSize = 11.sp),
             color = TextSecondary
         )

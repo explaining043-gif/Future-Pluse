@@ -117,4 +117,51 @@ class SupabaseAuthTest {
         val defaultState = SupabaseAuthState()
         assertFalse(defaultState.isSignedIn)
     }
+
+    @Test
+    fun parseErrorMessage_mapsGoTrueErrorCodesToFriendlyMessages() {
+        assertTrue(
+            SupabaseAuthRepository.parseErrorMessage(
+                """{"code":422,"error_code":"user_already_exists","msg":"User already registered"}""",
+                422
+            ).contains("already exists", ignoreCase = true)
+        )
+        assertTrue(
+            SupabaseAuthRepository.parseErrorMessage(
+                """{"code":400,"error_code":"email_not_confirmed","msg":"Email not confirmed"}""",
+                400
+            ).contains("not confirmed", ignoreCase = true)
+        )
+        assertTrue(
+            SupabaseAuthRepository.parseErrorMessage(
+                """{"code":429,"error_code":"over_email_send_rate_limit","msg":"For security purposes"}""",
+                429
+            ).contains("wait", ignoreCase = true)
+        )
+        assertTrue(
+            SupabaseAuthRepository.parseErrorMessage(
+                """{"code":422,"error_code":"weak_password","weak_password":{"reasons":["length"]}}""",
+                422
+            ).contains("too weak", ignoreCase = true)
+        )
+    }
+
+    @Test
+    fun signupResponseDto_parsesTopLevelGoTrueUserAndEmptyIdentities() {
+        val sessionAdapter = moshi.adapter(SupabaseAuthSessionResponseDto::class.java)
+        val confirmPendingDto = sessionAdapter.fromJson(
+            """{"id":"uid-new","email":"new@example.com","confirmation_sent_at":"2026-11-29T10:00:00Z","identities":[{"id":"id-1"}]}"""
+        )
+        assertNotNull(confirmPendingDto)
+        assertEquals("uid-new", confirmPendingDto?.id)
+        assertEquals("new@example.com", confirmPendingDto?.email)
+        assertEquals("2026-11-29T10:00:00Z", confirmPendingDto?.confirmationSentAt)
+        assertEquals(1, confirmPendingDto?.identities?.size)
+
+        val duplicateDto = sessionAdapter.fromJson(
+            """{"id":"uid-dup","email":"dup@example.com","identities":[]}"""
+        )
+        assertNotNull(duplicateDto)
+        assertTrue(duplicateDto?.identities?.isEmpty() == true)
+    }
 }

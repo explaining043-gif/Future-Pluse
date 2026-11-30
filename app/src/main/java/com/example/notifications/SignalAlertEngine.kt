@@ -128,7 +128,7 @@ object SignalAlertEngine {
             ) {
                 "RULE_CANDLE_${rule.id}_${normSymbol}_${rule.timeframeCode}_${ha.decision.name}"
             } else null
-            if (ruleCandleKey != null && updatedCooldowns[ruleCandleKey] == ha!!.candleConfirmationTimeMillis) {
+            if (ruleCandleKey != null && ha != null && updatedCooldowns[ruleCandleKey] == ha.candleConfirmationTimeMillis) {
                 continue
             }
 

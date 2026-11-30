@@ -162,6 +162,22 @@ class BinanceFuturesStreamClient(
     }
 
     @Synchronized
+    fun clearChartStreamOnly() {
+        if (activeOrderFlowSymbol == null && activeChartTimeframe == null) return
+        clearOrderFlowBuffers()
+        updateAllSubscriptions(activeSymbols, null, null)
+    }
+
+    @Synchronized
+    fun ensureConnectedIfSubscribed() {
+        if (activeSymbols.isEmpty() && activeOrderFlowSymbol == null) return
+        if (webSocket == null && reconnectJob?.isActive != true) {
+            shouldBeConnected = true
+            connectInternal(activeSymbols, activeOrderFlowSymbol, activeChartTimeframe)
+        }
+    }
+
+    @Synchronized
     private fun updateAllSubscriptions(
         symbols: Set<String>,
         orderFlowSymbol: String?,

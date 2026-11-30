@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">FuturesPulse</string>
     <string name="tab_chart">Chart Bot</string>
+    <string name="tab_trades">Trades</string>
     <string name="tab_scanner">Auto Scan</string>
     <string name="tab_alerts">Alerts</string>
     <string name="tab_config">Bot Config</string>

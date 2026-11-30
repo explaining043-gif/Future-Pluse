@@ -560,4 +560,51 @@ class TradeTrackingEngineTest {
         assertEquals(15.0, restoredPrefs.approachingThresholdPct, 0.001)
         assertFalse(restoredPrefs.useMarkPriceForStopLoss)
     }
+
+    @Test
+    fun `evaluatePriceUpdate preserves TP1 partial exit and smart risk eventHistory and keeps initialRisk anchored`() {
+        val t0 = 1_700_000_000_000L
+        val prefs = TradeNotificationPreferences(approachingThresholdPct = 10.0)
+        val cfg = BotConfig(
+            partialTpEnabled = true,
+            tp1AllocationPct = 40.0,
+            tp2AllocationPct = 35.0,
+            tp3AllocationPct = 25.0,
+            autoBreakEvenEnabled = true,
+            breakEvenTriggerR = 0.75,
+            trailingSlEnabled = false,
+            profitLockFloorEnabled = true,
+            profitLockTriggerR = 1.5
+        )
+        val active = TradeTrackingEngine.confirmEntry(
+            draft = buildSampleLongDraft(t0),
+            entryMethod = TradeEntryMethod.METHOD_A_AUTO_FILLED,
+            actualEntryPrice = 90_000.0,
+            quantity = 0.1,
+            leverage = 10,
+            stopLoss = 88_000.0,
+            tp1 = 93_000.0,
+            tp2 = 95_000.0,
+            tp3 = 97_000.0,
+            prefs = prefs,
+            nowMillis = t0
+        ).updatedTrade
+
+        // Step 1: Price reaches 91,600 (R = 1600/2000 = 0.80R >= 0.75R -> Break-Even triggers, < 1.5R Profit Lock)
+        val beTick = MarketPriceTick("BTCUSDT", 91_600.0, 91_600.0, t0 + 5_000L, TrackingConnectionStatus.CONNECTED_WS)
+        val afterBe = TradeTrackingEngine.evaluatePriceUpdate(active, beTick, prefs, t0 + 5_000L, config = cfg).updatedTrade
+        assertTrue(afterBe.stopLoss > 90_000.0)
+        assertTrue(afterBe.eventHistory.any { it.eventType == TradeAlertType.BREAK_EVEN_TRIGGERED.name })
+        // Profit lock should NOT fire at 0.8R just because Break-Even narrowed current SL distance
+        assertFalse(afterBe.eventHistory.any { it.eventType == TradeAlertType.PROFIT_LOCK_ACTIVATED.name })
+
+        // Step 2: Price hits TP1 (93,000) -> TP1_HIT & PARTIAL_EXIT_CONFIRMED must both remain in eventHistory
+        val tp1Tick = MarketPriceTick("BTCUSDT", 93_050.0, 93_050.0, t0 + 10_000L, TrackingConnectionStatus.CONNECTED_WS)
+        val afterTp1 = TradeTrackingEngine.evaluatePriceUpdate(afterBe, tp1Tick, prefs, t0 + 10_000L, config = cfg).updatedTrade
+        assertTrue(afterTp1.tp1Hit)
+        assertTrue(afterTp1.remainingQuantity < 0.1)
+        assertTrue(afterTp1.eventHistory.any { it.eventType == TradeAlertType.TP1_HIT.name })
+        assertTrue(afterTp1.eventHistory.any { it.eventType == TradeAlertType.PARTIAL_EXIT_CONFIRMED.name })
+        assertTrue(afterTp1.eventHistory.any { it.eventType == TradeAlertType.BREAK_EVEN_TRIGGERED.name })
+    }
 }

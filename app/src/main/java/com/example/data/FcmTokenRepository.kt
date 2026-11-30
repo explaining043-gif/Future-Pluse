@@ -53,17 +53,20 @@ class FcmTokenRepository(private val context: Context) {
 
     val syncStateFlow: Flow<FcmSyncState> = context.fcmDataStore.data.map { prefs ->
         val configured = isSupabaseConfigured(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY)
+        val fallbackStatus = if (configured) {
+            "Waiting for FCM token..."
+        } else if (BuildConfig.SUPABASE_SERVICE_ROLE_BLOCKED || isServiceRoleKey(BuildConfig.SUPABASE_ANON_KEY)) {
+            "FCM ready • Replace secret key in SUPABASE_ANON_KEY with Publishable/Anon key"
+        } else {
+            "FCM ready • Add SUPABASE_URL & SUPABASE_ANON_KEY in AI Studio Secrets"
+        }
         FcmSyncState(
             deviceId = prefs[Keys.DEVICE_ID].orEmpty(),
             fcmToken = prefs[Keys.FCM_TOKEN],
             lastSyncedToken = prefs[Keys.LAST_SYNCED_TOKEN],
             lastSyncedAtMillis = prefs[Keys.LAST_SYNCED_AT],
             supabaseConfigured = configured,
-            syncStatusMessage = prefs[Keys.LAST_SYNC_STATUS] ?: if (configured) {
-                "Waiting for FCM token..."
-            } else {
-                "FCM ready • Add SUPABASE_URL & SUPABASE_ANON_KEY in AI Studio Secrets"
-            }
+            syncStatusMessage = prefs[Keys.LAST_SYNC_STATUS] ?: fallbackStatus
         )
     }
 
@@ -130,15 +133,21 @@ class FcmTokenRepository(private val context: Context) {
             return syncStateFlow.first()
         }
 
-        val baseUrl = BuildConfig.SUPABASE_URL.trim()
-        val anonKey = BuildConfig.SUPABASE_ANON_KEY.trim()
-        if (!isSupabaseConfigured(baseUrl, anonKey)) {
+        val baseUrl = cleanConfigValue(BuildConfig.SUPABASE_URL)
+        val anonKey = cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
+        val configError = configurationErrorMessage(baseUrl, anonKey)
+        if (configError != null) {
+            val shortStatus = if (BuildConfig.SUPABASE_SERVICE_ROLE_BLOCKED || isServiceRoleKey(anonKey)) {
+                "FCM token cached locally • Secret key blocked; use Publishable/Anon key"
+            } else {
+                "FCM token cached locally • Add SUPABASE_URL & SUPABASE_ANON_KEY in Secrets to sync"
+            }
             updateSyncStatus(
                 deviceId = deviceId,
                 token = cleanToken,
                 syncedToken = prefs[Keys.LAST_SYNCED_TOKEN],
                 syncedAt = prefs[Keys.LAST_SYNCED_AT],
-                status = "FCM token cached locally • Add SUPABASE_URL & SUPABASE_ANON_KEY in Secrets to sync"
+                status = shortStatus
             )
             return syncStateFlow.first()
         }
@@ -257,14 +266,78 @@ class FcmTokenRepository(private val context: Context) {
     }
 
     companion object {
+        fun cleanConfigValue(raw: String?): String {
+            var value = raw?.trim().orEmpty()
+            if ((value.startsWith("\"") && value.endsWith("\"") && value.length >= 2) ||
+                (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+            ) {
+                value = value.substring(1, value.length - 1).trim()
+            }
+            return value
+        }
+
+        fun isServiceRoleKey(key: String?): Boolean {
+            val clean = cleanConfigValue(key)
+            if (clean.startsWith("sb_secret_", ignoreCase = true)) return true
+            val parts = clean.split('.')
+            if (parts.size == 3 && clean.startsWith("eyJ")) {
+                val payload = decodeBase64UrlUtf8(parts[1]).orEmpty()
+                if (Regex("\"role\"\\s*:\\s*\"service_role\"").containsMatchIn(payload)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun decodeBase64UrlUtf8(segment: String): String? {
+            if (segment.isBlank()) return null
+            val bytes = ArrayList<Byte>(segment.length * 3 / 4)
+            var buffer = 0
+            var bitsCollected = 0
+            for (ch in segment) {
+                if (ch == '=') break
+                val val6 = when (ch) {
+                    in 'A'..'Z' -> ch.code - 'A'.code
+                    in 'a'..'z' -> ch.code - 'a'.code + 26
+                    in '0'..'9' -> ch.code - '0'.code + 52
+                    '-', '+' -> 62
+                    '_', '/' -> 63
+                    else -> return null
+                }
+                buffer = (buffer shl 6) or val6
+                bitsCollected += 6
+                if (bitsCollected >= 8) {
+                    bitsCollected -= 8
+                    bytes.add(((buffer shr bitsCollected) and 0xFF).toByte())
+                }
+            }
+            return bytes.toByteArray().toString(Charsets.UTF_8)
+        }
+
         fun isSupabaseConfigured(url: String?, anonKey: String?): Boolean {
-            val cleanUrl = url?.trim().orEmpty()
-            val cleanKey = anonKey?.trim().orEmpty()
+            val cleanUrl = cleanConfigValue(url)
+            val cleanKey = cleanConfigValue(anonKey)
             if (cleanUrl.isBlank() || cleanKey.isBlank()) return false
             if (cleanUrl.contains("YOUR_", ignoreCase = true) || cleanKey.contains("YOUR_", ignoreCase = true)) {
                 return false
             }
-            return cleanUrl.startsWith("https://", ignoreCase = true) && cleanKey.length >= 20
+            if (isServiceRoleKey(cleanKey)) return false
+            if (!cleanUrl.startsWith("https://", ignoreCase = true)) return false
+            val host = runCatching { java.net.URI(cleanUrl).host }.getOrNull()
+            if (host.isNullOrBlank()) return false
+            return cleanKey.length >= 20
+        }
+
+        fun configurationErrorMessage(
+            url: String? = BuildConfig.SUPABASE_URL,
+            anonKey: String? = BuildConfig.SUPABASE_ANON_KEY,
+            serviceRoleBlocked: Boolean = BuildConfig.SUPABASE_SERVICE_ROLE_BLOCKED
+        ): String? {
+            if (serviceRoleBlocked || isServiceRoleKey(anonKey)) {
+                return "Security block: SUPABASE_ANON_KEY contains a secret/service-role key, which cannot be shipped in an Android APK. Replace it in AI Studio Secrets with your Supabase Publishable (sb_publishable_...) or Anon public key."
+            }
+            if (isSupabaseConfigured(url, anonKey)) return null
+            return "Supabase is not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets."
         }
 
         fun buildAuthorizationHeader(apiKey: String, userAccessToken: String? = null): String? {

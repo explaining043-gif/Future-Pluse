@@ -131,6 +131,50 @@ class FcmAndSupabaseSyncTest {
                 "sb_publishable_dummy_test_key_0123456789"
             )
         )
+        assertTrue(
+            FcmTokenRepository.isSupabaseConfigured(
+                "\"https://abcdefg.supabase.co\"",
+                "\"sb_publishable_dummy_test_key_0123456789\""
+            )
+        )
+        assertFalse(
+            FcmTokenRepository.isSupabaseConfigured(
+                "https://",
+                "sb_publishable_dummy_test_key_0123456789"
+            )
+        )
+        assertFalse(
+            FcmTokenRepository.isSupabaseConfigured(
+                "https://abcdefg.supabase.co",
+                "sb_secret_dummy_test_key_0123456789"
+            )
+        )
+        assertTrue(
+            FcmTokenRepository.isServiceRoleKey(
+                "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig"
+            )
+        )
+        assertNull(
+            FcmTokenRepository.configurationErrorMessage(
+                url = "https://abcdefg.supabase.co",
+                anonKey = "sb_publishable_dummy_test_key_0123456789",
+                serviceRoleBlocked = false
+            )
+        )
+        assertTrue(
+            FcmTokenRepository.configurationErrorMessage(
+                url = "https://abcdefg.supabase.co",
+                anonKey = "",
+                serviceRoleBlocked = true
+            )?.contains("service-role", ignoreCase = true) == true
+        )
+        assertTrue(
+            FcmTokenRepository.configurationErrorMessage(
+                url = "YOUR_SUPABASE_PROJECT_URL",
+                anonKey = "YOUR_SUPABASE_ANON_KEY",
+                serviceRoleBlocked = false
+            )?.contains("not configured yet", ignoreCase = true) == true
+        )
     }
 
     @Test

@@ -4,9 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
-import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,30 +19,17 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.compose.ContentFrame
-import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
-import com.example.R
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 
 /**
- * Process-scoped launch guard ensuring the animated intro plays at most once per cold app launch,
+ * Process-scoped launch guard ensuring the splash screen displays at most once per cold app launch,
  * surviving configuration changes, Activity recreation, and Compose recompositions.
  */
 object IntroSplashSessionGuard {
@@ -63,41 +48,16 @@ object IntroSplashSessionGuard {
     }
 }
 
-internal object SplashPlaybackContract {
-    const val SAFETY_TIMEOUT_MS: Long = 14_000L
+internal const val DEFAULT_SPLASH_DURATION_MS: Long = 1_000L
 
-    fun rawIntroVideoUri(packageName: String): Uri =
-        Uri.parse("android.resource://$packageName/${R.raw.futurespulse_intro}")
-}
-
-@OptIn(UnstableApi::class)
-internal fun createIntroExoPlayer(context: Context): Player? = try {
-    val videoUri = SplashPlaybackContract.rawIntroVideoUri(context.packageName)
-    ExoPlayer.Builder(context.applicationContext)
-        .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus = */ false)
-        .setHandleAudioBecomingNoisy(false)
-        .build()
-        .apply {
-            volume = 0f
-            repeatMode = Player.REPEAT_MODE_OFF
-            playWhenReady = true
-            setMediaItem(MediaItem.fromUri(videoUri))
-            prepare()
-        }
-} catch (_: Throwable) {
-    null
-}
-
-@OptIn(UnstableApi::class)
 @Composable
 fun VideoSplashScreen(
     onSplashFinished: () -> Unit,
     modifier: Modifier = Modifier,
-    playerFactory: (Context) -> Player? = ::createIntroExoPlayer
+    splashDurationMillis: Long = DEFAULT_SPLASH_DURATION_MS
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnFinished by rememberUpdatedState(onSplashFinished)
     val finishedGate = remember { AtomicBoolean(false) }
 
@@ -110,7 +70,7 @@ fun VideoSplashScreen(
         }
     }
 
-    // Consume hardware back press while splash is visible so the intro cannot be bypassed or exit mid-play.
+    // Consume hardware back press while splash is visible so the intro cannot be bypassed.
     BackHandler(enabled = true) {}
 
     val activity = remember(context) { context.findActivity() }
@@ -148,72 +108,11 @@ fun VideoSplashScreen(
         }
     }
 
-    val exoPlayer = remember(context) {
-        try {
-            playerFactory(context)
-        } catch (_: Throwable) {
-            null
+    LaunchedEffect(splashDurationMillis) {
+        if (splashDurationMillis > 0L) {
+            delay(splashDurationMillis)
         }
-    }
-
-    // Immediate graceful fallback if player initialization failed, plus safety watchdog for stalled decoders.
-    LaunchedEffect(exoPlayer) {
-        if (exoPlayer == null) {
-            finishOnce()
-            return@LaunchedEffect
-        }
-        delay(SplashPlaybackContract.SAFETY_TIMEOUT_MS)
         finishOnce()
-    }
-
-    // Observe player completion/error events and release all ExoPlayer resources cleanly on exit.
-    DisposableEffect(exoPlayer) {
-        val player = exoPlayer
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
-                    finishOnce()
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                finishOnce()
-            }
-        }
-        player?.addListener(listener)
-
-        onDispose {
-            if (player != null) {
-                player.removeListener(listener)
-                runCatching {
-                    player.stop()
-                    player.clearVideoSurface()
-                    player.release()
-                }
-            }
-        }
-    }
-
-    // Pause/resume safely with Activity lifecycle if the user backgrounds the app mid-intro.
-    DisposableEffect(lifecycleOwner, exoPlayer) {
-        val observer = LifecycleEventObserver { _, event ->
-            val player = exoPlayer ?: return@LifecycleEventObserver
-            when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    runCatching { player.pause() }
-                }
-                Lifecycle.Event.ON_RESUME -> {
-                    if (!finishedGate.get() && player.playbackState != Player.STATE_ENDED) {
-                        runCatching { player.play() }
-                    }
-                }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
     }
 
     Box(
@@ -230,23 +129,7 @@ fun VideoSplashScreen(
                 }
             }
             .testTag("video_splash_screen")
-    ) {
-        if (exoPlayer != null) {
-            ContentFrame(
-                player = exoPlayer,
-                modifier = Modifier.fillMaxSize(),
-                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                contentScale = ContentScale.Crop,
-                shutter = {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black)
-                    )
-                }
-            )
-        }
-    }
+    )
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

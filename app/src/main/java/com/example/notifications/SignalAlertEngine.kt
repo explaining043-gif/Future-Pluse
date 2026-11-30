@@ -152,9 +152,10 @@ object SignalAlertEngine {
             val planSl = ha?.netTradePlan?.stopLoss ?: stdPlan?.stopLoss ?: 0.0
             val planTp1 = ha?.netTradePlan?.takeProfit1 ?: stdPlan?.takeProfit1 ?: 0.0
             val effectiveConf = ha?.confluenceScore ?: analysis.confidencePct
-            val dirName = when (ha?.decision) {
-                HighAccuracyDecision.CONFIRMED_LONG -> SignalDirection.STRONG_LONG.name
-                HighAccuracyDecision.CONFIRMED_SHORT -> SignalDirection.STRONG_SHORT.name
+            val dirName = when {
+                ha?.decision == HighAccuracyDecision.CONFIRMED_LONG -> SignalDirection.STRONG_LONG.name
+                ha?.decision == HighAccuracyDecision.CONFIRMED_SHORT -> SignalDirection.STRONG_SHORT.name
+                ha?.decision == HighAccuracyDecision.NO_TRADE -> SignalDirection.NEUTRAL.name
                 else -> analysis.direction.name
             }
 

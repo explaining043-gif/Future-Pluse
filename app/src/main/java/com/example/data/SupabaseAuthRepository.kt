@@ -90,12 +90,10 @@ class SupabaseAuthRepository(private val context: Context) {
         val cleanEmail = emailInput.trim().lowercase(Locale.US)
         validateCredentials(cleanEmail, passwordInput)?.let { return AuthOperationResult.Error(it) }
 
-        val baseUrl = BuildConfig.SUPABASE_URL.trim()
-        val apiKey = BuildConfig.SUPABASE_ANON_KEY.trim()
-        if (!FcmTokenRepository.isSupabaseConfigured(baseUrl, apiKey)) {
-            return AuthOperationResult.Error(
-                "Supabase is not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets."
-            )
+        val baseUrl = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_URL)
+        val apiKey = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
+        FcmTokenRepository.configurationErrorMessage(baseUrl, apiKey)?.let { errMsg ->
+            return AuthOperationResult.Error(errMsg)
         }
 
         return runCatching {
@@ -136,12 +134,10 @@ class SupabaseAuthRepository(private val context: Context) {
         val cleanEmail = emailInput.trim().lowercase(Locale.US)
         validateCredentials(cleanEmail, passwordInput)?.let { return AuthOperationResult.Error(it) }
 
-        val baseUrl = BuildConfig.SUPABASE_URL.trim()
-        val apiKey = BuildConfig.SUPABASE_ANON_KEY.trim()
-        if (!FcmTokenRepository.isSupabaseConfigured(baseUrl, apiKey)) {
-            return AuthOperationResult.Error(
-                "Supabase is not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets."
-            )
+        val baseUrl = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_URL)
+        val apiKey = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
+        FcmTokenRepository.configurationErrorMessage(baseUrl, apiKey)?.let { errMsg ->
+            return AuthOperationResult.Error(errMsg)
         }
 
         return runCatching {
@@ -209,12 +205,10 @@ class SupabaseAuthRepository(private val context: Context) {
         if (!EMAIL_REGEX.matches(cleanEmail)) {
             return AuthOperationResult.Error("Enter a valid email address first.")
         }
-        val baseUrl = BuildConfig.SUPABASE_URL.trim()
-        val apiKey = BuildConfig.SUPABASE_ANON_KEY.trim()
-        if (!FcmTokenRepository.isSupabaseConfigured(baseUrl, apiKey)) {
-            return AuthOperationResult.Error(
-                "Supabase is not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets."
-            )
+        val baseUrl = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_URL)
+        val apiKey = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
+        FcmTokenRepository.configurationErrorMessage(baseUrl, apiKey)?.let { errMsg ->
+            return AuthOperationResult.Error(errMsg)
         }
         return runCatching {
             val api = createAuthApi(baseUrl)
@@ -241,8 +235,8 @@ class SupabaseAuthRepository(private val context: Context) {
     }
 
     private suspend fun refreshSessionInternal(refreshToken: String): AuthOperationResult {
-        val baseUrl = BuildConfig.SUPABASE_URL.trim()
-        val apiKey = BuildConfig.SUPABASE_ANON_KEY.trim()
+        val baseUrl = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_URL)
+        val apiKey = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
         if (!FcmTokenRepository.isSupabaseConfigured(baseUrl, apiKey) || refreshToken.isBlank()) {
             return AuthOperationResult.Error("Cannot refresh session.")
         }
@@ -282,8 +276,8 @@ class SupabaseAuthRepository(private val context: Context) {
 
     suspend fun signOut() {
         val current = authStateFlow.first()
-        val baseUrl = BuildConfig.SUPABASE_URL.trim()
-        val apiKey = BuildConfig.SUPABASE_ANON_KEY.trim()
+        val baseUrl = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_URL)
+        val apiKey = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
         val token = current.accessToken
         if (FcmTokenRepository.isSupabaseConfigured(baseUrl, apiKey) && !token.isNullOrBlank()) {
             runCatching {

@@ -360,17 +360,18 @@ class FuturesMonitorService : Service() {
         if (events.isEmpty()) return
         val alertEvents = events.map { notif ->
             SignalNotificationHelper.postTradeAlert(applicationContext, notif)
+            val mappedDir = when (SignalNotificationHelper.resolveToneForTradeEvent(notif)) {
+                SignalNotificationHelper.NotificationTone.BULLISH -> SignalDirection.LONG
+                SignalNotificationHelper.NotificationTone.BEARISH -> SignalDirection.SHORT
+                SignalNotificationHelper.NotificationTone.NEUTRAL -> SignalDirection.NEUTRAL
+            }
             TriggeredAlertEvent(
                 id = notif.id,
                 symbol = notif.symbol,
                 timeframeCode = notif.timeframeCode,
                 title = notif.title,
                 message = notif.message,
-                directionName = if (notif.direction == TradeDirection.LONG) {
-                    SignalDirection.LONG.name
-                } else {
-                    SignalDirection.SHORT.name
-                },
+                directionName = mappedDir.name,
                 triggerPrice = notif.triggerPrice,
                 stopLoss = notif.stopLoss,
                 takeProfit1 = notif.tp1,

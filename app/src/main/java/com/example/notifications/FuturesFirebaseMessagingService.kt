@@ -56,9 +56,7 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
         // Record remote alert in local Triggered Signal Log if symbol/alert metadata is present
         if (payload.symbol != null || message.data.isNotEmpty() || message.notification != null) {
             val prefsStore = BotPreferencesStore(applicationContext)
-            val direction = SignalDirection.entries.firstOrNull {
-                it.name.equals(payload.directionName, ignoreCase = true)
-            } ?: SignalDirection.NEUTRAL
+            val direction = SignalNotificationHelper.resolveSignalDirection(payload.directionName)
             val event = TriggeredAlertEvent(
                 id = message.messageId ?: UUID.randomUUID().toString(),
                 symbol = payload.symbol ?: "MARKET",

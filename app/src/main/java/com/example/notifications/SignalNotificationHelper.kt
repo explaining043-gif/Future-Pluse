@@ -8,6 +8,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -17,13 +22,19 @@ import com.example.MainActivity
 import com.example.R
 import com.example.model.SignalDirection
 import com.example.model.TradeAlertType
+import com.example.model.TradeDirection
 import com.example.model.TradeNotificationEvent
 import com.example.model.TriggeredAlertEvent
 import com.example.ui.components.formatPrice
+import java.util.concurrent.ConcurrentHashMap
 
 object SignalNotificationHelper {
 
     private const val TAG = "SignalNotification"
+
+    const val COLOR_BULLISH_GREEN: Int = 0xFF00A86B.toInt()
+    const val COLOR_BEARISH_RED: Int = 0xFFF00018.toInt()
+    const val COLOR_NEUTRAL_GRAY: Int = 0xFF6B7280.toInt()
 
     const val CHANNEL_SIGNALS_ID = "futures_trading_signals"
     const val CHANNEL_MONITOR_ID = "futures_live_monitor"
@@ -35,6 +46,14 @@ object SignalNotificationHelper {
     const val EXTRA_NAVIGATE_TIMEFRAME = "extra_navigate_timeframe"
     const val EXTRA_NAVIGATE_TAB = "extra_navigate_tab"
     const val EXTRA_NAVIGATE_TRADE_ID = "extra_navigate_trade_id"
+
+    enum class NotificationTone(val colorInt: Int) {
+        BULLISH(COLOR_BULLISH_GREEN),
+        BEARISH(COLOR_BEARISH_RED),
+        NEUTRAL(COLOR_NEUTRAL_GRAY)
+    }
+
+    private val largeIconCache = ConcurrentHashMap<NotificationTone, Bitmap>()
 
     data class FcmPushPayload(
         val title: String,
@@ -49,6 +68,94 @@ object SignalNotificationHelper {
         val stopLoss: Double?,
         val tp1: Double?
     )
+
+    fun resolveSignalDirection(rawDirection: String?): SignalDirection {
+        val norm = rawDirection?.trim()?.uppercase().orEmpty()
+        if (norm.isBlank() ||
+            norm == "NEUTRAL" ||
+            norm == "NO_TRADE" ||
+            norm == "NO TRADE" ||
+            norm == "NONE" ||
+            norm == "WAIT"
+        ) {
+            return SignalDirection.NEUTRAL
+        }
+        return when {
+            norm == "STRONG_LONG" || norm == "CONFIRMED_LONG" || norm == "S.LONG" -> SignalDirection.STRONG_LONG
+            norm == "STRONG_SHORT" || norm == "CONFIRMED_SHORT" || norm == "S.SHORT" -> SignalDirection.STRONG_SHORT
+            norm == "LONG" || norm == "BULLISH" || norm == "BULLISH_REVERSAL" || norm == "BUY" ||
+                norm.contains("BULLISH") || norm.contains("LONG") -> SignalDirection.LONG
+            norm == "SHORT" || norm == "BEARISH" || norm == "BEARISH_REVERSAL" || norm == "SELL" ||
+                norm.contains("BEARISH") || norm.contains("SHORT") -> SignalDirection.SHORT
+            else -> SignalDirection.NEUTRAL
+        }
+    }
+
+    fun resolveToneForDirection(direction: SignalDirection): NotificationTone = when (direction) {
+        SignalDirection.STRONG_LONG, SignalDirection.LONG -> NotificationTone.BULLISH
+        SignalDirection.STRONG_SHORT, SignalDirection.SHORT -> NotificationTone.BEARISH
+        SignalDirection.NEUTRAL -> NotificationTone.NEUTRAL
+    }
+
+    fun resolveToneForSignal(event: TriggeredAlertEvent): NotificationTone =
+        resolveToneForDirection(resolveSignalDirection(event.directionName))
+
+    fun resolveToneForTradeEvent(event: TradeNotificationEvent): NotificationTone = when (event.alertType) {
+        TradeAlertType.CONNECTION_LOST,
+        TradeAlertType.TRACKING_RESTORED -> NotificationTone.NEUTRAL
+        TradeAlertType.REVERSAL_WARNING -> when (event.direction) {
+            TradeDirection.LONG -> NotificationTone.BEARISH
+            TradeDirection.SHORT -> NotificationTone.BULLISH
+        }
+        TradeAlertType.TRADE_ENTRY_CONFIRMED,
+        TradeAlertType.TP1_APPROACHING,
+        TradeAlertType.TP1_HIT,
+        TradeAlertType.TP2_APPROACHING,
+        TradeAlertType.TP2_HIT,
+        TradeAlertType.TP3_APPROACHING,
+        TradeAlertType.TP3_HIT,
+        TradeAlertType.STOP_LOSS_APPROACHING,
+        TradeAlertType.STOP_LOSS_HIT,
+        TradeAlertType.BREAK_EVEN_TRIGGERED,
+        TradeAlertType.TRAILING_SL_UPDATED,
+        TradeAlertType.PROFIT_LOCK_ACTIVATED,
+        TradeAlertType.PARTIAL_EXIT_CONFIRMED -> when (event.direction) {
+            TradeDirection.LONG -> NotificationTone.BULLISH
+            TradeDirection.SHORT -> NotificationTone.BEARISH
+        }
+    }
+
+    fun resolveToneForFcm(payload: FcmPushPayload): NotificationTone =
+        resolveToneForDirection(resolveSignalDirection(payload.directionName))
+
+    fun resolveAccentColorForSignal(event: TriggeredAlertEvent): Int =
+        resolveToneForSignal(event).colorInt
+
+    fun resolveAccentColorForTradeEvent(event: TradeNotificationEvent): Int =
+        resolveToneForTradeEvent(event).colorInt
+
+    fun resolveAccentColorForFcm(payload: FcmPushPayload): Int =
+        resolveToneForFcm(payload).colorInt
+
+    fun createDirectionLargeIcon(context: Context, tone: NotificationTone): Bitmap? {
+        largeIconCache[tone]?.takeIf { !it.isRecycled }?.let { return it }
+        return runCatching {
+            val sizePx = 128
+            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(tone.colorInt)
+            val canvas = Canvas(bitmap)
+
+            val logoDrawable = ContextCompat.getDrawable(context, R.drawable.ic_notification)?.mutate()
+            if (logoDrawable != null) {
+                val inset = 22
+                logoDrawable.setBounds(inset, inset, sizePx - inset, sizePx - inset)
+                logoDrawable.colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+                logoDrawable.draw(canvas)
+            }
+            largeIconCache[tone] = bitmap
+            bitmap
+        }.getOrNull()
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -125,7 +232,16 @@ object SignalNotificationHelper {
     ): FcmPushPayload {
         val symbol = (data["symbol"] ?: data["pair"])?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val timeframeCode = (data["timeframe"] ?: data["timeframeCode"])?.trim()?.takeIf { it.isNotBlank() }
-        val directionName = data["direction"]?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val directionName = (
+            data["direction"]
+                ?: data["signal_direction"]
+                ?: data["signalDirection"]
+                ?: data["reversal_direction"]
+                ?: data["reversalDirection"]
+                ?: data["trade_direction"]
+                ?: data["tradeDirection"]
+                ?: data["decision"]
+            )?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val tradeId = (data["trade_id"] ?: data["tradeId"])?.trim()?.takeIf { it.isNotBlank() }
         val rawType = (data["channel"] ?: data["type"] ?: data["alert_type"]).orEmpty().trim().uppercase()
 
@@ -136,10 +252,13 @@ object SignalNotificationHelper {
                 rawType.contains("TP2") ||
                 rawType.contains("TP3") ||
                 rawType.contains("STOP_LOSS") ||
+                rawType.contains("BREAK_EVEN") ||
+                rawType.contains("TRAILING") ||
                 rawType.contains("TRADE_ENTRY") ||
                 rawType.contains("TRADE") -> CHANNEL_TRADE_TRACKER_ID
             rawType == CHANNEL_SIGNALS_ID.uppercase() ||
                 rawType.contains("SIGNAL") ||
+                rawType.contains("REVERSAL") ||
                 directionName != null -> CHANNEL_SIGNALS_ID
             else -> CHANNEL_FCM_PUSH_ID
         }
@@ -190,14 +309,9 @@ object SignalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val accentColor = when {
-            payload.directionName?.contains("LONG") == true ||
-                payload.title.contains("TP", ignoreCase = true) -> 0xFF0ECB81.toInt()
-            payload.directionName?.contains("SHORT") == true ||
-                payload.title.contains("SL", ignoreCase = true) ||
-                payload.title.contains("STOP", ignoreCase = true) -> 0xFFF6465D.toInt()
-            else -> 0xFFF0B90B.toInt()
-        }
+        val tone = resolveToneForFcm(payload)
+        val accentColor = tone.colorInt
+        val largeIcon = createDirectionLargeIcon(context, tone)
 
         val expandedText = buildString {
             append(payload.body)
@@ -212,7 +326,7 @@ object SignalNotificationHelper {
             }
         }
 
-        val notification = NotificationCompat.Builder(context, payload.channelId)
+        val builder = NotificationCompat.Builder(context, payload.channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(accentColor)
             .setContentTitle(payload.title)
@@ -222,7 +336,10 @@ object SignalNotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon)
+        }
+        val notification = builder.build()
 
         val notifId = (System.currentTimeMillis().toInt() xor requestCode) and 0x7FFFFFFF
         return notifySafely(context, notifId, notification)
@@ -246,11 +363,9 @@ object SignalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val accentColor = when (event.direction) {
-            SignalDirection.STRONG_LONG, SignalDirection.LONG -> 0xFF0ECB81.toInt()
-            SignalDirection.STRONG_SHORT, SignalDirection.SHORT -> 0xFFF6465D.toInt()
-            SignalDirection.NEUTRAL -> 0xFFF0B90B.toInt()
-        }
+        val tone = resolveToneForSignal(event)
+        val accentColor = tone.colorInt
+        val largeIcon = createDirectionLargeIcon(context, tone)
 
         val expandedBody = buildString {
             append(event.message)
@@ -262,7 +377,7 @@ object SignalNotificationHelper {
             }
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_SIGNALS_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_SIGNALS_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(accentColor)
             .setContentTitle(event.title)
@@ -272,7 +387,10 @@ object SignalNotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon)
+        }
+        val notification = builder.build()
 
         val notifId = uniqueKey.hashCode() and 0x7FFFFFFF
         return notifySafely(context, notifId, notification)
@@ -300,17 +418,9 @@ object SignalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val accentColor = when (event.alertType) {
-            TradeAlertType.STOP_LOSS_HIT,
-            TradeAlertType.STOP_LOSS_APPROACHING,
-            TradeAlertType.CONNECTION_LOST -> 0xFFF6465D.toInt()
-            TradeAlertType.TP1_HIT,
-            TradeAlertType.TP2_HIT,
-            TradeAlertType.TP3_HIT,
-            TradeAlertType.TRACKING_RESTORED -> 0xFF0ECB81.toInt()
-            TradeAlertType.REVERSAL_WARNING -> 0xFFF0B90B.toInt()
-            else -> 0xFFF0B90B.toInt()
-        }
+        val tone = resolveToneForTradeEvent(event)
+        val accentColor = tone.colorInt
+        val largeIcon = createDirectionLargeIcon(context, tone)
 
         val expandedBody = buildString {
             append(event.message)
@@ -320,7 +430,7 @@ object SignalNotificationHelper {
             }
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_TRADE_TRACKER_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_TRADE_TRACKER_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(accentColor)
             .setContentTitle(event.title)
@@ -330,7 +440,10 @@ object SignalNotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon)
+        }
+        val notification = builder.build()
 
         val notifId = uniqueKey.hashCode() and 0x7FFFFFFF
         return notifySafely(context, notifId, notification)
@@ -364,9 +477,9 @@ object SignalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(context, CHANNEL_MONITOR_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_MONITOR_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setColor(0xFFF0B90B.toInt())
+            .setColor(COLOR_NEUTRAL_GRAY)
             .setContentTitle(titleText)
             .setContentText(statusText)
             .setOngoing(true)
@@ -374,7 +487,10 @@ object SignalNotificationHelper {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openPending)
             .addAction(0, "Stop Monitor", stopPending)
-            .build()
+        createDirectionLargeIcon(context, NotificationTone.NEUTRAL)?.let {
+            builder.setLargeIcon(it)
+        }
+        return builder.build()
     }
 
     private fun notifySafely(context: Context, id: Int, notification: Notification): Boolean {

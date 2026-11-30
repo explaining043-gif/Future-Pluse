@@ -441,17 +441,18 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         if (events.isEmpty()) return
         val alertEvents = events.map { notif ->
             SignalNotificationHelper.postTradeAlert(appContext, notif)
+            val mappedDir = when (SignalNotificationHelper.resolveToneForTradeEvent(notif)) {
+                SignalNotificationHelper.NotificationTone.BULLISH -> SignalDirection.LONG
+                SignalNotificationHelper.NotificationTone.BEARISH -> SignalDirection.SHORT
+                SignalNotificationHelper.NotificationTone.NEUTRAL -> SignalDirection.NEUTRAL
+            }
             val mapped = TriggeredAlertEvent(
                 id = notif.id,
                 symbol = notif.symbol,
                 timeframeCode = notif.timeframeCode,
                 title = notif.title,
                 message = notif.message,
-                directionName = if (notif.direction == TradeDirection.LONG) {
-                    SignalDirection.LONG.name
-                } else {
-                    SignalDirection.SHORT.name
-                },
+                directionName = mappedDir.name,
                 triggerPrice = notif.triggerPrice,
                 stopLoss = notif.stopLoss,
                 takeProfit1 = notif.tp1,
@@ -747,11 +748,19 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             }.getOrNull()
 
             val event = if (analysis != null) {
+                val haDecision = analysis.highAccuracy?.decision
                 val plan = analysis.tradePlan
-                val dirLabel = if (plan == null || analysis.direction == SignalDirection.NEUTRAL) {
+                val effectiveDirection = when {
+                    haDecision == com.example.model.HighAccuracyDecision.CONFIRMED_LONG -> SignalDirection.STRONG_LONG
+                    haDecision == com.example.model.HighAccuracyDecision.CONFIRMED_SHORT -> SignalDirection.STRONG_SHORT
+                    haDecision == com.example.model.HighAccuracyDecision.NO_TRADE -> SignalDirection.NEUTRAL
+                    plan == null -> SignalDirection.NEUTRAL
+                    else -> analysis.direction
+                }
+                val dirLabel = if (effectiveDirection == SignalDirection.NEUTRAL) {
                     "NO TRADE"
                 } else {
-                    analysis.direction.label
+                    effectiveDirection.label
                 }
                 TriggeredAlertEvent(
                     id = UUID.randomUUID().toString(),
@@ -759,7 +768,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     timeframeCode = analysis.timeframe.code,
                     title = "$dirLabel • ${analysis.symbol} (${analysis.timeframe.label}) • ${analysis.confidencePct}%",
                     message = "Live signal check at ${formatPrice(analysis.ticker.lastPrice)} — ${analysis.factors.firstOrNull()?.title ?: analysis.marketRegime}",
-                    directionName = analysis.direction.name,
+                    directionName = effectiveDirection.name,
                     triggerPrice = plan?.entryPrice ?: analysis.candles.lastOrNull()?.close ?: analysis.ticker.lastPrice,
                     stopLoss = plan?.stopLoss ?: 0.0,
                     takeProfit1 = plan?.takeProfit1 ?: 0.0,

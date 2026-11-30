@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.File
+import java.util.Base64
 
 plugins {
   alias(libs.plugins.android.application)
@@ -7,6 +9,73 @@ plugins {
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
 }
+
+fun parseDotEnvFile(file: File): Map<String, String> {
+  if (!file.isFile) return emptyMap()
+  val map = linkedMapOf<String, String>()
+  file.readLines(Charsets.UTF_8).forEach { rawLine ->
+    val line = rawLine.trim()
+    if (line.isEmpty() || line.startsWith("#")) return@forEach
+    val cleanLine = if (line.startsWith("export ")) line.removePrefix("export ").trim() else line
+    val eqIdx = cleanLine.indexOf('=')
+    if (eqIdx <= 0) return@forEach
+    val key = cleanLine.substring(0, eqIdx).trim()
+    val value = cleanLine.substring(eqIdx + 1).trim()
+    if (key.isNotEmpty()) {
+      map[key] = value
+    }
+  }
+  return map
+}
+
+fun cleanSecretValue(raw: String?): String {
+  var value = raw?.trim().orEmpty()
+  if ((value.startsWith("\"") && value.endsWith("\"") && value.length >= 2) ||
+    (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+  ) {
+    value = value.substring(1, value.length - 1).trim()
+  }
+  return value
+}
+
+fun isPlaceholderConfigValue(value: String): Boolean =
+  value.isBlank() || value.contains("YOUR_", ignoreCase = true)
+
+fun isSupabaseServiceRoleKey(key: String): Boolean {
+  val clean = key.trim()
+  if (clean.startsWith("sb_secret_", ignoreCase = true)) return true
+  val parts = clean.split('.')
+  if (parts.size == 3 && clean.startsWith("eyJ")) {
+    val payload = runCatching {
+      String(Base64.getUrlDecoder().decode(parts[1]), Charsets.UTF_8)
+    }.getOrNull().orEmpty()
+    if (Regex("\"role\"\\s*:\\s*\"service_role\"").containsMatchIn(payload)) {
+      return true
+    }
+  }
+  return false
+}
+
+fun escapeBuildConfigString(value: String): String =
+  value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+val dotEnvValues = parseDotEnvFile(rootProject.file(".env"))
+val exampleEnvValues = parseDotEnvFile(rootProject.file(".env.example"))
+
+fun resolveSupabaseConfigValue(key: String): String {
+  val candidates = listOf(
+    cleanSecretValue(dotEnvValues[key]),
+    cleanSecretValue(providers.environmentVariable(key).orNull),
+    cleanSecretValue(providers.gradleProperty(key).orNull)
+  )
+  return candidates.firstOrNull { !isPlaceholderConfigValue(it) }
+    ?: cleanSecretValue(exampleEnvValues[key])
+}
+
+val resolvedSupabaseUrl = resolveSupabaseConfigValue("SUPABASE_URL")
+val resolvedRawSupabaseAnonKey = resolveSupabaseConfigValue("SUPABASE_ANON_KEY")
+val supabaseServiceRoleBlocked = isSupabaseServiceRoleKey(resolvedRawSupabaseAnonKey)
+val safeSupabaseAnonKey = if (supabaseServiceRoleBlocked) "" else resolvedRawSupabaseAnonKey
 
 android {
   namespace = "com.example"
@@ -20,6 +89,9 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildConfigField("String", "SUPABASE_URL", "\"${escapeBuildConfigString(resolvedSupabaseUrl)}\"")
+    buildConfigField("String", "SUPABASE_ANON_KEY", "\"${escapeBuildConfigString(safeSupabaseAnonKey)}\"")
+    buildConfigField("boolean", "SUPABASE_SERVICE_ROLE_BLOCKED", supabaseServiceRoleBlocked.toString())
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -92,7 +164,7 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.addAll(listOf("FIREBASE_APPCHECK_DEBUG_TOKEN", "SUPABASE_URL", "SUPABASE_ANON_KEY"))
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -119,8 +191,8 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
-  implementation(libs.androidx.media3.exoplayer)
-  implementation(libs.androidx.media3.ui.compose)
+  // implementation(libs.androidx.media3.exoplayer)
+  // implementation(libs.androidx.media3.ui.compose)
   // implementation(libs.androidx.navigation.compose)
   // implementation(libs.androidx.room.ktx)
   // implementation(libs.androidx.room.runtime)

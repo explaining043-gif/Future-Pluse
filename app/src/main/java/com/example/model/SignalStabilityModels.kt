@@ -1,8 +1,5 @@
 package com.example.model
 
-import com.squareup.moshi.JsonClass
-
-@JsonClass(generateAdapter = true)
 data class PersistedSignalRecord(
     val signalId: String,
     val dedupeId: String,
@@ -42,7 +39,6 @@ data class PersistedSignalRecord(
     val modeName: String = AnalysisMode.HIGH_ACCURACY.name
 )
 
-@JsonClass(generateAdapter = true)
 data class PersistedSignalCooldown(
     val key: String,
     val symbol: String,
@@ -53,7 +49,6 @@ data class PersistedSignalCooldown(
     val isCooldownActive: Boolean = true
 )
 
-@JsonClass(generateAdapter = true)
 data class PersistedSignalStabilitySnapshot(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val revision: Long = 0L,

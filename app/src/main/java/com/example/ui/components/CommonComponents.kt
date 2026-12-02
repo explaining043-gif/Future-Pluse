@@ -46,6 +46,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,11 +56,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.model.PerpContractInfo
 import com.example.model.SignalDirection
 import com.example.ui.theme.BadgeShape
@@ -77,6 +83,7 @@ import com.example.ui.theme.InfoCyanContainer
 import com.example.ui.theme.MonoCaption
 import com.example.ui.theme.MonoMetric
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.OrangeEma
 import com.example.ui.theme.PillShape
 import com.example.ui.theme.SegControlShape
 import com.example.ui.theme.SegItemShape
@@ -87,6 +94,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TileShape
+import com.example.ui.theme.VioletSignal
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -135,6 +143,114 @@ fun splitPerpSymbol(symbol: String): Pair<String, String> {
         symbol.endsWith("USDT") -> symbol.removeSuffix("USDT") to "USDT"
         symbol.endsWith("USDC") -> symbol.removeSuffix("USDC") to "USDC"
         else -> symbol to "PERP"
+    }
+}
+
+private val NUMERIC_PREFIX_REGEX = Regex("^(1000000|100000|10000|1000)")
+
+private val COIN_BADGE_COLORS = listOf(
+    BinanceGold,
+    InfoCyan,
+    BullEmerald,
+    VioletSignal,
+    OrangeEma
+)
+
+fun extractBaseCoinSymbol(pairSymbol: String): String {
+    var coin = pairSymbol.trim().uppercase(Locale.US)
+    for (quote in listOf("USDT", "USDC", "BUSD")) {
+        if (coin.endsWith(quote) && coin.length > quote.length) {
+            coin = coin.removeSuffix(quote)
+            break
+        }
+    }
+    coin = coin.trimEnd('/', '-', '_', ' ')
+    val stripped = coin.replaceFirst(NUMERIC_PREFIX_REGEX, "")
+    if (stripped.isNotEmpty()) {
+        coin = stripped
+    }
+    return coin
+}
+
+fun buildCryptoIconFallbackUrls(pairSymbol: String): List<String> {
+    val upper = extractBaseCoinSymbol(pairSymbol)
+    if (upper.isBlank()) return emptyList()
+    val lower = upper.lowercase(Locale.US)
+    return listOf(
+        "https://bin.bnbstatic.com/static/assets/logos/$upper.png",
+        "https://assets.coincap.io/assets/icons/$lower@2x.png",
+        "https://raw.githubusercontent.com/spothq/cryptocurrency-icons/master/128/color/$lower.png"
+    )
+}
+
+@Composable
+fun CoinLogo(
+    symbol: String,
+    size: Dp = 24.dp,
+    modifier: Modifier = Modifier
+) {
+    val baseUpper = remember(symbol) { extractBaseCoinSymbol(symbol) }
+    val fallbackUrls = remember(baseUpper) { buildCryptoIconFallbackUrls(baseUpper) }
+    var attemptIndex by remember(baseUpper) { mutableIntStateOf(0) }
+    val context = LocalContext.current
+
+    if (attemptIndex < fallbackUrls.size) {
+        val currentUrl = fallbackUrls[attemptIndex]
+        val imageRequest = remember(currentUrl, context) {
+            ImageRequest.Builder(context)
+                .data(currentUrl)
+                .crossfade(true)
+                .build()
+        }
+
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = "${baseUpper.ifBlank { "Crypto" }} logo",
+            contentScale = ContentScale.Crop,
+            onError = {
+                if (attemptIndex < fallbackUrls.size) {
+                    attemptIndex += 1
+                }
+            },
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(TerminalSurfaceHigh)
+                .border(0.75.dp, TerminalBorder.copy(alpha = 0.7f), CircleShape)
+        )
+    } else {
+        val badgeText = remember(baseUpper) {
+            baseUpper.take(3).ifBlank { "?" }
+        }
+        val accent = remember(baseUpper) {
+            val hash = abs(baseUpper.hashCode())
+            COIN_BADGE_COLORS[hash % COIN_BADGE_COLORS.size]
+        }
+        val fontSize = when {
+            badgeText.length <= 2 -> 9.sp
+            else -> 7.5.sp
+        }
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.16f))
+                .border(0.75.dp, accent.copy(alpha = 0.42f), CircleShape)
+        ) {
+            Text(
+                text = badgeText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.2).sp
+                ),
+                color = accent,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 
@@ -700,13 +816,22 @@ fun PairPickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = contract.baseAsset,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = TextPrimary
-                                    )
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CoinLogo(
+                                    symbol = contract.symbol,
+                                    size = 24.dp
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = contract.baseAsset,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = TextPrimary
+                                        )
                                     Surface(
                                         color = TerminalSurfaceHigh,
                                         border = BorderStroke(1.dp, TerminalBorder),
@@ -723,16 +848,17 @@ fun PairPickerSheet(
                                 }
                                 if (contract.quoteVolume24h > 0.0) {
                                     Spacer(modifier = Modifier.height(3.dp))
-                                    Text(
-                                        text = buildString {
-                                            append("Vol ${formatCompactUsd(contract.quoteVolume24h)}")
-                                            contract.fundingRate?.let { fr ->
-                                                append("  •  FR ${String.format(Locale.US, "%.4f", fr * 100)}%")
-                                            }
-                                        },
-                                        style = MonoCaption,
-                                        color = TextMuted
-                                    )
+                                        Text(
+                                            text = buildString {
+                                                append("Vol ${formatCompactUsd(contract.quoteVolume24h)}")
+                                                contract.fundingRate?.let { fr ->
+                                                    append("  •  FR ${String.format(Locale.US, "%.4f", fr * 100)}%")
+                                                }
+                                            },
+                                            style = MonoCaption,
+                                            color = TextMuted
+                                        )
+                                    }
                                 }
                             }
 

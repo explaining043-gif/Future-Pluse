@@ -254,6 +254,11 @@ fun FuturesPulseApp(
     val fcmSyncState by viewModel.fcmSyncState.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
+    val latestCloudCycle by viewModel.latestCloudCycle.collectAsStateWithLifecycle()
+    val cloudSymbols by viewModel.cloudSymbols.collectAsStateWithLifecycle()
+    val cloudSignals by viewModel.cloudSignals.collectAsStateWithLifecycle()
+    val isCloudScannerLoading by viewModel.isCloudScannerLoading.collectAsStateWithLifecycle()
+    val cloudScannerError by viewModel.cloudScannerError.collectAsStateWithLifecycle()
     val activeLiveTradesCount = remember(trackedTrades) {
         trackedTrades.count { it.lifecycleState.isLiveTrackable && !it.isPaused }
     }
@@ -488,7 +493,13 @@ fun FuturesPulseApp(
                             },
                             onAddPair = viewModel::addSymbolToWatchlist,
                             onAddAllPerps = viewModel::addAllPerpsToWatchlist,
-                            onRemovePair = viewModel::removeSymbolFromWatchlist
+                            onRemovePair = viewModel::removeSymbolFromWatchlist,
+                            latestCloudCycle = latestCloudCycle,
+                            cloudSymbols = cloudSymbols,
+                            cloudSignals = cloudSignals,
+                            isCloudScannerLoading = isCloudScannerLoading,
+                            cloudScannerError = cloudScannerError,
+                            onRefreshCloudScanner = viewModel::refreshCloudScanner
                         )
 
                         BotDestination.ALERTS -> AlertsScreen(
@@ -500,6 +511,11 @@ fun FuturesPulseApp(
                             tradeNotifPrefs = tradeNotifPrefs,
                             fcmSyncState = fcmSyncState,
                             alertDiagnostics = alertDiagnostics,
+                            cloudSignals = cloudSignals,
+                            latestCloudCycle = latestCloudCycle,
+                            isCloudScannerLoading = isCloudScannerLoading,
+                            cloudScannerError = cloudScannerError,
+                            onRefreshCloudScanner = viewModel::refreshCloudScanner,
                             onUpdateAlertPrefs = viewModel::updateAlertPreferences,
                             onUpdateTradeNotifPrefs = viewModel::updateTradeNotificationPreferences,
                             onToggleBackgroundMonitor = viewModel::toggleBackgroundMonitor,

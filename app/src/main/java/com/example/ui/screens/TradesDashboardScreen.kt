@@ -71,6 +71,7 @@ import com.example.model.TradeLifecycleState
 import com.example.model.TradeMetricsSnapshot
 import com.example.model.TradeNotificationPreferences
 import com.example.model.TrendReversalAnalysis
+import com.example.ui.components.CoinLogo
 import com.example.ui.components.V2Badge
 import com.example.ui.components.V2RecessedTile
 import com.example.ui.components.formatCompactUsd
@@ -644,6 +645,10 @@ private fun TrackedTradeDashboardCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
+                    CoinLogo(
+                        symbol = trade.originalSignal.symbol,
+                        size = 24.dp
+                    )
                     Text(
                         text = "$base/$quote",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),

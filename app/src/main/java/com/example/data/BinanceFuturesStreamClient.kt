@@ -9,7 +9,6 @@ import com.example.model.OrderBookSnapshot
 import com.example.model.Timeframe
 import com.example.model.TrackingConnectionStatus
 import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.CoroutineScope
@@ -34,7 +33,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
-@JsonClass(generateAdapter = true)
 internal data class WsKlinePayloadDto(
     @Json(name = "t") val openTime: Long? = null,
     @Json(name = "T") val closeTime: Long? = null,
@@ -50,7 +48,6 @@ internal data class WsKlinePayloadDto(
     @Json(name = "x") val isClosed: Boolean? = null
 )
 
-@JsonClass(generateAdapter = true)
 internal data class WsStreamEnvelopeDto(
     @Json(name = "stream") val stream: String? = null,
     @Json(name = "data") val data: WsStreamPayloadDto? = null,
@@ -69,7 +66,6 @@ internal data class WsStreamEnvelopeDto(
     @Json(name = "k") val kline: WsKlinePayloadDto? = null
 )
 
-@JsonClass(generateAdapter = true)
 internal data class WsStreamPayloadDto(
     @Json(name = "e") val eventType: String? = null,
     @Json(name = "E") val eventTime: Long? = null,

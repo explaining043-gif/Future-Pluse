@@ -203,6 +203,10 @@ private fun TrackedTradeRow(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 modifier = Modifier.weight(1f)
             ) {
+                CoinLogo(
+                    symbol = trade.originalSignal.symbol,
+                    size = 24.dp
+                )
                 Text(
                     text = "$base/$quote",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),

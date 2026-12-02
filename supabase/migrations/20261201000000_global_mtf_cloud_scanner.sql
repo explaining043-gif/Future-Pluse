@@ -1,4 +1,4 @@
--- FuturesPulse Global MTF Cloud Scanner Migration
+-- FuturesPulse Global MTF Cloud Scanner Migration (Hardened & Secure)
 -- Tables: scanner_cycles, scanner_symbols, scanner_tf_state, scanner_batches, trading_signals, signal_notification_logs, scanner_execution_logs
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -54,13 +54,14 @@ CREATE TABLE IF NOT EXISTS public.scanner_tf_state (
     PRIMARY KEY (symbol, timeframe_code)
 );
 
--- 4. scanner_batches: DB-backed atomic work queue for workers
+-- 4. scanner_batches: DB-backed atomic work queue for workers with retry bounds
 CREATE TABLE IF NOT EXISTS public.scanner_batches (
     batch_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     cycle_id UUID NOT NULL REFERENCES public.scanner_cycles(cycle_id) ON DELETE CASCADE,
     symbols TEXT[] NOT NULL,
     status TEXT NOT NULL DEFAULT 'QUEUED', -- QUEUED, CLAIMED, COMPLETED, FAILED
     retry_count INTEGER NOT NULL DEFAULT 0,
+    max_retries INTEGER NOT NULL DEFAULT 3,
     locked_until TIMESTAMPTZ,
     worker_id TEXT,
     error_message TEXT,
@@ -90,7 +91,7 @@ CREATE TABLE IF NOT EXISTS public.trading_signals (
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- 6. signal_notification_logs: Audit trail for FCM push deliveries
+-- 6. signal_notification_logs: Audit trail for FCM push deliveries (Strictly private)
 CREATE TABLE IF NOT EXISTS public.signal_notification_logs (
     notification_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     signal_id UUID NOT NULL REFERENCES public.trading_signals(signal_id) ON DELETE CASCADE,
@@ -117,7 +118,7 @@ CREATE INDEX IF NOT EXISTS idx_scanner_batches_status ON public.scanner_batches(
 CREATE INDEX IF NOT EXISTS idx_trading_signals_created ON public.trading_signals(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_signal_notif_pending ON public.signal_notification_logs(status) WHERE status = 'PENDING';
 
--- RLS Policies
+-- RLS Policies (Safe against duplicate execution)
 ALTER TABLE public.scanner_cycles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.scanner_symbols ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.scanner_tf_state ENABLE ROW LEVEL SECURITY;
@@ -126,8 +127,181 @@ ALTER TABLE public.trading_signals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.signal_notification_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.scanner_execution_logs ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Allow public read access on scanner cycles" ON public.scanner_cycles FOR SELECT USING (true);
-CREATE POLICY "Allow public read access on scanner symbols" ON public.scanner_symbols FOR SELECT USING (true);
-CREATE POLICY "Allow public read access on scanner tf state" ON public.scanner_tf_state FOR SELECT USING (true);
-CREATE POLICY "Allow public read access on trading signals" ON public.trading_signals FOR SELECT USING (true);
-CREATE POLICY "Allow public read access on signal notification logs" ON public.signal_notification_logs FOR SELECT USING (true);
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow public read access on scanner cycles') THEN
+        CREATE POLICY "Allow public read access on scanner cycles" ON public.scanner_cycles FOR SELECT USING (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow public read access on scanner symbols') THEN
+        CREATE POLICY "Allow public read access on scanner symbols" ON public.scanner_symbols FOR SELECT USING (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow public read access on scanner tf state') THEN
+        CREATE POLICY "Allow public read access on scanner tf state" ON public.scanner_tf_state FOR SELECT USING (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow public read access on trading signals') THEN
+        CREATE POLICY "Allow public read access on trading signals" ON public.trading_signals FOR SELECT USING (true);
+    END IF;
+    -- NOTE: signal_notification_logs has NO public read or public select policy (strictly private).
+
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow service role full access on scanner cycles') THEN
+        CREATE POLICY "Allow service role full access on scanner cycles" ON public.scanner_cycles USING (auth.role() = 'service_role');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow service role full access on scanner symbols') THEN
+        CREATE POLICY "Allow service role full access on scanner symbols" ON public.scanner_symbols USING (auth.role() = 'service_role');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow service role full access on scanner tf state') THEN
+        CREATE POLICY "Allow service role full access on scanner tf state" ON public.scanner_tf_state USING (auth.role() = 'service_role');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow service role full access on scanner batches') THEN
+        CREATE POLICY "Allow service role full access on scanner batches" ON public.scanner_batches USING (auth.role() = 'service_role');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow service role full access on trading signals') THEN
+        CREATE POLICY "Allow service role full access on trading signals" ON public.trading_signals USING (auth.role() = 'service_role');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow service role full access on signal notification logs') THEN
+        CREATE POLICY "Allow service role full access on signal notification logs" ON public.signal_notification_logs USING (auth.role() = 'service_role');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow service role full access on scanner execution logs') THEN
+        CREATE POLICY "Allow service role full access on scanner execution logs" ON public.scanner_execution_logs USING (auth.role() = 'service_role');
+    END IF;
+END $$;
+
+-- 8. Stored Procedure: claim_scanner_batch (Atomic worker lease with retry limits & explicit search_path)
+CREATE OR REPLACE FUNCTION public.claim_scanner_batch(
+    p_worker_id TEXT,
+    p_lease_seconds INTEGER DEFAULT 90
+)
+RETURNS TABLE (
+    batch_id UUID,
+    cycle_id UUID,
+    symbols TEXT[],
+    retry_count INTEGER
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_batch_id UUID;
+    v_cycle_id UUID;
+    v_symbols TEXT[];
+    v_retry_count INTEGER;
+BEGIN
+    SELECT sb.batch_id, sb.cycle_id, sb.symbols, sb.retry_count
+    INTO v_batch_id, v_cycle_id, v_symbols, v_retry_count
+    FROM public.scanner_batches sb
+    WHERE (sb.status = 'QUEUED' OR (sb.status = 'CLAIMED' AND sb.locked_until < timezone('utc'::text, now())))
+      AND sb.retry_count < sb.max_retries
+    ORDER BY sb.created_at ASC
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1;
+
+    IF v_batch_id IS NOT NULL THEN
+        UPDATE public.scanner_batches
+        SET status = 'CLAIMED',
+            worker_id = p_worker_id,
+            locked_until = timezone('utc'::text, now()) + (p_lease_seconds || ' seconds')::INTERVAL,
+            retry_count = v_retry_count + 1,
+            updated_at = timezone('utc'::text, now())
+        WHERE public.scanner_batches.batch_id = v_batch_id;
+
+        RETURN QUERY SELECT v_batch_id, v_cycle_id, v_symbols, v_retry_count;
+    END IF;
+
+    -- Also mark expired un-retryable batches as FAILED
+    UPDATE public.scanner_batches
+    SET status = 'FAILED',
+        error_message = 'Max retries exceeded or lease abandoned',
+        updated_at = timezone('utc'::text, now())
+    WHERE status = 'CLAIMED'
+      AND locked_until < timezone('utc'::text, now())
+      AND retry_count >= max_retries;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.claim_scanner_batch(TEXT, INTEGER) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.claim_scanner_batch(TEXT, INTEGER) TO service_role;
+
+-- 9. Stored Procedure: complete_scanner_batch (Idempotent, robust cycle status transition)
+CREATE OR REPLACE FUNCTION public.complete_scanner_batch(
+    p_batch_id UUID,
+    p_success_count INTEGER,
+    p_failed_count INTEGER,
+    p_error_message TEXT DEFAULT NULL
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_cycle_id UUID;
+    v_old_status TEXT;
+    v_active_batches INTEGER;
+    v_failed_batches INTEGER;
+    v_cycle_status TEXT;
+BEGIN
+    -- Atomically fetch and lock the batch
+    SELECT cycle_id, status INTO v_cycle_id, v_old_status
+    FROM public.scanner_batches
+    WHERE batch_id = p_batch_id
+    FOR UPDATE;
+
+    IF v_cycle_id IS NULL THEN
+        RETURN;
+    END IF;
+
+    -- Idempotency check: if already COMPLETED or FAILED, do not re-apply counters
+    IF v_old_status IN ('COMPLETED', 'FAILED') THEN
+        RETURN;
+    END IF;
+
+    -- Update batch status
+    UPDATE public.scanner_batches
+    SET status = CASE WHEN p_failed_count > 0 AND p_success_count = 0 THEN 'FAILED' ELSE 'COMPLETED' END,
+        error_message = p_error_message,
+        updated_at = timezone('utc'::text, now())
+    WHERE batch_id = p_batch_id;
+
+    -- Update cycle cumulative counters
+    UPDATE public.scanner_cycles
+    SET completed_symbols = completed_symbols + p_success_count,
+        failed_symbols = failed_symbols + p_failed_count
+    WHERE cycle_id = v_cycle_id;
+
+    -- Check remaining active batches
+    SELECT COUNT(*), COUNT(*) FILTER (WHERE status = 'FAILED')
+    INTO v_active_batches, v_failed_batches
+    FROM public.scanner_batches
+    WHERE cycle_id = v_cycle_id AND status IN ('QUEUED', 'CLAIMED');
+
+    IF v_active_batches = 0 THEN
+        -- If ANY batch failed, the entire cycle MUST be marked FAILED. Otherwise COMPLETED.
+        SELECT COUNT(*) INTO v_failed_batches
+        FROM public.scanner_batches
+        WHERE cycle_id = v_cycle_id AND status = 'FAILED';
+
+        v_cycle_status := CASE WHEN v_failed_batches > 0 THEN 'FAILED' ELSE 'COMPLETED' END;
+
+        UPDATE public.scanner_cycles
+        SET status = v_cycle_status,
+            completed_at = timezone('utc'::text, now())
+        WHERE cycle_id = v_cycle_id;
+    END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.complete_scanner_batch(UUID, INTEGER, INTEGER, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.complete_scanner_batch(UUID, INTEGER, INTEGER, TEXT) TO service_role;
+
+-- 10. Secure pg_cron Scheduling Configuration (Commented out / Inactive by default for $0 safety)
+-- Requires Supabase pg_net and pg_cron extensions, plus Vault / app settings configuration.
+-- SELECT cron.schedule('futurespulse-scanner-5m', '*/5 * * * *', $$
+--     SELECT net.http_post(
+--         url := current_setting('app.settings.supabase_url', true) || '/functions/v1/scanner-dispatcher',
+--         headers := jsonb_build_object(
+--             'Content-Type', 'application/json',
+--             'Authorization', 'Bearer ' || current_setting('app.settings.service_role_key', true)
+--         ),
+--         body := '{}'::jsonb
+--     );
+-- $$);

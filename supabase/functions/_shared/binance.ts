@@ -1,4 +1,4 @@
-import { Candle } from "./indicators.ts";
+import type { Candle } from "./indicators.ts";
 
 export interface PerpContract {
     symbol: string;
@@ -12,24 +12,27 @@ export interface PerpContract {
 }
 
 export async function fetchBinanceUsdtPerps(): Promise<PerpContract[]> {
-    const infoResp = await fetch("https://fapi.binance.com/fapi/v1/exchangeInfo");
+    const [infoResp, tickerResp, premResp] = await Promise.all([
+        fetch("https://fapi.binance.com/fapi/v1/exchangeInfo", { signal: AbortSignal.timeout(12000) }),
+        fetch("https://fapi.binance.com/fapi/v1/ticker/24hr", { signal: AbortSignal.timeout(12000) }),
+        fetch("https://fapi.binance.com/fapi/v1/premiumIndex", { signal: AbortSignal.timeout(12000) })
+    ]);
+
     if (!infoResp.ok) throw new Error(`Binance exchangeInfo failed: ${infoResp.status}`);
-    const infoData = await infoResp.json();
-
-    const tickerResp = await fetch("https://fapi.binance.com/fapi/v1/ticker/24hr");
     if (!tickerResp.ok) throw new Error(`Binance tickers failed: ${tickerResp.status}`);
-    const tickerData = await tickerResp.json();
-    const tickerMap = new Map(tickerData.map((t: any) => [t.symbol, t]));
 
-    const premResp = await fetch("https://fapi.binance.com/fapi/v1/premiumIndex");
+    const infoData = await infoResp.json();
+    const tickerData = await tickerResp.json();
+    const tickerMap = new Map<string, any>(tickerData.map((t: any) => [t.symbol, t]));
+
     const premData = premResp.ok ? await premResp.json() : [];
-    const premMap = new Map(premData.map((p: any) => [p.symbol, p]));
+    const premMap = new Map<string, any>(premData.map((p: any) => [p.symbol, p]));
 
     const results: PerpContract[] = [];
     for (const sym of infoData.symbols || []) {
         if (sym.status === "TRADING" && sym.contractType === "PERPETUAL" && sym.quoteAsset === "USDT") {
-            const t = tickerMap.get(sym.symbol) as any;
-            const p = premMap.get(sym.symbol) as any;
+            const t = tickerMap.get(sym.symbol);
+            const p = premMap.get(sym.symbol);
             results.push({
                 symbol: sym.symbol,
                 baseAsset: sym.baseAsset,
@@ -45,17 +48,27 @@ export async function fetchBinanceUsdtPerps(): Promise<PerpContract[]> {
     return results.sort((a, b) => b.quoteVolume24h - a.quoteVolume24h);
 }
 
-export async function fetchBinanceKlines(symbol: string, interval: string, limit = 250): Promise<Candle[]> {
-    const url = `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
-    const resp = await fetch(url);
+export async function fetchBinanceKlines(
+    symbol: string,
+    interval: string,
+    limit = 250,
+    attempt = 0
+): Promise<Candle[]> {
+    const url = `https://fapi.binance.com/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
     if (!resp.ok) {
-        if (resp.status === 429 || resp.status === 418) {
-            await new Promise(r => setTimeout(r, 2000));
-            return fetchBinanceKlines(symbol, interval, limit);
+        if ((resp.status === 429 || resp.status === 418 || resp.status >= 500) && attempt < 2) {
+            const retryAfterSec = Number(resp.headers.get("Retry-After") ?? "0");
+            const delayMs = retryAfterSec > 0 ? Math.min(retryAfterSec * 1000, 5000) : 1200 * (attempt + 1);
+            await new Promise((r) => setTimeout(r, delayMs));
+            return fetchBinanceKlines(symbol, interval, limit, attempt + 1);
         }
         throw new Error(`Binance klines failed for ${symbol} (${interval}): ${resp.status}`);
     }
     const raw = await resp.json();
+    if (!Array.isArray(raw)) {
+        throw new Error(`Binance klines invalid payload for ${symbol} (${interval})`);
+    }
     return raw.map((row: any[]) => ({
         openTime: Number(row[0]),
         open: parseFloat(row[1]),

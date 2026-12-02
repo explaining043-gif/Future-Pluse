@@ -1,14 +1,12 @@
 package com.example.data
 
 import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Query
 
-@JsonClass(generateAdapter = true)
 data class SupabaseFcmTokenUpsertDto(
     @Json(name = "device_id") val deviceId: String,
     @Json(name = "user_id") val userId: String? = null,

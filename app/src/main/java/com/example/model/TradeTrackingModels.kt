@@ -1,7 +1,5 @@
 package com.example.model
 
-import com.squareup.moshi.JsonClass
-
 enum class TradeDirection(val label: String) {
     LONG("LONG"),
     SHORT("SHORT")
@@ -71,7 +69,6 @@ enum class TradeAlertType(val label: String, val description: String) {
     TRACKING_RESTORED("Tracking Restored", "Fires when live market feed reconnects cleanly")
 }
 
-@JsonClass(generateAdapter = true)
 data class ContractSpecification(
     val tickSize: Double = 0.01,
     val stepSize: Double = 0.001,
@@ -79,7 +76,6 @@ data class ContractSpecification(
     val contractMultiplier: Double = 1.0
 )
 
-@JsonClass(generateAdapter = true)
 data class OriginalSignalSnapshot(
     val signalId: String,
     val symbol: String,
@@ -98,7 +94,6 @@ data class OriginalSignalSnapshot(
     val sourceModeLabel: String
 )
 
-@JsonClass(generateAdapter = true)
 data class PartialExitRecord(
     val id: String,
     val milestone: String,
@@ -110,7 +105,6 @@ data class PartialExitRecord(
     val note: String
 )
 
-@JsonClass(generateAdapter = true)
 data class TradeEventRecord(
     val id: String,
     val eventType: String,
@@ -121,7 +115,6 @@ data class TradeEventRecord(
     val timestampMillis: Long
 )
 
-@JsonClass(generateAdapter = true)
 data class TradeNotificationPreferences(
     val approachingThresholdPct: Double = 10.0,
     val useMarkPriceForStopLoss: Boolean = true,
@@ -131,7 +124,6 @@ data class TradeNotificationPreferences(
     fun isEnabled(type: TradeAlertType): Boolean = type.name in enabledAlertTypes
 }
 
-@JsonClass(generateAdapter = true)
 data class TrackedTradeRecord(
     val tradeId: String,
     val originalSignal: OriginalSignalSnapshot,

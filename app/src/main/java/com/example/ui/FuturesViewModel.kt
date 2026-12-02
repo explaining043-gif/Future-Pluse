@@ -218,6 +218,22 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private val _backupStatusMessage = MutableStateFlow<String?>(null)
     val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
 
+    private val cloudScannerRepo = com.example.data.CloudScannerRepository(application)
+    private val _latestCloudCycle = MutableStateFlow<com.example.model.CloudScannerCycleDto?>(null)
+    val latestCloudCycle: StateFlow<com.example.model.CloudScannerCycleDto?> = _latestCloudCycle.asStateFlow()
+
+    private val _cloudSymbols = MutableStateFlow<List<com.example.model.CloudScannerSymbolDto>>(emptyList())
+    val cloudSymbols: StateFlow<List<com.example.model.CloudScannerSymbolDto>> = _cloudSymbols.asStateFlow()
+
+    private val _cloudSignals = MutableStateFlow<List<com.example.model.CloudTradingSignalDto>>(emptyList())
+    val cloudSignals: StateFlow<List<com.example.model.CloudTradingSignalDto>> = _cloudSignals.asStateFlow()
+
+    private val _isCloudScannerLoading = MutableStateFlow(false)
+    val isCloudScannerLoading: StateFlow<Boolean> = _isCloudScannerLoading.asStateFlow()
+
+    private val _cloudScannerError = MutableStateFlow<String?>(cloudScannerRepo.currentConfigurationError())
+    val cloudScannerError: StateFlow<String?> = _cloudScannerError.asStateFlow()
+
     private val _notificationTabRequests = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val notificationTabRequests: SharedFlow<String> = _notificationTabRequests.asSharedFlow()
 
@@ -272,6 +288,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             repository.ensureStabilityRestored()
             refreshActiveChart(showLoading = true)
             scanCurrentUniverse()
+            refreshCloudScanner()
             startAutoRefreshLoop()
             startTradeTrackingLoop()
 
@@ -582,6 +599,18 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
             }
+        }
+    }
+
+    fun refreshCloudScanner() {
+        viewModelScope.launch {
+            _isCloudScannerLoading.value = true
+            val result = cloudScannerRepo.fetchAllCloudState()
+            _latestCloudCycle.value = result.latestCycle
+            _cloudSymbols.value = result.symbols
+            _cloudSignals.value = result.signals
+            _cloudScannerError.value = result.errorMessage
+            _isCloudScannerLoading.value = false
         }
     }
 

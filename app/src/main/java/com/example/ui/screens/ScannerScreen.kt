@@ -26,12 +26,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -52,6 +56,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -59,9 +64,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.model.AnalysisMode
 import com.example.model.BotConfig
 import com.example.model.ChartAnalysis
+import com.example.model.CloudScannerCycleDto
+import com.example.model.CloudScannerSymbolDto
+import com.example.model.CloudTradingSignalDto
 import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
 import com.example.model.MarketFeedSource
@@ -71,6 +80,7 @@ import com.example.model.ScannerSort
 import com.example.model.ScannerUniverse
 import com.example.model.SignalDirection
 import com.example.ui.ScannerUiState
+import com.example.ui.components.CoinLogo
 import com.example.ui.components.PairPickerSheet
 import com.example.ui.components.SignalBadge
 import com.example.ui.components.V2Badge
@@ -115,6 +125,12 @@ fun ScannerScreen(
     onAddPair: (String) -> Unit,
     onAddAllPerps: () -> Unit,
     onRemovePair: (String) -> Unit,
+    latestCloudCycle: CloudScannerCycleDto? = null,
+    cloudSymbols: List<CloudScannerSymbolDto> = emptyList(),
+    cloudSignals: List<CloudTradingSignalDto> = emptyList(),
+    isCloudScannerLoading: Boolean = false,
+    cloudScannerError: String? = null,
+    onRefreshCloudScanner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAddPairSheet by remember { mutableStateOf(false) }
@@ -399,34 +415,48 @@ fun ScannerScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            if (displayed.isEmpty() && !scannerState.isScanning) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.Radar,
-                            contentDescription = null,
-                            tint = TextMuted,
-                            modifier = Modifier.size(42.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = scannerState.errorMessage ?: "No setups match the current filter.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary
-                        )
-                    }
+            LazyColumn(
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(key = "cloud_scanner_overview", contentType = "cloud_scanner_overview") {
+                    CloudScannerOverviewCard(
+                        latestCycle = latestCloudCycle,
+                        cloudSymbolsCount = cloudSymbols.size,
+                        cloudSignals = cloudSignals,
+                        isLoading = isCloudScannerLoading,
+                        errorMessage = cloudScannerError,
+                        onRefresh = onRefreshCloudScanner,
+                        onOpenChart = onOpenChart
+                    )
                 }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
+
+                if (displayed.isEmpty() && !scannerState.isScanning) {
+                    item(key = "scanner_empty_state", contentType = "empty_state") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp, horizontal = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Default.Radar,
+                                    contentDescription = null,
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(42.dp)
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = scannerState.errorMessage ?: "No setups match the current filter.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                } else {
                     items(
                         items = displayed,
                         key = { it.symbol },
@@ -508,19 +538,28 @@ private fun ScannerSignalCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                    Text(
-                        text = buildAnnotatedString {
-                            withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Bold)) {
-                                append(base)
-                            }
-                            withStyle(SpanStyle(color = TextSecondary, fontWeight = FontWeight.Medium)) {
-                                append(" /$quote")
-                            }
-                        },
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CoinLogo(
+                            symbol = analysis.symbol,
+                            size = 24.dp
+                        )
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Bold)) {
+                                    append(base)
+                                }
+                                withStyle(SpanStyle(color = TextSecondary, fontWeight = FontWeight.Medium)) {
+                                    append(" /$quote")
+                                }
+                            },
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "${formatPrice(ticker.lastPrice)}  ·  ${if (isUp24h) "+" else ""}${String.format(Locale.US, "%.2f", ticker.priceChangePercent24h)}%",
@@ -821,3 +860,207 @@ private fun MiniSparkline(
         drawCircle(color = lineColor, radius = 3.2f, center = Offset(size.width, lastY))
     }
 }
+
+@Composable
+private fun CloudScannerOverviewCard(
+    latestCycle: CloudScannerCycleDto?,
+    cloudSymbolsCount: Int,
+    cloudSignals: List<CloudTradingSignalDto>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRefresh: () -> Unit,
+    onOpenChart: (String) -> Unit
+) {
+    val hasConfigBlock = errorMessage?.contains("SUPABASE_ANON_KEY", ignoreCase = true) == true ||
+        errorMessage?.contains("not configured", ignoreCase = true) == true
+    val status = when {
+        hasConfigBlock -> "CONFIG"
+        errorMessage != null && latestCycle == null -> "OFFLINE"
+        latestCycle != null -> latestCycle.status.uppercase(Locale.US)
+        isLoading -> "SYNCING"
+        else -> "IDLE"
+    }
+    val statusColor = when (status) {
+        "COMPLETED" -> BullEmerald
+        "PROCESSING", "SYNCING" -> BinanceGold
+        "FAILED", "CONFIG", "OFFLINE" -> BearCrimson
+        else -> InfoCyan
+    }
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, if (hasConfigBlock) BearCrimson.copy(alpha = 0.55f) else TerminalBorder),
+        shape = CardShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("cloud_scanner_card")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CloudDone,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.cloud_scanner_title),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            V2Badge(
+                                text = status,
+                                fgColor = statusColor,
+                                bgColor = statusColor.copy(alpha = 0.14f),
+                                borderColor = statusColor.copy(alpha = 0.45f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        val summary = when {
+                            errorMessage != null -> errorMessage
+                            latestCycle != null -> buildString {
+                                append("${latestCycle.completedSymbols}/${latestCycle.totalSymbols} perps")
+                                if (latestCycle.failedSymbols > 0) append(" • ${latestCycle.failedSymbols} failed")
+                                append(" • ${cloudSignals.size} confirmed")
+                            }
+                            cloudSymbolsCount > 0 -> "$cloudSymbolsCount perps synced • ${cloudSignals.size} confirmed"
+                            else -> stringResource(R.string.cloud_scanner_no_cycle)
+                        }
+                        Text(
+                            text = summary,
+                            style = MonoCaption.copy(fontSize = 11.sp),
+                            color = if (errorMessage != null) BearCrimson else TextSecondary,
+                            maxLines = if (errorMessage != null) 4 else 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("refresh_cloud_scanner_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = stringResource(R.string.cloud_scanner_refresh_desc),
+                        tint = BinanceGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (isLoading || (latestCycle?.status == "PROCESSING" && latestCycle.totalSymbols > 0)) {
+                Spacer(modifier = Modifier.height(8.dp))
+                if (latestCycle != null && latestCycle.totalSymbols > 0 && latestCycle.status == "PROCESSING") {
+                    val progress = (latestCycle.completedSymbols.toFloat() / latestCycle.totalSymbols.toFloat())
+                        .coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        color = BinanceGold,
+                        trackColor = TerminalSurfaceHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = BinanceGold,
+                        trackColor = TerminalSurfaceHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                    )
+                }
+            }
+
+            if (cloudSignals.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+                Spacer(modifier = Modifier.height(8.dp))
+                cloudSignals.take(4).forEachIndexed { idx, sig ->
+                    val isLong = sig.direction.contains("LONG", ignoreCase = true)
+                    val dirColor = if (isLong) BullEmerald else BearCrimson
+                    val (base, quote) = splitPerpSymbol(sig.symbol)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(TileShape)
+                            .clickable { onOpenChart(sig.symbol) }
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                            .testTag("cloud_signal_row_${sig.symbol}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CoinLogo(
+                                    symbol = sig.symbol,
+                                    size = 24.dp
+                                )
+                                Text(
+                                    text = "$base/$quote",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TextPrimary,
+                                    maxLines = 1
+                                )
+                                V2Badge(
+                                    text = if (isLong) "LONG" else "SHORT",
+                                    fgColor = dirColor,
+                                    bgColor = dirColor.copy(alpha = 0.14f),
+                                    borderColor = dirColor.copy(alpha = 0.45f)
+                                )
+                                Text(
+                                    text = sig.entryTimeframe,
+                                    style = MonoCaption.copy(fontSize = 10.5.sp),
+                                    color = TextMuted
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Entry ${formatPrice(sig.entryPrice)} · SL ${formatPrice(sig.stopLoss)} · TP1 ${formatPrice(sig.tp1)}",
+                                style = MonoCaption.copy(fontSize = 11.sp),
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Text(
+                            text = "${sig.confidenceScore}/100",
+                            style = MonoCaption.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                            color = BinanceGold
+                        )
+                    }
+                    if (idx < minOf(cloudSignals.size, 4) - 1) {
+                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.35f))
+                    }
+                }
+            }
+        }
+    }
+}
+

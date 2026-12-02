@@ -89,6 +89,7 @@ import com.example.ui.ChartUiState
 import com.example.ui.components.ActiveTradesSection
 import com.example.ui.components.BacktestResultSheet
 import com.example.ui.components.ConfluenceMeter
+import com.example.ui.components.CoinLogo
 import com.example.ui.components.ExplainableAnalysisCard
 import com.example.ui.components.HighAccuracyChecklistCard
 import com.example.ui.components.HighAccuracyModeBadge
@@ -212,6 +213,11 @@ fun ChartAnalysisScreen(
                         .testTag("pair_selector_button")
                 ) {
                     val (base, quote) = splitPerpSymbol(config.selectedSymbol)
+                    CoinLogo(
+                        symbol = config.selectedSymbol,
+                        size = 24.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "$base/$quote",
                         style = MaterialTheme.typography.titleMedium.copy(

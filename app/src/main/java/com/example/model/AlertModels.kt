@@ -1,7 +1,5 @@
 package com.example.model
 
-import com.squareup.moshi.JsonClass
-
 enum class AlertTriggerCondition(val label: String, val requiresTargetPrice: Boolean = false) {
     STRONG_LONG("Strong Long Signal"),
     STRONG_SHORT("Strong Short Signal"),
@@ -17,7 +15,6 @@ enum class AlertTriggerCondition(val label: String, val requiresTargetPrice: Boo
     }
 }
 
-@JsonClass(generateAdapter = true)
 data class SignalAlertRule(
     val id: String,
     val symbol: String,
@@ -35,7 +32,6 @@ data class SignalAlertRule(
         get() = Timeframe.fromCode(timeframeCode)
 }
 
-@JsonClass(generateAdapter = true)
 data class TriggeredAlertEvent(
     val id: String,
     val symbol: String,
@@ -53,7 +49,6 @@ data class TriggeredAlertEvent(
         get() = SignalDirection.entries.firstOrNull { it.name == directionName } ?: SignalDirection.NEUTRAL
 }
 
-@JsonClass(generateAdapter = true)
 data class AlertPreferences(
     val notificationsEnabled: Boolean = true,
     val autoWatchlistAlerts: Boolean = true,

@@ -1,37 +1,31 @@
 package com.example.data
 
 import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Query
 
-@JsonClass(generateAdapter = true)
 data class SupabaseAuthCredentialsDto(
     @Json(name = "email") val email: String,
     @Json(name = "password") val password: String
 )
 
-@JsonClass(generateAdapter = true)
 data class SupabaseRefreshTokenRequestDto(
     @Json(name = "refresh_token") val refreshToken: String
 )
 
-@JsonClass(generateAdapter = true)
 data class SupabaseResendConfirmationDto(
     @Json(name = "type") val type: String = "signup",
     @Json(name = "email") val email: String
 )
 
-@JsonClass(generateAdapter = true)
 data class SupabaseAuthIdentityDto(
     @Json(name = "id") val id: String? = null,
     @Json(name = "provider") val provider: String? = null
 )
 
-@JsonClass(generateAdapter = true)
 data class SupabaseAuthUserDto(
     @Json(name = "id") val id: String,
     @Json(name = "email") val email: String? = null,
@@ -39,7 +33,6 @@ data class SupabaseAuthUserDto(
     @Json(name = "identities") val identities: List<SupabaseAuthIdentityDto>? = null
 )
 
-@JsonClass(generateAdapter = true)
 data class SupabaseAuthSessionResponseDto(
     @Json(name = "access_token") val accessToken: String? = null,
     @Json(name = "refresh_token") val refreshToken: String? = null,
@@ -53,12 +46,10 @@ data class SupabaseAuthSessionResponseDto(
     @Json(name = "identities") val identities: List<SupabaseAuthIdentityDto>? = null
 )
 
-@JsonClass(generateAdapter = true)
 data class SupabaseWeakPasswordDto(
     @Json(name = "reasons") val reasons: List<String>? = null
 )
 
-@JsonClass(generateAdapter = true)
 data class SupabaseAuthErrorDto(
     @Json(name = "error") val error: String? = null,
     @Json(name = "error_code") val errorCode: String? = null,

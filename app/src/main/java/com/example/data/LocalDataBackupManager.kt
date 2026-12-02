@@ -11,7 +11,6 @@ import com.example.model.SignalAlertRule
 import com.example.model.TrackedTradeRecord
 import com.example.model.TradeNotificationPreferences
 import com.example.model.TriggeredAlertEvent
-import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +32,6 @@ import java.util.TimeZone
  * Security boundary: Supabase Auth sessions, access/refresh tokens, FCM device tokens,
  * passwords, and API/service-role keys are intentionally excluded from backups.
  */
-@JsonClass(generateAdapter = true)
 data class FuturesLocalBackupPayload(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAtMillis: Long = System.currentTimeMillis(),

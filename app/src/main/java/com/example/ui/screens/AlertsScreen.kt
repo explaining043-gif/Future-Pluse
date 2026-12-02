@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,29 +61,36 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
 import com.example.data.FcmSyncState
 import com.example.model.AlertPreferences
 import com.example.model.AlertTriggerCondition
 import com.example.model.AnalysisMode
 import com.example.model.BotConfig
+import com.example.model.CloudScannerCycleDto
+import com.example.model.CloudTradingSignalDto
 import com.example.model.PerpContractInfo
 import com.example.model.SignalAlertRule
+import com.example.model.SignalDirection
 import com.example.model.Timeframe
 import com.example.model.TradeAlertType
 import com.example.model.TradeNotificationPreferences
 import com.example.model.TradePriceSource
 import com.example.model.TriggeredAlertEvent
 import com.example.notifications.SignalNotificationHelper
+import com.example.ui.components.CoinLogo
 import com.example.ui.components.PairPickerSheet
 import com.example.ui.components.SignalBadge
 import com.example.ui.components.V2Badge
@@ -123,6 +131,11 @@ fun AlertsScreen(
     tradeNotifPrefs: TradeNotificationPreferences = TradeNotificationPreferences(),
     fcmSyncState: FcmSyncState = FcmSyncState(),
     alertDiagnostics: List<String> = emptyList(),
+    cloudSignals: List<CloudTradingSignalDto> = emptyList(),
+    latestCloudCycle: CloudScannerCycleDto? = null,
+    isCloudScannerLoading: Boolean = false,
+    cloudScannerError: String? = null,
+    onRefreshCloudScanner: () -> Unit = {},
     onUpdateAlertPrefs: ((AlertPreferences) -> AlertPreferences) -> Unit,
     onUpdateTradeNotifPrefs: ((TradeNotificationPreferences) -> TradeNotificationPreferences) -> Unit = {},
     onToggleBackgroundMonitor: (Boolean) -> Unit,
@@ -505,6 +518,18 @@ fun AlertsScreen(
                 )
             }
 
+            // Global Cloud Confirmed Signals feed card (public trading_signals table)
+            item(key = "cloud_signals_feed_card", contentType = "cloud_signals_card") {
+                CloudSignalsFeedCard(
+                    cloudSignals = cloudSignals,
+                    latestCycle = latestCloudCycle,
+                    isLoading = isCloudScannerLoading,
+                    errorMessage = cloudScannerError,
+                    onRefresh = onRefreshCloudScanner,
+                    onOpenChart = onOpenChart
+                )
+            }
+
             // Triggered Signal Log unified card matching HTML v2
             item(key = "triggered_log_card", contentType = "log_card") {
                 Surface(
@@ -808,6 +833,10 @@ private fun AlertRuleRow(
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                CoinLogo(
+                    symbol = rule.symbol,
+                    size = 24.dp
+                )
                 Text(
                     text = rule.symbol,
                     style = MonoMetric.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
@@ -873,6 +902,10 @@ private fun TriggeredAlertLogRow(
                 text = formatClockTime(event.triggeredAtMillis),
                 style = MonoCaption.copy(fontSize = 11.5.sp),
                 color = TextSecondary
+            )
+            CoinLogo(
+                symbol = event.symbol,
+                size = 24.dp
             )
             Text(
                 text = "${parts.first}/${parts.second}",
@@ -952,9 +985,18 @@ private fun CreateAlertRuleSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text("Monitored Asset", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
-                        Text(selectedSymbol, style = MaterialTheme.typography.titleMedium, color = BinanceGold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CoinLogo(
+                            symbol = selectedSymbol,
+                            size = 24.dp
+                        )
+                        Column {
+                            Text("Monitored Asset", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                            Text(selectedSymbol, style = MaterialTheme.typography.titleMedium, color = BinanceGold)
+                        }
                     }
                     Text("Change", style = MonoMetric, color = InfoCyan)
                 }
@@ -1067,3 +1109,160 @@ private fun CreateAlertRuleSheet(
         )
     }
 }
+
+@Composable
+private fun CloudSignalsFeedCard(
+    cloudSignals: List<CloudTradingSignalDto>,
+    latestCycle: CloudScannerCycleDto?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRefresh: () -> Unit,
+    onOpenChart: (String, Timeframe) -> Unit
+) {
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, if (errorMessage != null) BearCrimson.copy(alpha = 0.5f) else TerminalBorder),
+        shape = CardShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("cloud_signals_feed_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = stringResource(R.string.cloud_signals_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary
+                    )
+                    latestCycle?.let { cycle ->
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Cycle ${cycle.status} • ${cycle.completedSymbols}/${cycle.totalSymbols} pairs",
+                            style = MonoCaption.copy(fontSize = 11.sp),
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    V2Badge(
+                        text = when {
+                            isLoading -> "SYNCING"
+                            errorMessage != null && cloudSignals.isEmpty() -> "SETUP"
+                            else -> "${cloudSignals.size}"
+                        },
+                        fgColor = when {
+                            errorMessage != null && cloudSignals.isEmpty() -> BearCrimson
+                            cloudSignals.isNotEmpty() -> BullEmerald
+                            else -> TextSecondary
+                        },
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("alerts_refresh_cloud_signals_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.cloud_scanner_refresh_desc),
+                            tint = BinanceGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            if (errorMessage != null) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BearCrimson
+                )
+            } else if (cloudSignals.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.cloud_signals_empty),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            } else {
+                cloudSignals.take(10).forEachIndexed { idx, sig ->
+                    val isLong = sig.direction.contains("LONG", ignoreCase = true)
+                    val direction = if (isLong) SignalDirection.STRONG_LONG else SignalDirection.STRONG_SHORT
+                    val parts = splitPerpSymbol(sig.symbol)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(BadgeShape)
+                            .clickable {
+                                onOpenChart(sig.symbol, Timeframe.fromCode(sig.entryTimeframe))
+                            }
+                            .padding(vertical = 4.dp)
+                            .testTag("alerts_cloud_signal_${sig.signalId}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CoinLogo(
+                                symbol = sig.symbol,
+                                size = 24.dp
+                            )
+                            Text(
+                                text = "${parts.first}/${parts.second}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                            SignalBadge(direction = direction, compact = true, filled = true)
+                            V2Badge(
+                                text = "${sig.confidenceScore}/100",
+                                fgColor = BinanceGold,
+                                bgColor = BinanceGold.copy(alpha = 0.14f),
+                                borderColor = BinanceGold.copy(alpha = 0.45f)
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                            Text(
+                                text = sig.entryTimeframe,
+                                style = MonoCaption.copy(fontSize = 11.sp),
+                                color = TextMuted
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = TextSecondary)) { append("Entry ") }
+                                withStyle(SpanStyle(color = TextPrimary)) { append(formatPrice(sig.entryPrice)) }
+                                withStyle(SpanStyle(color = TextSecondary)) { append(" · SL ") }
+                                withStyle(SpanStyle(color = BearCrimson)) { append(formatPrice(sig.stopLoss)) }
+                                withStyle(SpanStyle(color = TextSecondary)) { append(" · TP1 ") }
+                                withStyle(SpanStyle(color = BullEmerald)) { append(formatPrice(sig.tp1)) }
+                            },
+                            style = MonoCaption.copy(fontSize = 11.5.sp)
+                        )
+                    }
+                    if (idx < minOf(cloudSignals.size, 10) - 1) {
+                        HorizontalDivider(
+                            color = TerminalBorder.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

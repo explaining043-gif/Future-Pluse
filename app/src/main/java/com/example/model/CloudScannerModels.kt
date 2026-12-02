@@ -1,9 +1,7 @@
 package com.example.model
 
 import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
 
-@JsonClass(generateAdapter = true)
 data class CloudScannerCycleDto(
     @Json(name = "cycle_id") val cycleId: String,
     @Json(name = "started_at") val startedAt: String,
@@ -14,7 +12,6 @@ data class CloudScannerCycleDto(
     @Json(name = "status") val status: String
 )
 
-@JsonClass(generateAdapter = true)
 data class CloudScannerSymbolDto(
     @Json(name = "symbol") val symbol: String,
     @Json(name = "base_asset") val baseAsset: String,
@@ -27,7 +24,6 @@ data class CloudScannerSymbolDto(
     @Json(name = "last_scanned_at") val lastScannedAt: String?
 )
 
-@JsonClass(generateAdapter = true)
 data class CloudTradingSignalDto(
     @Json(name = "signal_id") val signalId: String,
     @Json(name = "symbol") val symbol: String,

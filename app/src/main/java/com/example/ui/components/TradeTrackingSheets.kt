@@ -149,11 +149,18 @@ fun TradeEntryConfirmationSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        text = "Original Signal Snapshot (${signal.signalId})",
-                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
-                        color = InfoCyan
-                    )
+                    val draftParts = remember(signal.symbol) { splitPerpSymbol(signal.symbol) }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CoinLogo(symbol = signal.symbol, size = 24.dp)
+                        Text(
+                            text = "${draftParts.first}/${draftParts.second} · Signal (${signal.signalId})",
+                            style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                            color = InfoCyan
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Signal Entry ${formatPrice(signal.signalEntryPrice)} · SL ${formatPrice(signal.stopLoss)} · TP1 ${formatPrice(signal.tp1)} · Conf ${signal.confidencePct}%",
@@ -457,6 +464,10 @@ fun TrackedTradeDetailSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CoinLogo(
+                                symbol = trade.originalSignal.symbol,
+                                size = 24.dp
+                            )
                             Text(
                                 text = "${pairParts.first}/${pairParts.second}",
                                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold),

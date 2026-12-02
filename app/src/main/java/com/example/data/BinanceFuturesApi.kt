@@ -1,16 +1,13 @@
 package com.example.data
 
 import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
 import retrofit2.http.GET
 import retrofit2.http.Query
 
-@JsonClass(generateAdapter = true)
 data class ServerTimeDto(
     @Json(name = "serverTime") val serverTime: Long
 )
 
-@JsonClass(generateAdapter = true)
 data class FuturesTicker24hDto(
     @Json(name = "symbol") val symbol: String,
     @Json(name = "priceChangePercent") val priceChangePercent: String? = null,
@@ -21,7 +18,6 @@ data class FuturesTicker24hDto(
     @Json(name = "quoteVolume") val quoteVolume: String? = null
 )
 
-@JsonClass(generateAdapter = true)
 data class PremiumIndexDto(
     @Json(name = "symbol") val symbol: String,
     @Json(name = "markPrice") val markPrice: String? = null,
@@ -30,18 +26,15 @@ data class PremiumIndexDto(
     @Json(name = "nextFundingTime") val nextFundingTime: Long? = null
 )
 
-@JsonClass(generateAdapter = true)
 data class OpenInterestDto(
     @Json(name = "symbol") val symbol: String,
     @Json(name = "openInterest") val openInterest: String? = null
 )
 
-@JsonClass(generateAdapter = true)
 data class ExchangeInfoDto(
     @Json(name = "symbols") val symbols: List<ExchangeSymbolDto> = emptyList()
 )
 
-@JsonClass(generateAdapter = true)
 data class SymbolFilterDto(
     @Json(name = "filterType") val filterType: String,
     @Json(name = "tickSize") val tickSize: String? = null,
@@ -49,7 +42,6 @@ data class SymbolFilterDto(
     @Json(name = "minQty") val minQty: String? = null
 )
 
-@JsonClass(generateAdapter = true)
 data class ExchangeSymbolDto(
     @Json(name = "symbol") val symbol: String,
     @Json(name = "status") val status: String,
@@ -59,7 +51,6 @@ data class ExchangeSymbolDto(
     @Json(name = "filters") val filters: List<SymbolFilterDto>? = null
 )
 
-@JsonClass(generateAdapter = true)
 data class DepthSnapshotDto(
     @Json(name = "lastUpdateId") val lastUpdateId: Long = 0L,
     @Json(name = "E") val eventTime: Long? = null,
@@ -67,7 +58,6 @@ data class DepthSnapshotDto(
     @Json(name = "asks") val asks: List<List<String>> = emptyList()
 )
 
-@JsonClass(generateAdapter = true)
 data class FuturesTradeDto(
     @Json(name = "id") val id: Long = 0L,
     @Json(name = "price") val price: String = "0",
@@ -77,7 +67,6 @@ data class FuturesTradeDto(
     @Json(name = "isBuyerMaker") val isBuyerMaker: Boolean = false
 )
 
-@JsonClass(generateAdapter = true)
 data class OpenInterestHistDto(
     @Json(name = "symbol") val symbol: String = "",
     @Json(name = "sumOpenInterest") val sumOpenInterest: String = "0",
@@ -85,7 +74,6 @@ data class OpenInterestHistDto(
     @Json(name = "timestamp") val timestamp: Long = 0L
 )
 
-@JsonClass(generateAdapter = true)
 data class LongShortRatioDto(
     @Json(name = "symbol") val symbol: String = "",
     @Json(name = "longShortRatio") val longShortRatio: String = "1.0",

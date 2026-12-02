@@ -27,4 +27,11 @@
 
     <string name="disclaimer_title">Quantitative Analysis Disclaimer</string>
     <string name="disclaimer_body">FuturesPulse computes real-time technical indicators and risk/reward levels from live Binance market data for educational and decision-support purposes only. It does not place orders or constitute financial advice.</string>
+
+    <string name="cloud_scanner_title">Cloud MTF Scanner</string>
+    <string name="cloud_scanner_subtitle">Global 15m · 1h · 4h · 1d parity engine</string>
+    <string name="cloud_scanner_refresh_desc">Refresh cloud scanner status and signals</string>
+    <string name="cloud_scanner_no_cycle">Tap refresh to sync latest cloud scanner cycle.</string>
+    <string name="cloud_signals_title">Cloud Confirmed Signals</string>
+    <string name="cloud_signals_empty">No active 10-gate cloud signals at the moment.</string>
 </resources>

@@ -1,7 +1,5 @@
 package com.example.model
 
-import com.squareup.moshi.JsonClass
-
 enum class ReversalRiskLevel(
     val label: String,
     val severityRank: Int,
@@ -93,7 +91,6 @@ data class TrendReversalAnalysis(
     )
 )
 
-@JsonClass(generateAdapter = true)
 data class PersistedReversalStateRecord(
     val key: String,
     val symbol: String,
@@ -117,7 +114,6 @@ data class PersistedReversalStateRecord(
     val supportingEvidence: List<String> = emptyList()
 )
 
-@JsonClass(generateAdapter = true)
 data class PersistedReversalSnapshot(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val revision: Long = 0L,

@@ -7,10 +7,20 @@ import com.example.model.CloudScannerSymbolDto
 import com.example.model.CloudTradingSignalDto
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
+import retrofit2.HttpException
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.util.concurrent.TimeUnit
+
+data class CloudScannerFetchResult(
+    val latestCycle: CloudScannerCycleDto? = null,
+    val symbols: List<CloudScannerSymbolDto> = emptyList(),
+    val signals: List<CloudTradingSignalDto> = emptyList(),
+    val errorMessage: String? = null
+)
 
 class CloudScannerRepository(private val context: Context) {
 
@@ -36,30 +46,67 @@ class CloudScannerRepository(private val context: Context) {
     private val anonKey: String
         get() = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
 
-    suspend fun fetchLatestCycle(): CloudScannerCycleDto? {
-        if (!FcmTokenRepository.isSupabaseConfigured(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY)) {
-            return null
+    private val authHeader: String?
+        get() = FcmTokenRepository.buildAuthorizationHeader(anonKey)
+
+    fun currentConfigurationError(): String? =
+        FcmTokenRepository.configurationErrorMessage(
+            url = BuildConfig.SUPABASE_URL,
+            anonKey = BuildConfig.SUPABASE_ANON_KEY,
+            serviceRoleBlocked = BuildConfig.SUPABASE_SERVICE_ROLE_BLOCKED
+        )
+
+    suspend fun fetchAllCloudState(): CloudScannerFetchResult = coroutineScope {
+        val configError = currentConfigurationError()
+        if (configError != null) {
+            return@coroutineScope CloudScannerFetchResult(errorMessage = configError)
         }
+
+        val cycleDeferred = async { runCatching { api.getLatestCycles(apiKey = anonKey, authorization = authHeader).firstOrNull() } }
+        val symbolsDeferred = async { runCatching { api.getScannerSymbols(apiKey = anonKey, authorization = authHeader) } }
+        val signalsDeferred = async { runCatching { api.getTradingSignals(apiKey = anonKey, authorization = authHeader) } }
+
+        val cycleRes = cycleDeferred.await()
+        val symbolsRes = symbolsDeferred.await()
+        val signalsRes = signalsDeferred.await()
+
+        val firstFailure = cycleRes.exceptionOrNull()
+            ?: symbolsRes.exceptionOrNull()
+            ?: signalsRes.exceptionOrNull()
+
+        val errorMsg = firstFailure?.let { err ->
+            when (err) {
+                is HttpException -> "Supabase sync error (HTTP ${err.code()}). Verify SUPABASE_ANON_KEY & RLS policies."
+                else -> "Cloud scanner offline: ${err.localizedMessage ?: "network error"}"
+            }
+        }
+
+        CloudScannerFetchResult(
+            latestCycle = cycleRes.getOrNull(),
+            symbols = symbolsRes.getOrDefault(emptyList()),
+            signals = signalsRes.getOrDefault(emptyList()),
+            errorMessage = errorMsg
+        )
+    }
+
+    suspend fun fetchLatestCycle(): CloudScannerCycleDto? {
+        if (currentConfigurationError() != null) return null
         return runCatching {
-            api.getLatestCycles(apiKey = anonKey).firstOrNull()
+            api.getLatestCycles(apiKey = anonKey, authorization = authHeader).firstOrNull()
         }.getOrNull()
     }
 
     suspend fun fetchScannerSymbols(): List<CloudScannerSymbolDto> {
-        if (!FcmTokenRepository.isSupabaseConfigured(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY)) {
-            return emptyList()
-        }
+        if (currentConfigurationError() != null) return emptyList()
         return runCatching {
-            api.getScannerSymbols(apiKey = anonKey)
+            api.getScannerSymbols(apiKey = anonKey, authorization = authHeader)
         }.getOrDefault(emptyList())
     }
 
     suspend fun fetchTradingSignals(): List<CloudTradingSignalDto> {
-        if (!FcmTokenRepository.isSupabaseConfigured(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY)) {
-            return emptyList()
-        }
+        if (currentConfigurationError() != null) return emptyList()
         return runCatching {
-            api.getTradingSignals(apiKey = anonKey)
+            api.getTradingSignals(apiKey = anonKey, authorization = authHeader)
         }.getOrDefault(emptyList())
     }
 }

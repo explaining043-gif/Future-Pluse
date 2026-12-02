@@ -2,13 +2,21 @@ package com.example.data
 
 import android.content.Context
 import com.example.BuildConfig
+import com.example.model.AckNotificationOutboxRequestDto
 import com.example.model.CloudScannerCycleDto
+import com.example.model.CloudScannerHealthSummaryDto
 import com.example.model.CloudScannerSymbolDto
+import com.example.model.CloudSyncCursor
 import com.example.model.CloudTradingSignalDto
+import com.example.model.PendingOutboxAck
+import com.example.model.SyncCloudSignalsCursorRequestDto
+import com.example.model.TriggeredAlertEvent
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import retrofit2.HttpException
 import retrofit2.Retrofit
@@ -19,74 +27,354 @@ data class CloudScannerFetchResult(
     val latestCycle: CloudScannerCycleDto? = null,
     val symbols: List<CloudScannerSymbolDto> = emptyList(),
     val signals: List<CloudTradingSignalDto> = emptyList(),
+    val healthSummary: CloudScannerHealthSummaryDto? = null,
+    val newlySyncedSignals: List<CloudTradingSignalDto> = emptyList(),
+    val errorMessage: String? = null,
+    val isFromOfflineCache: Boolean = false
+)
+
+data class CloudSyncOutcome(
+    val allCachedSignals: List<CloudTradingSignalDto> = emptyList(),
+    val newlySyncedSignals: List<CloudTradingSignalDto> = emptyList(),
+    val appendedAlerts: List<TriggeredAlertEvent> = emptyList(),
+    val ackedOutboxCount: Int = 0,
     val errorMessage: String? = null
 )
 
-class CloudScannerRepository(private val context: Context) {
+class CloudScannerRepository(
+    private val context: Context,
+    private val injectedApi: SupabaseScannerApi? = null,
+    private val supabaseUrlOverride: String? = null,
+    private val supabaseAnonKeyOverride: String? = null
+) {
+
+    private val prefsStore = BotPreferencesStore(context)
+    private val fcmTokenRepo = FcmTokenRepository(context)
+    private val syncMutex = Mutex()
 
     private val api: SupabaseScannerApi by lazy {
-        val client = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
-        val moshi = Moshi.Builder()
-            .addLast(KotlinJsonAdapterFactory())
-            .build()
-        val baseUrl = FcmTokenRepository.normalizeBaseUrl(
-            FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_URL).ifBlank { "https://placeholder.supabase.co" }
-        )
-        Retrofit.Builder()
-            .baseUrl(baseUrl)
-            .client(client)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
-            .build()
-            .create(SupabaseScannerApi::class.java)
+        injectedApi ?: run {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .build()
+            val moshi = Moshi.Builder()
+                .addLast(KotlinJsonAdapterFactory())
+                .build()
+            val baseUrl = FcmTokenRepository.normalizeBaseUrl(
+                FcmTokenRepository.cleanConfigValue(supabaseUrlOverride ?: BuildConfig.SUPABASE_URL)
+                    .ifBlank { "https://placeholder.supabase.co" }
+            )
+            Retrofit.Builder()
+                .baseUrl(baseUrl)
+                .client(client)
+                .addConverterFactory(MoshiConverterFactory.create(moshi))
+                .build()
+                .create(SupabaseScannerApi::class.java)
+        }
     }
 
     private val anonKey: String
-        get() = FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
+        get() = FcmTokenRepository.cleanConfigValue(supabaseAnonKeyOverride ?: BuildConfig.SUPABASE_ANON_KEY)
 
     private val authHeader: String?
         get() = FcmTokenRepository.buildAuthorizationHeader(anonKey)
 
     fun currentConfigurationError(): String? =
         FcmTokenRepository.configurationErrorMessage(
-            url = BuildConfig.SUPABASE_URL,
-            anonKey = BuildConfig.SUPABASE_ANON_KEY,
-            serviceRoleBlocked = BuildConfig.SUPABASE_SERVICE_ROLE_BLOCKED
+            url = supabaseUrlOverride ?: BuildConfig.SUPABASE_URL,
+            anonKey = supabaseAnonKeyOverride ?: BuildConfig.SUPABASE_ANON_KEY,
+            serviceRoleBlocked = if (supabaseAnonKeyOverride != null) {
+                FcmTokenRepository.isServiceRoleKey(supabaseAnonKeyOverride)
+            } else {
+                BuildConfig.SUPABASE_SERVICE_ROLE_BLOCKED
+            }
         )
 
-    suspend fun fetchAllCloudState(): CloudScannerFetchResult = coroutineScope {
+    suspend fun getCachedSignalsOffline(): List<CloudTradingSignalDto> =
+        prefsStore.getCloudSignalsCacheSnapshot()
+
+    suspend fun getCachedHealthOffline(): CloudScannerHealthSummaryDto? =
+        prefsStore.getCloudHealthCacheSnapshot()
+
+    suspend fun fetchAllCloudState(
+        syncMissedSignals: Boolean = true,
+        recordSyncedAlerts: Boolean = true
+    ): CloudScannerFetchResult = coroutineScope {
         val configError = currentConfigurationError()
+        val cachedSignals = prefsStore.getCloudSignalsCacheSnapshot()
+        val cachedHealth = prefsStore.getCloudHealthCacheSnapshot()
         if (configError != null) {
-            return@coroutineScope CloudScannerFetchResult(errorMessage = configError)
+            return@coroutineScope CloudScannerFetchResult(
+                signals = cachedSignals,
+                healthSummary = cachedHealth,
+                errorMessage = configError,
+                isFromOfflineCache = cachedSignals.isNotEmpty() || cachedHealth != null
+            )
         }
 
+        val syncDeferred = async {
+            if (syncMissedSignals) {
+                syncMissedAndNewSignals(recordSyncedAlerts = recordSyncedAlerts)
+            } else {
+                val res = runCatching { api.getTradingSignals(apiKey = anonKey, authorization = authHeader) }
+                res.fold(
+                    onSuccess = { fetched ->
+                        val merged = prefsStore.mergeAndSaveCloudSignalsCache(fetched)
+                        CloudSyncOutcome(allCachedSignals = merged)
+                    },
+                    onFailure = { err ->
+                        CloudSyncOutcome(
+                            allCachedSignals = prefsStore.getCloudSignalsCacheSnapshot(),
+                            errorMessage = formatSyncError(err)
+                        )
+                    }
+                )
+            }
+        }
         val cycleDeferred = async { runCatching { api.getLatestCycles(apiKey = anonKey, authorization = authHeader).firstOrNull() } }
         val symbolsDeferred = async { runCatching { api.getScannerSymbols(apiKey = anonKey, authorization = authHeader) } }
-        val signalsDeferred = async { runCatching { api.getTradingSignals(apiKey = anonKey, authorization = authHeader) } }
+        val healthDeferred = async { runCatching { fetchHealthSummaryInternal() } }
 
+        val syncOutcome = syncDeferred.await()
         val cycleRes = cycleDeferred.await()
         val symbolsRes = symbolsDeferred.await()
-        val signalsRes = signalsDeferred.await()
+        val healthRes = healthDeferred.await()
 
-        val firstFailure = cycleRes.exceptionOrNull()
-            ?: symbolsRes.exceptionOrNull()
-            ?: signalsRes.exceptionOrNull()
+        val errorMsg = syncOutcome.errorMessage
+            ?: cycleRes.exceptionOrNull()?.let(::formatSyncError)
+            ?: symbolsRes.exceptionOrNull()?.let(::formatSyncError)
+            ?: healthRes.exceptionOrNull()?.let(::formatSyncError)
 
-        val errorMsg = firstFailure?.let { err ->
-            when (err) {
-                is HttpException -> "Supabase sync error (HTTP ${err.code()}). Verify SUPABASE_ANON_KEY & RLS policies."
-                else -> "Cloud scanner offline: ${err.localizedMessage ?: "network error"}"
-            }
+        val resolvedHealth = healthRes.getOrNull() ?: prefsStore.getCloudHealthCacheSnapshot()
+        val resolvedSignals = if (syncOutcome.allCachedSignals.isNotEmpty()) {
+            syncOutcome.allCachedSignals
+        } else {
+            prefsStore.getCloudSignalsCacheSnapshot()
         }
 
         CloudScannerFetchResult(
             latestCycle = cycleRes.getOrNull(),
             symbols = symbolsRes.getOrDefault(emptyList()),
-            signals = signalsRes.getOrDefault(emptyList()),
-            errorMessage = errorMsg
+            signals = resolvedSignals,
+            healthSummary = resolvedHealth,
+            newlySyncedSignals = syncOutcome.newlySyncedSignals,
+            errorMessage = errorMsg,
+            isFromOfflineCache = errorMsg != null && (resolvedSignals.isNotEmpty() || resolvedHealth != null)
         )
+    }
+
+    suspend fun syncMissedAndNewSignals(
+        recordSyncedAlerts: Boolean = true,
+        ackDelivered: Boolean = true
+    ): CloudSyncOutcome = syncMutex.withLock {
+        val cachedBefore = prefsStore.getCloudSignalsCacheSnapshot()
+        val configError = currentConfigurationError()
+        if (configError != null) {
+            return@withLock CloudSyncOutcome(
+                allCachedSignals = cachedBefore,
+                errorMessage = configError
+            )
+        }
+
+        val deviceId = fcmTokenRepo.getOrCreateDeviceId()
+
+        // 1. Flush any offline queued DELIVERED / ACKNOWLEDGED acks first
+        val flushedCount = flushPendingOutboxAcksInternal(deviceId)
+
+        // 2. Paginate keyset cursor forward until caught up completely
+        val previousCursor = prefsStore.getCloudSyncCursor()
+        val existingIds = cachedBefore.map { it.signalId }.toHashSet()
+        var cursorCreatedAt = previousCursor?.lastCreatedAt
+        var cursorSignalId = previousCursor?.lastSignalId
+        val fetchedAllNew = mutableListOf<CloudTradingSignalDto>()
+        val pageSize = 150
+        var lastError: String? = null
+
+        for (pageIdx in 0 until 25) {
+            val pageRes = runCatching {
+                api.syncCloudSignalsCursor(
+                    apiKey = anonKey,
+                    authorization = authHeader,
+                    body = SyncCloudSignalsCursorRequestDto(
+                        deviceId = deviceId,
+                        afterCreatedAt = cursorCreatedAt,
+                        afterSignalId = cursorSignalId,
+                        limit = pageSize
+                    )
+                )
+            }
+            if (pageRes.isFailure) {
+                lastError = formatSyncError(pageRes.exceptionOrNull()!!)
+                break
+            }
+            val page = pageRes.getOrThrow()
+            if (page.isEmpty()) break
+
+            fetchedAllNew.addAll(page)
+            val tail = page.last()
+            cursorCreatedAt = tail.createdAt
+            cursorSignalId = tail.signalId
+            prefsStore.saveCloudSyncCursor(CloudSyncCursor(tail.createdAt, tail.signalId))
+
+            if (page.size < pageSize) break
+        }
+
+        // Fallback if RPC wasn't migrated yet on remote server (graceful HTTP 404 degradation)
+        if (lastError?.contains("HTTP 404") == true && fetchedAllNew.isEmpty()) {
+            val fallbackRes = runCatching {
+                api.getTradingSignals(apiKey = anonKey, authorization = authHeader, limit = 200)
+            }
+            if (fallbackRes.isSuccess) {
+                lastError = null
+                fetchedAllNew.addAll(fallbackRes.getOrThrow().sortedBy { it.createdAt })
+            }
+        }
+
+        val mergedSignals = if (fetchedAllNew.isNotEmpty()) {
+            prefsStore.mergeAndSaveCloudSignalsCache(fetchedAllNew)
+        } else {
+            cachedBefore
+        }
+
+        // Identify genuinely missed / newly synced signals not yet in local store
+        val newlySynced = fetchedAllNew.filter { sig ->
+            val unseen = sig.signalId !in existingIds
+            if (!unseen) return@filter false
+            if (previousCursor != null) {
+                true
+            } else {
+                // On initial baseline sync, treat signals awaiting delivery to this device as missed
+                sig.outboxEventId != null && sig.outboxStatus in setOf("PENDING", "SENDING", "SENT", "RETRY")
+            }
+        }
+
+        // 3. Acknowledge DELIVERED for any outbox items not yet marked DELIVERED/ACKNOWLEDGED
+        var syncedAckCount = flushedCount
+        if (ackDelivered) {
+            val pendingDeliverAcks = fetchedAllNew
+                .filter { sig ->
+                    !sig.outboxEventId.isNullOrBlank() &&
+                        sig.outboxStatus !in setOf("DELIVERED", "ACKNOWLEDGED")
+                }
+                .mapNotNull { it.outboxEventId }
+                .distinct()
+
+            if (pendingDeliverAcks.isNotEmpty()) {
+                syncedAckCount += sendOrQueueOutboxAcks(
+                    deviceId = deviceId,
+                    eventIds = pendingDeliverAcks,
+                    status = "DELIVERED"
+                )
+            }
+        }
+
+        // 4. Persist missed/new cloud signals directly to unbounded local Triggered Signal Log
+        val appendedAlerts = if (recordSyncedAlerts && newlySynced.isNotEmpty()) {
+            val alertEvents = newlySynced.map { sig ->
+                sig.toTriggeredAlertEvent(isMissedSync = previousCursor != null)
+            }
+            prefsStore.appendTriggeredAlertsReturningAdded(alertEvents)
+        } else {
+            emptyList()
+        }
+
+        CloudSyncOutcome(
+            allCachedSignals = mergedSignals,
+            newlySyncedSignals = newlySynced,
+            appendedAlerts = appendedAlerts,
+            ackedOutboxCount = syncedAckCount,
+            errorMessage = lastError
+        )
+    }
+
+    suspend fun ackOutboxEvent(eventId: String?, status: String): Int {
+        val cleanId = eventId?.trim()?.takeIf { it.isNotBlank() } ?: return 0
+        val deviceId = fcmTokenRepo.getOrCreateDeviceId()
+        return sendOrQueueOutboxAcks(deviceId = deviceId, eventIds = listOf(cleanId), status = status)
+    }
+
+    suspend fun flushPendingOutboxAcks(): Int {
+        if (currentConfigurationError() != null) return 0
+        val deviceId = fcmTokenRepo.getOrCreateDeviceId()
+        return flushPendingOutboxAcksInternal(deviceId)
+    }
+
+    private suspend fun sendOrQueueOutboxAcks(
+        deviceId: String,
+        eventIds: List<String>,
+        status: String
+    ): Int {
+        if (eventIds.isEmpty()) return 0
+        if (currentConfigurationError() != null) {
+            prefsStore.enqueuePendingOutboxAcks(eventIds.map { PendingOutboxAck(it, status) })
+            return 0
+        }
+        val res = runCatching {
+            api.ackNotificationOutbox(
+                apiKey = anonKey,
+                authorization = authHeader,
+                body = AckNotificationOutboxRequestDto(
+                    deviceId = deviceId,
+                    eventIds = eventIds,
+                    status = status
+                )
+            )
+        }
+        val response = res.getOrNull()
+        return if (response != null && response.isSuccessful) {
+            prefsStore.removePendingOutboxAcks(eventIds.toSet())
+            response.body() ?: eventIds.size
+        } else {
+            prefsStore.enqueuePendingOutboxAcks(eventIds.map { PendingOutboxAck(it, status) })
+            0
+        }
+    }
+
+    private suspend fun flushPendingOutboxAcksInternal(deviceId: String): Int {
+        val pending = prefsStore.getPendingOutboxAcksSnapshot()
+        if (pending.isEmpty()) return 0
+
+        var totalAcked = 0
+        val byStatus = pending.groupBy { it.status }
+        for ((status, items) in byStatus) {
+            val ids = items.map { it.eventId }.distinct()
+            val res = runCatching {
+                api.ackNotificationOutbox(
+                    apiKey = anonKey,
+                    authorization = authHeader,
+                    body = AckNotificationOutboxRequestDto(
+                        deviceId = deviceId,
+                        eventIds = ids,
+                        status = status
+                    )
+                )
+            }
+            val resp = res.getOrNull()
+            if (resp != null && resp.isSuccessful) {
+                prefsStore.removePendingOutboxAcks(ids.toSet())
+                totalAcked += resp.body() ?: ids.size
+            }
+        }
+        return totalAcked
+    }
+
+    suspend fun fetchHealthSummary(): CloudScannerHealthSummaryDto? {
+        if (currentConfigurationError() != null) {
+            return prefsStore.getCloudHealthCacheSnapshot()
+        }
+        return runCatching { fetchHealthSummaryInternal() }.getOrElse {
+            prefsStore.getCloudHealthCacheSnapshot()
+        }
+    }
+
+    private suspend fun fetchHealthSummaryInternal(): CloudScannerHealthSummaryDto? {
+        val list = api.getScannerHealthSummary(apiKey = anonKey, authorization = authHeader)
+        val summary = list.firstOrNull()
+        if (summary != null) {
+            prefsStore.saveCloudHealthCache(summary)
+        }
+        return summary
     }
 
     suspend fun fetchLatestCycle(): CloudScannerCycleDto? {
@@ -104,9 +392,15 @@ class CloudScannerRepository(private val context: Context) {
     }
 
     suspend fun fetchTradingSignals(): List<CloudTradingSignalDto> {
-        if (currentConfigurationError() != null) return emptyList()
+        if (currentConfigurationError() != null) return prefsStore.getCloudSignalsCacheSnapshot()
         return runCatching {
-            api.getTradingSignals(apiKey = anonKey, authorization = authHeader)
-        }.getOrDefault(emptyList())
+            val fetched = api.getTradingSignals(apiKey = anonKey, authorization = authHeader)
+            prefsStore.mergeAndSaveCloudSignalsCache(fetched)
+        }.getOrElse { prefsStore.getCloudSignalsCacheSnapshot() }
+    }
+
+    private fun formatSyncError(err: Throwable): String = when (err) {
+        is HttpException -> "Supabase sync error (HTTP ${err.code()}). Verify SUPABASE_ANON_KEY & RLS policies."
+        else -> "Cloud scanner offline: ${err.localizedMessage ?: "network error"}"
     }
 }

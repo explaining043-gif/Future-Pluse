@@ -8,6 +8,8 @@ import type { FailedBreakoutAnalysis } from "./failedBreakout.ts";
 import type { VwapAnalysis } from "./vwap.ts";
 import type { NetTradePlan } from "./risk.ts";
 import { ObstacleCategory, type StructuralObstacleAssessment } from "./obstacles.ts";
+import { ModuleDataQuality, ModuleDirection, type OrderFlowAnalysis } from "./orderFlow.ts";
+import type { TrendBiasLevel } from "./mtfStructure.ts";
 
 export const SmartEntryTimingState = {
     ENTER_NOW: "ENTER_NOW",
@@ -56,7 +58,7 @@ export interface SmartEntryTimingInput {
     ema21Val: number | null;
     ema50Val: number | null;
     ema200Val: number | null;
-    entryTrendBias: "BULLISH" | "BEARISH" | "NEUTRAL";
+    entryTrendBias: TrendBiasLevel;
     entryAdx14: number;
     fibonacci: FibonacciAnalysis | null;
     failedBreakout: FailedBreakoutAnalysis | null;
@@ -70,6 +72,7 @@ export interface SmartEntryTimingInput {
     nowMillis: number;
     priceAction: PriceActionSetup | null;
     liquidity: LiquidityAnalysis | null;
+    orderFlow?: OrderFlowAnalysis | null;
     obstacleAssessment: StructuralObstacleAssessment | null;
     takerFeeRatePct?: number;
     slippagePct?: number;
@@ -79,6 +82,14 @@ export interface SmartEntryTimingInput {
     highAccuracyScorePassed: boolean;
     minEntryQualityScore?: number;
     timeframeDurationMs?: number;
+}
+
+function isTrendBullish(b: TrendBiasLevel): boolean {
+    return b === "BULLISH" || b === "STRONG_BULLISH";
+}
+
+function isTrendBearish(b: TrendBiasLevel): boolean {
+    return b === "BEARISH" || b === "STRONG_BEARISH";
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -127,6 +138,7 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
         nowMillis,
         priceAction,
         liquidity,
+        orderFlow = null,
         obstacleAssessment,
         takerFeeRatePct = 0.05,
         slippagePct = 0.03,
@@ -230,8 +242,8 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
     const msNeg: string[] = [];
     const msMissing: string[] = [];
     const strongEntryTrendAligned =
-        (!isShort && entryTrendBias === "BULLISH" && entryAdx14 >= 18.0) ||
-        (isShort && entryTrendBias === "BEARISH" && entryAdx14 >= 18.0);
+        (!isShort && isTrendBullish(entryTrendBias) && entryAdx14 >= 18.0) ||
+        (isShort && isTrendBearish(entryTrendBias) && entryAdx14 >= 18.0);
     let msScore = 0;
     if (!marketStructure && !priceAction) {
         msMissing.push("Market Structure & BOS/CHoCH");
@@ -573,10 +585,10 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
     }
     const volTrapScore = clamp(volTrapPts, 0, 7);
 
-    // 3D: Order Flow & Friction (0..6) — Order Flow not fetched in worker -> unavailableMaxPoints += 4
+    // 3D: Order Flow, Spread & Slippage Friction (0..6)
     const ofPos: string[] = [];
     const ofNeg: string[] = [];
-    const ofMissing: string[] = ["Live Order Flow & Bid/Ask Spread (Unavailable)"];
+    const ofMissing: string[] = [];
     const frictionPct = netTradePlan
         ? (netTradePlan.roundTripFeeAndSlippagePct + netTradePlan.estimatedFundingCostPct)
         : (2.0 * takerFeeRatePct + 2.0 * slippagePct + estimatedFundingCostPct);
@@ -589,7 +601,44 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
     } else {
         ofNeg.push(`Elevated fee/slippage friction (${frictionPct.toFixed(2)}%)`);
     }
-    const ofFrictionScore = clamp(frictionPts, 0, 6);
+
+    const ofValid = orderFlow !== null &&
+        (orderFlow.dataQuality === ModuleDataQuality.VALID || orderFlow.dataQuality === ModuleDataQuality.PARTIAL);
+    const spreadPct = ofValid ? orderFlow!.spreadPct : null;
+    let wideSpreadBlocked = false;
+    let orderFlowOpposes = false;
+    let ofPts = 0;
+    if (!ofValid || !orderFlow) {
+        ofMissing.push(`Live Order Flow & Bid/Ask Spread (${orderFlow?.dataQuality ?? "Unavailable"})`);
+        ofPts = 0;
+    } else {
+        const spreadOk = spreadPct === null || spreadPct <= 0.10;
+        if (spreadPct !== null && spreadPct > 0.18) {
+            wideSpreadBlocked = true;
+            ofNeg.push(`Wide bid/ask spread (${spreadPct.toFixed(3)}%)`);
+        } else if (spreadPct !== null) {
+            ofPos.push(`Tight spread (${spreadPct.toFixed(3)}%)`);
+        }
+        const dirAligned = (!isShort && orderFlow.direction === ModuleDirection.BULLISH) ||
+            (isShort && orderFlow.direction === ModuleDirection.BEARISH);
+        const dirOpposes = (!isShort && orderFlow.direction === ModuleDirection.BEARISH) ||
+            (isShort && orderFlow.direction === ModuleDirection.BULLISH);
+        if (wideSpreadBlocked) {
+            ofPts = 0;
+        } else if (dirOpposes) {
+            orderFlowOpposes = true;
+            ofNeg.push("Live order flow opposes entry direction");
+            ofPts = 0;
+        } else if (dirAligned && spreadOk) {
+            ofPos.push("Live Futures order flow & tape aligned");
+            ofPts = 4;
+        } else if (spreadOk) {
+            ofPts = 2;
+        } else {
+            ofPts = 1;
+        }
+    }
+    const ofFrictionScore = clamp(frictionPts + ofPts, 0, 6);
     const confluenceScore = clamp(momScore + atrExtScore + volTrapScore + ofFrictionScore, 0, 30);
 
     // 4: Net R:R & Structural Obstacles (0..20)
@@ -687,7 +736,7 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
     const volumeTooWeak = volumeRatio < 0.75;
 
     let timingState: SmartEntryTimingState;
-    if (!hasMtfConsensus || !highAccuracyScorePassed || !coreInputsPresent || obstacleBlocked || poorRr || confirmedOpposingTrap) {
+    if (!hasMtfConsensus || !highAccuracyScorePassed || !coreInputsPresent || obstacleBlocked || wideSpreadBlocked || poorRr || confirmedOpposingTrap) {
         timingState = SmartEntryTimingState.NO_TRADE;
     } else if (!highAccuracyGatesPassed) {
         timingState = (effectiveQualityPct >= 60 && !isChasingPrice && !opposingTrap)
@@ -697,7 +746,7 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
         timingState = SmartEntryTimingState.NO_TRADE;
     } else if (isChasingPrice) {
         timingState = SmartEntryTimingState.WAIT_PULLBACK;
-    } else if (opposingTrap || !momentumAligned || volumeTooWeak || effectiveQualityPct < minEntryQualityScore) {
+    } else if (opposingTrap || !momentumAligned || volumeTooWeak || orderFlowOpposes || effectiveQualityPct < minEntryQualityScore) {
         timingState = SmartEntryTimingState.WAIT_CONFIRMATION;
     } else {
         timingState = SmartEntryTimingState.ENTER_NOW;
@@ -716,6 +765,8 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
     } else if (timingState === SmartEntryTimingState.WAIT_CONFIRMATION) {
         if (opposingTrap) {
             confirmationCondition = `Opposing trap detected (${activeTrapWarning}). Wait for clean structural reclaim before entry.`;
+        } else if (orderFlowOpposes) {
+            confirmationCondition = "Wait for live Futures order flow & executed delta to align with trade direction.";
         } else if (!momentumAligned) {
             confirmationCondition = `Wait for MACD histogram & RSI momentum confirmation on a closed ${timeframe} bar.`;
         } else if (volumeTooWeak) {

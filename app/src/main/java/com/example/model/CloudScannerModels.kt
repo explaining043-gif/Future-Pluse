@@ -5,23 +5,51 @@ import com.squareup.moshi.Json
 data class CloudScannerCycleDto(
     @Json(name = "cycle_id") val cycleId: String,
     @Json(name = "started_at") val startedAt: String,
-    @Json(name = "completed_at") val completedAt: String?,
-    @Json(name = "total_symbols") val totalSymbols: Int,
-    @Json(name = "completed_symbols") val completedSymbols: Int,
-    @Json(name = "failed_symbols") val failedSymbols: Int,
+    @Json(name = "completed_at") val completedAt: String? = null,
+    @Json(name = "heartbeat_at") val heartbeatAt: String? = null,
+    @Json(name = "total_symbols") val totalSymbols: Int = 0,
+    @Json(name = "universe_count") val universeCount: Int = 0,
+    @Json(name = "completed_symbols") val completedSymbols: Int = 0,
+    @Json(name = "failed_symbols") val failedSymbols: Int = 0,
+    @Json(name = "total_batches") val totalBatches: Int = 0,
+    @Json(name = "completed_batches") val completedBatches: Int = 0,
+    @Json(name = "failed_batches") val failedBatches: Int = 0,
+    @Json(name = "pending_batches") val pendingBatches: Int = 0,
+    @Json(name = "trigger_source") val triggerSource: String? = null,
+    @Json(name = "engine_version") val engineVersion: String? = null,
+    @Json(name = "error_summary") val errorSummary: String? = null,
     @Json(name = "status") val status: String
 )
 
 data class CloudScannerSymbolDto(
     @Json(name = "symbol") val symbol: String,
     @Json(name = "base_asset") val baseAsset: String,
-    @Json(name = "quote_volume_24h") val quoteVolume24h: Double,
-    @Json(name = "funding_rate") val fundingRate: Double,
-    @Json(name = "mark_price") val markPrice: Double,
+    @Json(name = "quote_volume_24h") val quoteVolume24h: Double = 0.0,
+    @Json(name = "funding_rate") val fundingRate: Double = 0.0,
+    @Json(name = "mark_price") val markPrice: Double = 0.0,
     @Json(name = "overall_status") val overallStatus: String,
-    @Json(name = "unified_decision") val unifiedDecision: String?,
-    @Json(name = "unified_score") val unifiedScore: Int?,
-    @Json(name = "last_scanned_at") val lastScannedAt: String?
+    @Json(name = "unified_decision") val unifiedDecision: String? = null,
+    @Json(name = "unified_score") val unifiedScore: Int? = null,
+    @Json(name = "last_scanned_at") val lastScannedAt: String? = null
+)
+
+data class CloudTfSnapshotDto(
+    @Json(name = "timeframe") val timeframe: String? = null,
+    @Json(name = "closePrice") val closePrice: Double? = null,
+    @Json(name = "trendBias") val trendBias: String? = null,
+    @Json(name = "marketStructure") val marketStructure: String? = null,
+    @Json(name = "rsi14") val rsi14: Double? = null,
+    @Json(name = "macdHist") val macdHist: Double? = null,
+    @Json(name = "atr14") val atr14: Double? = null,
+    @Json(name = "adx14") val adx14: Double? = null,
+    @Json(name = "bbWidthPct") val bbWidthPct: Double? = null,
+    @Json(name = "volumeRatio") val volumeRatio: Double? = null,
+    @Json(name = "closedAtMillis") val closedAtMillis: Long? = null
+)
+
+data class CloudTimeframeSummaryDto(
+    @Json(name = "summary") val summary: String? = null,
+    @Json(name = "snapshots") val snapshots: Map<String, CloudTfSnapshotDto>? = null
 )
 
 data class CloudTradingSignalDto(
@@ -30,12 +58,117 @@ data class CloudTradingSignalDto(
     @Json(name = "direction") val direction: String,
     @Json(name = "entry_timeframe") val entryTimeframe: String,
     @Json(name = "entry_price") val entryPrice: Double,
+    @Json(name = "entry_zone_low") val entryZoneLow: Double? = null,
+    @Json(name = "entry_zone_high") val entryZoneHigh: Double? = null,
     @Json(name = "stop_loss") val stopLoss: Double,
     @Json(name = "tp1") val tp1: Double,
     @Json(name = "tp2") val tp2: Double,
     @Json(name = "tp3") val tp3: Double,
+    @Json(name = "net_rr_tp1") val netRrTp1: Double? = null,
+    @Json(name = "net_rr_tp2") val netRrTp2: Double? = null,
     @Json(name = "confidence_score") val confidenceScore: Int,
     @Json(name = "signal_quality") val signalQuality: String,
-    @Json(name = "candle_confirmation_time_ms") val candleConfirmationTimeMs: Long,
-    @Json(name = "created_at") val createdAt: String
+    @Json(name = "regime") val regime: String? = null,
+    @Json(name = "engine_version") val engineVersion: String? = null,
+    @Json(name = "signal_reason") val signalReason: String? = null,
+    @Json(name = "invalidation_condition") val invalidationCondition: String? = null,
+    @Json(name = "score_summary") val scoreSummary: String? = null,
+    @Json(name = "timeframe_summary") val timeframeSummary: CloudTimeframeSummaryDto? = null,
+    @Json(name = "candle_confirmation_time_ms") val candleConfirmationTimeMs: Long = 0L,
+    @Json(name = "expires_at_ms") val expiresAtMs: Long = 0L,
+    @Json(name = "created_at") val createdAt: String,
+    @Json(name = "outbox_event_id") val outboxEventId: String? = null,
+    @Json(name = "outbox_status") val outboxStatus: String? = null
+) {
+    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMs > 0L && nowMillis >= expiresAtMs
+
+    fun resolvedDirection(): SignalDirection = when {
+        direction.equals("CONFIRMED_LONG", ignoreCase = true) ||
+            direction.equals("STRONG_LONG", ignoreCase = true) -> SignalDirection.STRONG_LONG
+        direction.equals("CONFIRMED_SHORT", ignoreCase = true) ||
+            direction.equals("STRONG_SHORT", ignoreCase = true) -> SignalDirection.STRONG_SHORT
+        direction.contains("LONG", ignoreCase = true) -> SignalDirection.LONG
+        direction.contains("SHORT", ignoreCase = true) -> SignalDirection.SHORT
+        else -> SignalDirection.NEUTRAL
+    }
+
+    fun toTriggeredAlertEvent(isMissedSync: Boolean = false): TriggeredAlertEvent {
+        val mappedDir = resolvedDirection()
+        val dirShort = if (mappedDir == SignalDirection.LONG || mappedDir == SignalDirection.STRONG_LONG) "LONG" else "SHORT"
+        val prefix = if (isMissedSync) "[MISSED SYNC] " else ""
+        return TriggeredAlertEvent(
+            id = "cloud_$signalId",
+            symbol = symbol,
+            timeframeCode = entryTimeframe,
+            title = "$prefix$dirShort • $symbol ($entryTimeframe) • $confidenceScore/100",
+            message = signalReason?.takeIf { it.isNotBlank() }
+                ?: "${signalQuality} setup • ${regime ?: "Cloud MTF Parity"}",
+            directionName = mappedDir.name,
+            triggerPrice = entryPrice,
+            stopLoss = stopLoss,
+            takeProfit1 = tp1,
+            confidencePct = confidenceScore,
+            triggeredAtMillis = candleConfirmationTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            signalId = signalId,
+            outboxEventId = outboxEventId,
+            entryZoneLow = entryZoneLow,
+            entryZoneHigh = entryZoneHigh,
+            takeProfit2 = tp2,
+            takeProfit3 = tp3,
+            signalReason = signalReason,
+            invalidationCondition = invalidationCondition,
+            scoreSummary = scoreSummary,
+            timeframeSummaryText = timeframeSummary?.summary,
+            expiresAtMillis = expiresAtMs.takeIf { it > 0L },
+            isMissedSync = isMissedSync
+        )
+    }
+}
+
+data class CloudScannerHealthSummaryDto(
+    @Json(name = "health_status") val healthStatus: String = "STALLED",
+    @Json(name = "latest_cycle_id") val latestCycleId: String? = null,
+    @Json(name = "latest_cycle_status") val latestCycleStatus: String? = null,
+    @Json(name = "started_at") val startedAt: String? = null,
+    @Json(name = "completed_at") val completedAt: String? = null,
+    @Json(name = "heartbeat_at") val heartbeatAt: String? = null,
+    @Json(name = "total_symbols") val totalSymbols: Int = 0,
+    @Json(name = "completed_symbols") val completedSymbols: Int = 0,
+    @Json(name = "failed_symbols") val failedSymbols: Int = 0,
+    @Json(name = "total_batches") val totalBatches: Int = 0,
+    @Json(name = "completed_batches") val completedBatches: Int = 0,
+    @Json(name = "failed_batches") val failedBatches: Int = 0,
+    @Json(name = "pending_batches") val pendingBatches: Int = 0,
+    @Json(name = "active_symbol_count") val activeSymbolCount: Int = 0,
+    @Json(name = "active_device_count") val activeDeviceCount: Int = 0,
+    @Json(name = "outbox_pending_count") val outboxPendingCount: Int = 0,
+    @Json(name = "outbox_sent_count") val outboxSentCount: Int = 0,
+    @Json(name = "outbox_delivered_count") val outboxDeliveredCount: Int = 0,
+    @Json(name = "outbox_failed_count") val outboxFailedCount: Int = 0,
+    @Json(name = "server_now") val serverNow: String? = null
+)
+
+data class SyncCloudSignalsCursorRequestDto(
+    @Json(name = "p_device_id") val deviceId: String?,
+    @Json(name = "p_after_created_at") val afterCreatedAt: String?,
+    @Json(name = "p_after_signal_id") val afterSignalId: String?,
+    @Json(name = "p_limit") val limit: Int = 150
+)
+
+data class AckNotificationOutboxRequestDto(
+    @Json(name = "p_device_id") val deviceId: String,
+    @Json(name = "p_event_ids") val eventIds: List<String>,
+    @Json(name = "p_status") val status: String
+)
+
+data class CloudSyncCursor(
+    val lastCreatedAt: String,
+    val lastSignalId: String
+)
+
+data class PendingOutboxAck(
+    val eventId: String,
+    val status: String,
+    val queuedAtMillis: Long = System.currentTimeMillis()
 )

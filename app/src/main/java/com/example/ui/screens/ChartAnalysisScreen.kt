@@ -72,6 +72,7 @@ import com.example.data.SupabaseAuthState
 import com.example.model.AnalysisFactor
 import com.example.model.BotConfig
 import com.example.model.ChartAnalysis
+import com.example.model.CloudTradingSignalDto
 import com.example.model.HighAccuracyEvaluation
 import com.example.model.MarketFeedSource
 import com.example.model.OscillatorType
@@ -104,6 +105,7 @@ import com.example.ui.components.V2Badge
 import com.example.ui.components.V2RecessedTile
 import com.example.ui.components.V2StatGrid
 import com.example.ui.components.decisionColors
+import com.example.ui.components.formatClockTime
 import com.example.ui.components.formatCompactUsd
 import com.example.ui.components.formatPrice
 import com.example.ui.components.outcomeColors
@@ -149,6 +151,8 @@ fun ChartAnalysisScreen(
     pendingTradeDraft: TrackedTradeRecord? = null,
     selectedTradeDetailId: String? = null,
     authState: SupabaseAuthState = SupabaseAuthState(),
+    cloudSignals: List<CloudTradingSignalDto> = emptyList(),
+    selectedCloudSignalId: String? = null,
     onOpenAccountSheet: () -> Unit = {},
     onSelectSymbol: (String) -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
@@ -172,6 +176,18 @@ fun ChartAnalysisScreen(
     modifier: Modifier = Modifier
 ) {
     var showPairPicker by remember { mutableStateOf(false) }
+    val matchingCloudSignal = remember(cloudSignals, selectedCloudSignalId, config.selectedSymbol, config.timeframe) {
+        selectedCloudSignalId?.let { id ->
+            cloudSignals.firstOrNull { it.signalId == id }
+        }?.takeIf { it.symbol.equals(config.selectedSymbol, ignoreCase = true) }
+            ?: cloudSignals.firstOrNull {
+                it.symbol.equals(config.selectedSymbol, ignoreCase = true) &&
+                    it.entryTimeframe.equals(config.timeframe.code, ignoreCase = true)
+            }
+            ?: cloudSignals.firstOrNull {
+                it.symbol.equals(config.selectedSymbol, ignoreCase = true)
+            }
+    }
 
     val pulseTransition = rememberInfiniteTransition(label = "botPulse")
     val pulseAlpha by pulseTransition.animateFloat(
@@ -413,52 +429,62 @@ fun ChartAnalysisScreen(
                 }
 
                 is ChartUiState.Error -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
+                    LazyColumn(
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Surface(
-                            color = TerminalSurface,
-                            border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.5f)),
-                            shape = CardShape
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(20.dp)
+                        if (matchingCloudSignal != null) {
+                            item(key = "offline_canonical_cloud_signal", contentType = "canonical_cloud_signal") {
+                                CanonicalCloudSignalCard(
+                                    signal = matchingCloudSignal,
+                                    isOfflineFallback = true
+                                )
+                            }
+                        }
+                        item(key = "feed_error_card", contentType = "feed_error") {
+                            Surface(
+                                color = TerminalSurface,
+                                border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.5f)),
+                                shape = CardShape,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.WarningAmber,
-                                    contentDescription = "Feed error",
-                                    tint = BearCrimson,
-                                    modifier = Modifier.size(36.dp)
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = "Market Feed Unavailable",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextPrimary
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = uiState.message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary
-                                )
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Button(
-                                    onClick = onRefreshNow,
-                                    shape = ButtonShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = BinanceGold,
-                                        contentColor = Color(0xFF141414)
-                                    ),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("retry_chart_button")
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(20.dp)
                                 ) {
-                                    Text("Retry Live Feed", fontWeight = FontWeight.ExtraBold)
+                                    Icon(
+                                        imageVector = Icons.Default.WarningAmber,
+                                        contentDescription = "Feed error",
+                                        tint = BearCrimson,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = "Market Feed Unavailable",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = uiState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Button(
+                                        onClick = onRefreshNow,
+                                        shape = ButtonShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = BinanceGold,
+                                            contentColor = Color(0xFF141414)
+                                        ),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("retry_chart_button")
+                                    ) {
+                                        Text("Retry Live Feed", fontWeight = FontWeight.ExtraBold)
+                                    }
                                 }
                             }
                         }
@@ -508,6 +534,15 @@ fun ChartAnalysisScreen(
 
                         item(key = "ticker_hero", contentType = "ticker_hero") {
                             TickerHeroCard(analysis = analysis)
+                        }
+
+                        if (matchingCloudSignal != null) {
+                            item(key = "canonical_cloud_signal", contentType = "canonical_cloud_signal") {
+                                CanonicalCloudSignalCard(
+                                    signal = matchingCloudSignal,
+                                    isOfflineFallback = false
+                                )
+                            }
                         }
 
                         item(key = "interactive_chart", contentType = "candlestick_chart") {
@@ -1080,3 +1115,243 @@ private fun FactorRowItem(factor: AnalysisFactor) {
         }
     }
 }
+
+@Composable
+private fun CanonicalCloudSignalCard(
+    signal: CloudTradingSignalDto,
+    isOfflineFallback: Boolean
+) {
+    val expired = signal.isExpired()
+    val isLong = signal.direction.contains("LONG", ignoreCase = true)
+    val dirColor = if (isLong) BullEmerald else BearCrimson
+    val statusColor = if (expired) BinanceGold else BullEmerald
+    val statusLabel = if (expired) "EXPIRED" else "ACTIVE"
+    val borderColor = if (expired) BinanceGold.copy(alpha = 0.45f) else InfoCyan.copy(alpha = 0.45f)
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, borderColor),
+        shape = CardShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("canonical_cloud_signal_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    CoinLogo(symbol = signal.symbol, size = 24.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Canonical Cloud Signal",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val metaLine = buildString {
+                            append(signal.symbol)
+                            append(" • ")
+                            append(signal.entryTimeframe)
+                            append(" • ")
+                            append(signal.engineVersion ?: "v2-parity")
+                            if (isOfflineFallback) append(" • Offline Snapshot")
+                        }
+                        Text(
+                            text = metaLine,
+                            style = MonoCaption.copy(fontSize = 11.sp),
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    V2Badge(
+                        text = if (isLong) "LONG" else "SHORT",
+                        fgColor = dirColor,
+                        bgColor = dirColor.copy(alpha = 0.14f),
+                        borderColor = dirColor.copy(alpha = 0.45f)
+                    )
+                    V2Badge(
+                        text = statusLabel,
+                        fgColor = statusColor,
+                        bgColor = statusColor.copy(alpha = 0.14f),
+                        borderColor = statusColor.copy(alpha = 0.45f)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                V2RecessedTile(
+                    label = "CANONICAL ENTRY",
+                    value = formatPrice(signal.entryPrice),
+                    valueColor = TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                V2RecessedTile(
+                    label = "STOP LOSS",
+                    value = formatPrice(signal.stopLoss),
+                    valueColor = BearCrimson,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                V2RecessedTile(
+                    label = "TP1",
+                    value = formatPrice(signal.tp1),
+                    valueColor = BullEmerald,
+                    modifier = Modifier.weight(1f)
+                )
+                V2RecessedTile(
+                    label = "TP2",
+                    value = formatPrice(signal.tp2),
+                    valueColor = BullEmerald,
+                    modifier = Modifier.weight(1f)
+                )
+                V2RecessedTile(
+                    label = "TP3",
+                    value = formatPrice(signal.tp3),
+                    valueColor = InfoCyan,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            V2StatGrid(
+                items = listOf(
+                    Triple(
+                        "Entry Zone",
+                        if (signal.entryZoneLow != null && signal.entryZoneHigh != null) {
+                            "${formatPrice(signal.entryZoneLow)} – ${formatPrice(signal.entryZoneHigh)}"
+                        } else {
+                            formatPrice(signal.entryPrice)
+                        },
+                        TextPrimary
+                    ),
+                    Triple(
+                        "Confidence",
+                        "${signal.confidenceScore}/100 (${signal.signalQuality})",
+                        BinanceGold
+                    ),
+                    Triple(
+                        "Net R:R",
+                        buildString {
+                            val r1 = signal.netRrTp1?.let { String.format(Locale.US, "%.2f", it) } ?: "—"
+                            val r2 = signal.netRrTp2?.let { String.format(Locale.US, "%.2f", it) } ?: "—"
+                            append("TP1 ${r1}R · TP2 ${r2}R")
+                        },
+                        InfoCyan
+                    ),
+                    Triple(
+                        "Regime",
+                        signal.regime ?: "MTF Parity",
+                        TextSecondary
+                    )
+                )
+            )
+
+            signal.signalReason?.takeIf { it.isNotBlank() }?.let { reason ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Reason: $reason",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary
+                )
+            }
+            signal.invalidationCondition?.takeIf { it.isNotBlank() }?.let { invalidation ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Invalidation: $invalidation",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BearCrimson
+                )
+            }
+            signal.scoreSummary?.takeIf { it.isNotBlank() }?.let { summary ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = summary,
+                    style = MonoCaption.copy(fontSize = 11.sp),
+                    color = TextSecondary
+                )
+            }
+
+            signal.timeframeSummary?.let { tfSummary ->
+                if (!tfSummary.summary.isNullOrBlank() || !tfSummary.snapshots.isNullOrEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.5f))
+                    Spacer(modifier = Modifier.height(6.dp))
+                    tfSummary.summary?.takeIf { it.isNotBlank() }?.let { summaryText ->
+                        Text(
+                            text = summaryText,
+                            style = MonoCaption.copy(fontSize = 11.sp),
+                            color = InfoCyan
+                        )
+                    }
+                    tfSummary.snapshots?.takeIf { it.isNotEmpty() }?.let { snapshots ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("1d", "4h", "1h", "15m").forEach { tfKey ->
+                                val snap = snapshots[tfKey] ?: return@forEach
+                                val bias = snap.trendBias ?: "NEUTRAL"
+                                val biasColor = when {
+                                    bias.contains("BULL", ignoreCase = true) -> BullEmerald
+                                    bias.contains("BEAR", ignoreCase = true) -> BearCrimson
+                                    else -> TextSecondary
+                                }
+                                V2Badge(
+                                    text = "$tfKey: $bias${snap.rsi14?.let { " · RSI ${String.format(Locale.US, "%.0f", it)}" } ?: ""}",
+                                    fgColor = biasColor,
+                                    bgColor = TerminalSurfaceHigh,
+                                    borderColor = biasColor.copy(alpha = 0.35f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (signal.candleConfirmationTimeMs > 0L || signal.expiresAtMs > 0L) {
+                Spacer(modifier = Modifier.height(8.dp))
+                val timestamps = buildString {
+                    if (signal.candleConfirmationTimeMs > 0L) {
+                        append("Confirmed ${formatClockTime(signal.candleConfirmationTimeMs)}")
+                    }
+                    if (signal.expiresAtMs > 0L) {
+                        if (isNotEmpty()) append(" • ")
+                        append(if (expired) "Expired ${formatClockTime(signal.expiresAtMs)}" else "Valid until ${formatClockTime(signal.expiresAtMs)}")
+                    }
+                }
+                Text(
+                    text = timestamps,
+                    style = MonoCaption.copy(fontSize = 10.5.sp),
+                    color = TextMuted
+                )
+            }
+        }
+    }
+}
+

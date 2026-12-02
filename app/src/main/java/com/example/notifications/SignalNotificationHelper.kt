@@ -20,6 +20,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.model.CloudTradingSignalDto
 import com.example.model.SignalDirection
 import com.example.model.TradeAlertType
 import com.example.model.TradeDirection
@@ -46,6 +47,8 @@ object SignalNotificationHelper {
     const val EXTRA_NAVIGATE_TIMEFRAME = "extra_navigate_timeframe"
     const val EXTRA_NAVIGATE_TAB = "extra_navigate_tab"
     const val EXTRA_NAVIGATE_TRADE_ID = "extra_navigate_trade_id"
+    const val EXTRA_NAVIGATE_SIGNAL_ID = "extra_navigate_signal_id"
+    const val EXTRA_OUTBOX_EVENT_ID = "extra_outbox_event_id"
 
     enum class NotificationTone(val colorInt: Int) {
         BULLISH(COLOR_BULLISH_GREEN),
@@ -66,7 +69,21 @@ object SignalNotificationHelper {
         val directionName: String?,
         val triggerPrice: Double?,
         val stopLoss: Double?,
-        val tp1: Double?
+        val tp1: Double?,
+        val signalId: String? = null,
+        val outboxEventId: String? = null,
+        val entryZoneLow: Double? = null,
+        val entryZoneHigh: Double? = null,
+        val tp2: Double? = null,
+        val tp3: Double? = null,
+        val confidencePct: Int? = null,
+        val signalQuality: String? = null,
+        val regime: String? = null,
+        val signalReason: String? = null,
+        val invalidationCondition: String? = null,
+        val scoreSummary: String? = null,
+        val candleConfirmationTimeMs: Long? = null,
+        val expiresAtMs: Long? = null
     )
 
     fun resolveSignalDirection(rawDirection: String?): SignalDirection {
@@ -284,9 +301,27 @@ object SignalNotificationHelper {
             destinationTab = destinationTab,
             tradeId = tradeId,
             directionName = directionName,
-            triggerPrice = data["price"]?.toDoubleOrNull() ?: data["triggerPrice"]?.toDoubleOrNull(),
-            stopLoss = data["sl"]?.toDoubleOrNull() ?: data["stopLoss"]?.toDoubleOrNull(),
-            tp1 = data["tp1"]?.toDoubleOrNull() ?: data["takeProfit1"]?.toDoubleOrNull()
+            triggerPrice = data["entry_price"]?.toDoubleOrNull()
+                ?: data["price"]?.toDoubleOrNull()
+                ?: data["triggerPrice"]?.toDoubleOrNull(),
+            stopLoss = data["stop_loss"]?.toDoubleOrNull()
+                ?: data["sl"]?.toDoubleOrNull()
+                ?: data["stopLoss"]?.toDoubleOrNull(),
+            tp1 = data["tp1"]?.toDoubleOrNull() ?: data["takeProfit1"]?.toDoubleOrNull(),
+            signalId = data["signal_id"]?.trim()?.takeIf { it.isNotBlank() },
+            outboxEventId = data["event_id"]?.trim()?.takeIf { it.isNotBlank() },
+            entryZoneLow = data["entry_zone_low"]?.toDoubleOrNull(),
+            entryZoneHigh = data["entry_zone_high"]?.toDoubleOrNull(),
+            tp2 = data["tp2"]?.toDoubleOrNull() ?: data["takeProfit2"]?.toDoubleOrNull(),
+            tp3 = data["tp3"]?.toDoubleOrNull() ?: data["takeProfit3"]?.toDoubleOrNull(),
+            confidencePct = data["confidence"]?.toIntOrNull(),
+            signalQuality = data["signal_quality"]?.trim()?.takeIf { it.isNotBlank() },
+            regime = data["regime"]?.trim()?.takeIf { it.isNotBlank() },
+            signalReason = data["signal_reason"]?.trim()?.takeIf { it.isNotBlank() },
+            invalidationCondition = data["invalidation_condition"]?.trim()?.takeIf { it.isNotBlank() },
+            scoreSummary = data["score_summary"]?.trim()?.takeIf { it.isNotBlank() },
+            candleConfirmationTimeMs = data["candle_confirmation_time_ms"]?.toLongOrNull(),
+            expiresAtMs = data["expires_at_ms"]?.toLongOrNull()
         )
     }
 
@@ -300,8 +335,10 @@ object SignalNotificationHelper {
             payload.timeframeCode?.let { putExtra(EXTRA_NAVIGATE_TIMEFRAME, it) }
             payload.destinationTab?.let { putExtra(EXTRA_NAVIGATE_TAB, it) }
             payload.tradeId?.let { putExtra(EXTRA_NAVIGATE_TRADE_ID, it) }
+            payload.signalId?.let { putExtra(EXTRA_NAVIGATE_SIGNAL_ID, it) }
+            payload.outboxEventId?.let { putExtra(EXTRA_OUTBOX_EVENT_ID, it) }
         }
-        val requestCode = ((payload.tradeId ?: payload.symbol ?: payload.title) + payload.channelId).hashCode()
+        val requestCode = ((payload.signalId ?: payload.tradeId ?: payload.symbol ?: payload.title) + payload.channelId).hashCode()
         val pendingIntent = PendingIntent.getActivity(
             context,
             requestCode,
@@ -394,6 +431,84 @@ object SignalNotificationHelper {
 
         val notifId = uniqueKey.hashCode() and 0x7FFFFFFF
         return notifySafely(context, notifId, notification)
+    }
+
+    fun postMissedSignalsRecoveryNotification(
+        context: Context,
+        signals: List<CloudTradingSignalDto>
+    ): Boolean {
+        if (signals.isEmpty() || !areNotificationsAllowed(context)) return false
+        ensureChannels(context)
+
+        if (signals.size == 1) {
+            val sig = signals.first()
+            val dir = sig.resolvedDirection()
+            val dirShort = if (dir == SignalDirection.LONG || dir == SignalDirection.STRONG_LONG) "LONG" else "SHORT"
+            val tapIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_NAVIGATE_SYMBOL, sig.symbol)
+                putExtra(EXTRA_NAVIGATE_TIMEFRAME, sig.entryTimeframe)
+                putExtra(EXTRA_NAVIGATE_TAB, "CHART")
+                putExtra(EXTRA_NAVIGATE_SIGNAL_ID, sig.signalId)
+                sig.outboxEventId?.let { putExtra(EXTRA_OUTBOX_EVENT_ID, it) }
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                ("missed_${sig.signalId}").hashCode(),
+                tapIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val tone = resolveToneForDirection(dir)
+            val largeIcon = createDirectionLargeIcon(context, tone)
+            val title = "Synced Cloud Signal: $dirShort ${sig.symbol} (${sig.entryTimeframe})"
+            val body = "Entry ${formatPrice(sig.entryPrice)} • Score ${sig.confidenceScore}/100 • TP1 ${formatPrice(sig.tp1)} • SL ${formatPrice(sig.stopLoss)}"
+            val builder = NotificationCompat.Builder(context, CHANNEL_FCM_PUSH_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setColor(tone.colorInt)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+            if (largeIcon != null) builder.setLargeIcon(largeIcon)
+            return notifySafely(context, ("missed_single_${sig.signalId}").hashCode() and 0x7FFFFFFF, builder.build())
+        }
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_NAVIGATE_TAB, "ALERTS")
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            8802,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val inbox = NotificationCompat.InboxStyle()
+            .setBigContentTitle("${signals.size} Missed Cloud Signals Synced")
+        signals.take(5).forEach { sig ->
+            val dir = sig.resolvedDirection()
+            val dirShort = if (dir == SignalDirection.LONG || dir == SignalDirection.STRONG_LONG) "LONG" else "SHORT"
+            inbox.addLine("$dirShort ${sig.symbol} (${sig.entryTimeframe}) • Entry ${formatPrice(sig.entryPrice)} • ${sig.confidenceScore}/100")
+        }
+        if (signals.size > 5) {
+            inbox.setSummaryText("+${signals.size - 5} more synced to Alerts History")
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_FCM_PUSH_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(COLOR_NEUTRAL_GRAY)
+            .setContentTitle("${signals.size} Missed Cloud Signals Synced")
+            .setContentText("Tap to inspect synced canonical signals & levels")
+            .setStyle(inbox)
+            .setNumber(signals.size)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+        createDirectionLargeIcon(context, NotificationTone.NEUTRAL)?.let { builder.setLargeIcon(it) }
+        return notifySafely(context, 880200, builder.build())
     }
 
     fun postTradeAlert(

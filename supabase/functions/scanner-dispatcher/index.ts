@@ -3,6 +3,9 @@ import { isServiceRoleAuthorized } from "../_shared/auth.ts";
 import { fetchBinanceUsdtPerps } from "../_shared/binance.ts";
 import { expectedLatestClosedTimeMs } from "../_shared/validator.ts";
 
+const BATCH_SIZE = 6;
+const DEFAULT_MAX_WORKERS = 3;
+
 function scheduleBackground(promise: Promise<unknown>) {
     const rt = (globalThis as any).EdgeRuntime;
     if (rt && typeof rt.waitUntil === "function") {
@@ -16,6 +19,7 @@ async function triggerWorkers(
     workerCount: number,
     cycleId: string
 ): Promise<number> {
+    if (workerCount <= 0) return 0;
     const url = `${supabaseUrl}/functions/v1/scanner-worker`;
     const tasks = Array.from({ length: workerCount }, (_, idx) =>
         fetch(url, {
@@ -31,7 +35,6 @@ async function triggerWorkers(
     );
     const race = Promise.allSettled(tasks);
     scheduleBackground(race);
-    // Give network stack 1200ms to flush requests before response completes
     await Promise.race([race, new Promise((r) => setTimeout(r, 1200))]);
     return workerCount;
 }
@@ -54,7 +57,7 @@ Deno.serve(async (req) => {
             });
         }
 
-        let body: { force?: boolean; maxWorkers?: number } = {};
+        let body: { force?: boolean; maxWorkers?: number; triggerSource?: string } = {};
         try {
             if (req.method === "POST") {
                 const raw = await req.text();
@@ -65,63 +68,81 @@ Deno.serve(async (req) => {
         }
 
         const force = body.force === true;
-        const maxWorkers = Math.max(1, Math.min(5, Number(body.maxWorkers ?? 3) || 3));
+        const maxWorkers = Math.max(1, Math.min(4, Number(body.maxWorkers ?? DEFAULT_MAX_WORKERS) || DEFAULT_MAX_WORKERS));
+        const triggerSource = (body.triggerSource ?? "pg_cron").slice(0, 40);
+        const dispatcherId = `dispatcher_${crypto.randomUUID().slice(0, 8)}`;
         const supabase = createClient(supabaseUrl, supabaseServiceKey);
         const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
         const latest15mClosedMs = expectedLatestClosedTimeMs("15m", nowMs);
 
-        // 1. Check for in-flight or very recent cycles to prevent redundant overlap
-        if (!force) {
-            const { data: latestCycle } = await supabase
-                .from("scanner_cycles")
-                .select("cycle_id, status, started_at, completed_at")
-                .order("started_at", { ascending: false })
-                .limit(1)
-                .maybeSingle();
-
-            if (latestCycle) {
-                const startedMs = Date.parse(latestCycle.started_at);
-                const ageMs = Number.isFinite(startedMs) ? nowMs - startedMs : Infinity;
-
-                if (latestCycle.status === "PROCESSING" && ageMs < 4 * 60 * 1000) {
-                    const { count: queuedCount } = await supabase
-                        .from("scanner_batches")
-                        .select("batch_id", { count: "exact", head: true })
-                        .eq("cycle_id", latestCycle.cycle_id)
-                        .eq("status", "QUEUED");
-
-                    if ((queuedCount ?? 0) > 0) {
-                        await triggerWorkers(supabaseUrl, supabaseServiceKey, Math.min(maxWorkers, queuedCount ?? 1), latestCycle.cycle_id);
-                    }
-                    return new Response(JSON.stringify({
-                        skipped: true,
-                        reason: "Cycle already in progress",
-                        cycleId: latestCycle.cycle_id,
-                        queuedBatches: queuedCount ?? 0
-                    }), { headers: { "Content-Type": "application/json" }, status: 200 });
-                }
-
-                if (latestCycle.status === "COMPLETED" && ageMs < 4 * 60 * 1000 && startedMs > latest15mClosedMs) {
-                    return new Response(JSON.stringify({
-                        skipped: true,
-                        reason: "Latest 15m closed candle cycle already completed",
-                        cycleId: latestCycle.cycle_id
-                    }), { headers: { "Content-Type": "application/json" }, status: 200 });
-                }
-            }
+        // 1. Acquire DB-backed distributed scheduler lock or recover interrupted/stale cycles
+        const { data: lockRows, error: lockErr } = await supabase.rpc("acquire_scanner_cycle_or_recover", {
+            p_dispatcher_id: dispatcherId,
+            p_lease_seconds: 90,
+            p_stale_cycle_seconds: 360,
+            p_force: force
+        });
+        if (lockErr) {
+            throw new Error(`acquire_scanner_cycle_or_recover RPC failed: ${lockErr.message}`);
         }
 
-        // 2. Fetch eligible USD-M perpetuals from Binance
+        const lockDecision = Array.isArray(lockRows) && lockRows.length > 0 ? lockRows[0] : null;
+        if (!lockDecision) {
+            throw new Error("acquire_scanner_cycle_or_recover returned empty result");
+        }
+
+        if (lockDecision.action === "SKIP_LOCKED" || lockDecision.action === "SKIP_RECENT") {
+            return new Response(JSON.stringify({
+                skipped: true,
+                action: lockDecision.action,
+                cycleId: lockDecision.active_cycle_id,
+                latestCycleStatus: lockDecision.latest_cycle_status
+            }), { headers: { "Content-Type": "application/json" }, status: 200 });
+        }
+
+        if (lockDecision.action === "RESUME_ACTIVE" && lockDecision.active_cycle_id) {
+            const pendingCount = Number(lockDecision.queued_batches ?? 0) + Number(lockDecision.retry_batches ?? 0);
+            const workersToWake = pendingCount > 0 ? Math.min(maxWorkers, pendingCount) : 0;
+            if (workersToWake > 0) {
+                await triggerWorkers(supabaseUrl, supabaseServiceKey, workersToWake, lockDecision.active_cycle_id);
+            }
+            if ((lockDecision.expired_leases ?? 0) > 0) {
+                await supabase.from("scanner_execution_logs").insert({
+                    cycle_id: lockDecision.active_cycle_id,
+                    level: "WARN",
+                    message: `Dispatcher recovered ${lockDecision.expired_leases} expired worker leases and re-triggered ${workersToWake} workers`,
+                    details: lockDecision
+                });
+            }
+            return new Response(JSON.stringify({
+                resumed: true,
+                action: lockDecision.action,
+                cycleId: lockDecision.active_cycle_id,
+                queuedBatches: lockDecision.queued_batches,
+                retryBatches: lockDecision.retry_batches,
+                expiredLeases: lockDecision.expired_leases,
+                workersTriggered: workersToWake
+            }), { headers: { "Content-Type": "application/json" }, status: 200 });
+        }
+
+        // 2. Dynamically discover ALL active Binance USD-M USDT perpetuals (no hardcoded universe cap)
         const perps = await fetchBinanceUsdtPerps();
         if (perps.length === 0) {
+            await supabase
+                .from("scanner_scheduler_lock")
+                .update({ locked_by: null, lease_expires_at: null, active_cycle_id: null, updated_at: nowIso })
+                .eq("lock_name", "global_mtf_5m")
+                .eq("locked_by", dispatcherId);
+
             return new Response(JSON.stringify({ error: "No eligible USDT-M perpetuals fetched from Binance" }), {
                 status: 502,
                 headers: { "Content-Type": "application/json" }
             });
         }
 
-        // 3. Upsert symbol registry in bulk chunks of 100
-        const nowIso = new Date(nowMs).toISOString();
+        // 3. Upsert active symbol registry and mark any delisted/inactive symbols false
+        const activeSymbolSet = new Set(perps.map((p) => p.symbol));
         const symbolRows = perps.map((p) => ({
             symbol: p.symbol,
             base_asset: p.baseAsset,
@@ -139,11 +160,40 @@ Deno.serve(async (req) => {
             if (upErr) throw new Error(`scanner_symbols upsert failed: ${upErr.message}`);
         }
 
-        // 4. Create logical cycle
+        const { data: existingActiveRows } = await supabase
+            .from("scanner_symbols")
+            .select("symbol")
+            .eq("is_active", true);
+        const delistedSymbols = (existingActiveRows ?? [])
+            .map((r: any) => r.symbol)
+            .filter((sym: string) => !activeSymbolSet.has(sym));
+        for (let i = 0; i < delistedSymbols.length; i += 100) {
+            await supabase
+                .from("scanner_symbols")
+                .update({ is_active: false, updated_at: nowIso })
+                .in("symbol", delistedSymbols.slice(i, i + 100));
+        }
+
+        // 4. Create cycle with full batch tracking metadata
+        const symbols = perps.map((p) => p.symbol);
+        const totalBatches = Math.ceil(symbols.length / BATCH_SIZE);
+        const expiresAtIso = new Date(nowMs + 6 * 60 * 1000).toISOString();
+
         const { data: cycle, error: cycleErr } = await supabase
             .from("scanner_cycles")
             .insert({
                 total_symbols: perps.length,
+                universe_count: perps.length,
+                total_batches: totalBatches,
+                pending_batches: totalBatches,
+                completed_batches: 0,
+                failed_batches: 0,
+                completed_symbols: 0,
+                failed_symbols: 0,
+                heartbeat_at: nowIso,
+                expires_at: expiresAtIso,
+                trigger_source: triggerSource,
+                engine_version: "v2-parity",
                 status: "PROCESSING"
             })
             .select()
@@ -153,43 +203,70 @@ Deno.serve(async (req) => {
             throw new Error(`Failed to create cycle: ${cycleErr?.message}`);
         }
 
-        // 5. Chunk symbols into batches of 8
-        const batchSize = 8;
-        const symbols = perps.map((p) => p.symbol);
+        await supabase
+            .from("scanner_scheduler_lock")
+            .update({
+                active_cycle_id: cycle.cycle_id,
+                lease_expires_at: expiresAtIso,
+                updated_at: nowIso
+            })
+            .eq("lock_name", "global_mtf_5m")
+            .eq("locked_by", dispatcherId);
+
+        // 5. Chunk symbols into small indexed batches respecting Supabase free-tier worker budget
         const batchesToInsert = [];
-        for (let i = 0; i < symbols.length; i += batchSize) {
+        for (let i = 0, batchIdx = 0; i < symbols.length; i += BATCH_SIZE, batchIdx++) {
             batchesToInsert.push({
                 cycle_id: cycle.cycle_id,
-                symbols: symbols.slice(i, i + batchSize),
-                status: "QUEUED"
+                batch_index: batchIdx,
+                symbols: symbols.slice(i, i + BATCH_SIZE),
+                status: "QUEUED",
+                max_retries: 3
             });
         }
 
-        const { error: batchErr } = await supabase.from("scanner_batches").insert(batchesToInsert);
-        if (batchErr) {
-            throw new Error(`Failed to insert batches: ${batchErr.message}`);
+        for (let i = 0; i < batchesToInsert.length; i += 100) {
+            const { error: batchErr } = await supabase
+                .from("scanner_batches")
+                .insert(batchesToInsert.slice(i, i + 100));
+            if (batchErr) {
+                throw new Error(`Failed to insert batches: ${batchErr.message}`);
+            }
         }
 
         await supabase.from("scanner_execution_logs").insert({
             cycle_id: cycle.cycle_id,
             level: "INFO",
-            message: `Dispatched global MTF scan cycle across ${perps.length} symbols (${batchesToInsert.length} batches)`,
-            details: { totalSymbols: perps.length, totalBatches: batchesToInsert.length, latest15mClosedMs }
+            message: `Dispatched global MTF v2 scan cycle across ${perps.length} active USD-M USDT perpetuals (${totalBatches} batches x ${BATCH_SIZE})`,
+            details: {
+                dispatcherId,
+                triggerSource,
+                engineVersion: "v2-parity",
+                totalSymbols: perps.length,
+                delistedMarkedInactive: delistedSymbols.length,
+                totalBatches,
+                batchSize: BATCH_SIZE,
+                maxWorkers,
+                latest15mClosedMs
+            }
         });
 
-        // 6. Kick off initial workers (which will self-chain remaining batches)
+        // 6. Trigger bounded initial workers (self-chaining handles the queue)
         const kicked = await triggerWorkers(
             supabaseUrl,
             supabaseServiceKey,
-            Math.min(maxWorkers, batchesToInsert.length),
+            Math.min(maxWorkers, totalBatches),
             cycle.cycle_id
         );
 
         return new Response(JSON.stringify({
             success: true,
+            action: "START_NEW",
             cycleId: cycle.cycle_id,
+            engineVersion: "v2-parity",
             totalSymbols: perps.length,
-            totalBatches: batchesToInsert.length,
+            totalBatches,
+            batchSize: BATCH_SIZE,
             workersTriggered: kicked
         }), { headers: { "Content-Type": "application/json" }, status: 200 });
     } catch (err: any) {

@@ -43,7 +43,19 @@ data class TriggeredAlertEvent(
     val stopLoss: Double,
     val takeProfit1: Double,
     val confidencePct: Int,
-    val triggeredAtMillis: Long
+    val triggeredAtMillis: Long,
+    val signalId: String? = null,
+    val outboxEventId: String? = null,
+    val entryZoneLow: Double? = null,
+    val entryZoneHigh: Double? = null,
+    val takeProfit2: Double? = null,
+    val takeProfit3: Double? = null,
+    val signalReason: String? = null,
+    val invalidationCondition: String? = null,
+    val scoreSummary: String? = null,
+    val timeframeSummaryText: String? = null,
+    val expiresAtMillis: Long? = null,
+    val isMissedSync: Boolean = false
 ) {
     val direction: SignalDirection
         get() = SignalDirection.entries.firstOrNull { it.name == directionName } ?: SignalDirection.NEUTRAL

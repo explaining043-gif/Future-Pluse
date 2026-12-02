@@ -334,10 +334,10 @@ class FcmTokenRepository(private val context: Context) {
             serviceRoleBlocked: Boolean = BuildConfig.SUPABASE_SERVICE_ROLE_BLOCKED
         ): String? {
             if (serviceRoleBlocked || isServiceRoleKey(anonKey)) {
-                return "Security block: SUPABASE_ANON_KEY contains a secret/service-role key, which cannot be shipped in an Android APK. Replace it in AI Studio Secrets with your Supabase Publishable (sb_publishable_...) or Anon public key."
+                return "Security block: SUPABASE_ANON_KEY contains a secret/service-role key, which cannot be shipped in an Android APK. Replace it in AI Studio Secrets (or GitHub Actions Secrets) with your Supabase Publishable (sb_publishable_...) or Anon public key."
             }
             if (isSupabaseConfigured(url, anonKey)) return null
-            return "Supabase is not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets."
+            return "Supabase is not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets or GitHub Actions Secrets."
         }
 
         fun buildAuthorizationHeader(apiKey: String, userAccessToken: String? = null): String? {

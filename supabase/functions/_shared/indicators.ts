@@ -171,7 +171,7 @@ export function computeAtr(candles: Candle[], period = 14): (number | null)[] {
 
 export function computeAdx(candles: Candle[], period = 14): (AdxPoint | null)[] {
     const result: (AdxPoint | null)[] = new Array(candles.length).fill(null);
-    if (candles.size < period * 2 && candles.length < period * 2) return result;
+    if (candles.length < period * 2) return result;
 
     const tr: number[] = new Array(candles.length).fill(0);
     const plusDm: number[] = new Array(candles.length).fill(0);

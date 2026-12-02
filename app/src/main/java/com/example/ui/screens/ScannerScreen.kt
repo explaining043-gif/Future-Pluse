@@ -69,6 +69,7 @@ import com.example.model.AnalysisMode
 import com.example.model.BotConfig
 import com.example.model.ChartAnalysis
 import com.example.model.CloudScannerCycleDto
+import com.example.model.CloudScannerHealthSummaryDto
 import com.example.model.CloudScannerSymbolDto
 import com.example.model.CloudTradingSignalDto
 import com.example.model.FinalSignalOutcome
@@ -128,6 +129,7 @@ fun ScannerScreen(
     latestCloudCycle: CloudScannerCycleDto? = null,
     cloudSymbols: List<CloudScannerSymbolDto> = emptyList(),
     cloudSignals: List<CloudTradingSignalDto> = emptyList(),
+    cloudHealthSummary: CloudScannerHealthSummaryDto? = null,
     isCloudScannerLoading: Boolean = false,
     cloudScannerError: String? = null,
     onRefreshCloudScanner: () -> Unit = {},
@@ -425,6 +427,7 @@ fun ScannerScreen(
                         latestCycle = latestCloudCycle,
                         cloudSymbolsCount = cloudSymbols.size,
                         cloudSignals = cloudSignals,
+                        healthSummary = cloudHealthSummary,
                         isLoading = isCloudScannerLoading,
                         errorMessage = cloudScannerError,
                         onRefresh = onRefreshCloudScanner,
@@ -866,30 +869,35 @@ private fun CloudScannerOverviewCard(
     latestCycle: CloudScannerCycleDto?,
     cloudSymbolsCount: Int,
     cloudSignals: List<CloudTradingSignalDto>,
+    healthSummary: CloudScannerHealthSummaryDto?,
     isLoading: Boolean,
     errorMessage: String?,
     onRefresh: () -> Unit,
     onOpenChart: (String) -> Unit
 ) {
+    var showAllSignals by remember { mutableStateOf(false) }
     val hasConfigBlock = errorMessage?.contains("SUPABASE_ANON_KEY", ignoreCase = true) == true ||
         errorMessage?.contains("not configured", ignoreCase = true) == true
+    val healthStatusRaw = healthSummary?.healthStatus?.uppercase(Locale.US)?.takeIf { it.isNotBlank() }
     val status = when {
         hasConfigBlock -> "CONFIG"
-        errorMessage != null && latestCycle == null -> "OFFLINE"
+        errorMessage != null && latestCycle == null && healthSummary == null -> "OFFLINE"
+        healthStatusRaw != null -> healthStatusRaw
         latestCycle != null -> latestCycle.status.uppercase(Locale.US)
         isLoading -> "SYNCING"
         else -> "IDLE"
     }
     val statusColor = when (status) {
-        "COMPLETED" -> BullEmerald
-        "PROCESSING", "SYNCING" -> BinanceGold
+        "COMPLETED", "HEALTHY", "OK" -> BullEmerald
+        "RUNNING", "PROCESSING", "SYNCING" -> BinanceGold
+        "DEGRADED", "STALLED" -> BinanceGold
         "FAILED", "CONFIG", "OFFLINE" -> BearCrimson
         else -> InfoCyan
     }
 
     Surface(
         color = TerminalSurface,
-        border = BorderStroke(1.dp, if (hasConfigBlock) BearCrimson.copy(alpha = 0.55f) else TerminalBorder),
+        border = BorderStroke(1.dp, if (hasConfigBlock || status == "FAILED") BearCrimson.copy(alpha = 0.55f) else TerminalBorder),
         shape = CardShape,
         modifier = Modifier
             .fillMaxWidth()
@@ -928,15 +936,27 @@ private fun CloudScannerOverviewCard(
                                 text = status,
                                 fgColor = statusColor,
                                 bgColor = statusColor.copy(alpha = 0.14f),
-                                borderColor = statusColor.copy(alpha = 0.45f)
+                                borderColor = statusColor.copy(alpha = 0.45f),
+                                modifier = Modifier.testTag("cloud_health_status_badge")
                             )
                         }
                         Spacer(modifier = Modifier.height(3.dp))
+                        val universeCount = healthSummary?.activeSymbolCount?.takeIf { it > 0 }
+                            ?: latestCycle?.totalSymbols?.takeIf { it > 0 }
+                            ?: cloudSymbolsCount
+                        val completedSyms = healthSummary?.completedSymbols ?: latestCycle?.completedSymbols ?: 0
+                        val totalSyms = healthSummary?.totalSymbols?.takeIf { it > 0 }
+                            ?: latestCycle?.totalSymbols?.takeIf { it > 0 }
+                            ?: universeCount
+                        val failedSyms = healthSummary?.failedSymbols ?: latestCycle?.failedSymbols ?: 0
                         val summary = when {
                             errorMessage != null -> errorMessage
-                            latestCycle != null -> buildString {
-                                append("${latestCycle.completedSymbols}/${latestCycle.totalSymbols} perps")
-                                if (latestCycle.failedSymbols > 0) append(" • ${latestCycle.failedSymbols} failed")
+                            healthSummary != null || latestCycle != null -> buildString {
+                                append("$completedSyms/$totalSyms perps")
+                                if (universeCount > 0 && universeCount != totalSyms) {
+                                    append(" (universe $universeCount)")
+                                }
+                                if (failedSyms > 0) append(" • $failedSyms failed")
                                 append(" • ${cloudSignals.size} confirmed")
                             }
                             cloudSymbolsCount > 0 -> "$cloudSymbolsCount perps synced • ${cloudSignals.size} confirmed"
@@ -946,7 +966,7 @@ private fun CloudScannerOverviewCard(
                             text = summary,
                             style = MonoCaption.copy(fontSize = 11.sp),
                             color = if (errorMessage != null) BearCrimson else TextSecondary,
-                            maxLines = if (errorMessage != null) 4 else 1,
+                            maxLines = if (errorMessage != null) 4 else 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -967,11 +987,55 @@ private fun CloudScannerOverviewCard(
                 }
             }
 
-            if (isLoading || (latestCycle?.status == "PROCESSING" && latestCycle.totalSymbols > 0)) {
+            if (healthSummary != null) {
                 Spacer(modifier = Modifier.height(8.dp))
-                if (latestCycle != null && latestCycle.totalSymbols > 0 && latestCycle.status == "PROCESSING") {
-                    val progress = (latestCycle.completedSymbols.toFloat() / latestCycle.totalSymbols.toFloat())
-                        .coerceIn(0f, 1f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    V2Badge(
+                        text = "UNIVERSE ${healthSummary.activeSymbolCount}",
+                        fgColor = InfoCyan,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                    V2Badge(
+                        text = "BATCHES ${healthSummary.completedBatches}/${healthSummary.totalBatches}",
+                        fgColor = if (healthSummary.failedBatches > 0) BinanceGold else BullEmerald,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                    if (healthSummary.failedBatches > 0) {
+                        V2Badge(
+                            text = "FAILED BATCHES ${healthSummary.failedBatches}",
+                            fgColor = BearCrimson,
+                            bgColor = BearCrimson.copy(alpha = 0.12f),
+                            borderColor = BearCrimson.copy(alpha = 0.45f)
+                        )
+                    }
+                    V2Badge(
+                        text = "OUTBOX P:${healthSummary.outboxPendingCount} S:${healthSummary.outboxSentCount} D:${healthSummary.outboxDeliveredCount} F:${healthSummary.outboxFailedCount}",
+                        fgColor = if (healthSummary.outboxFailedCount > 0) BearCrimson else TextSecondary,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                    V2Badge(
+                        text = "DEVICES ${healthSummary.activeDeviceCount}",
+                        fgColor = TextSecondary,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                }
+            }
+
+            if (isLoading || ((status == "PROCESSING" || status == "RUNNING") && (healthSummary?.totalSymbols ?: latestCycle?.totalSymbols ?: 0) > 0)) {
+                Spacer(modifier = Modifier.height(8.dp))
+                val totalProg = (healthSummary?.totalSymbols ?: latestCycle?.totalSymbols ?: 0)
+                val doneProg = (healthSummary?.completedSymbols ?: latestCycle?.completedSymbols ?: 0)
+                if ((status == "PROCESSING" || status == "RUNNING") && totalProg > 0) {
+                    val progress = (doneProg.toFloat() / totalProg.toFloat()).coerceIn(0f, 1f)
                     LinearProgressIndicator(
                         progress = { progress },
                         color = BinanceGold,
@@ -994,10 +1058,11 @@ private fun CloudScannerOverviewCard(
             }
 
             if (cloudSignals.isNotEmpty()) {
+                val visibleSignals = if (showAllSignals) cloudSignals else cloudSignals.take(6)
                 Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
                 Spacer(modifier = Modifier.height(8.dp))
-                cloudSignals.take(4).forEachIndexed { idx, sig ->
+                visibleSignals.forEachIndexed { idx, sig ->
                     val isLong = sig.direction.contains("LONG", ignoreCase = true)
                     val dirColor = if (isLong) BullEmerald else BearCrimson
                     val (base, quote) = splitPerpSymbol(sig.symbol)
@@ -1055,8 +1120,26 @@ private fun CloudScannerOverviewCard(
                             color = BinanceGold
                         )
                     }
-                    if (idx < minOf(cloudSignals.size, 4) - 1) {
+                    if (idx < visibleSignals.lastIndex) {
                         HorizontalDivider(color = TerminalBorder.copy(alpha = 0.35f))
+                    }
+                }
+                if (cloudSignals.size > 6) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(TileShape)
+                            .clickable { showAllSignals = !showAllSignals }
+                            .testTag("scanner_toggle_all_cloud_signals")
+                    ) {
+                        Text(
+                            text = if (showAllSignals) "Show Fewer" else "View All ${cloudSignals.size} Cloud Signals",
+                            style = MonoCaption.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
+                            color = BinanceGold
+                        )
                     }
                 }
             }

@@ -12,6 +12,10 @@ import {
     type TimeframeCode
 } from "../_shared/validator.ts";
 
+const COOLDOWN_MS = 30 * 60 * 1000;
+const BATCH_LEASE_SECONDS = 120;
+const WORKER_SOFT_BUDGET_MS = 38_000;
+
 function scheduleBackground(promise: Promise<unknown>) {
     const rt = (globalThis as any).EdgeRuntime;
     if (rt && typeof rt.waitUntil === "function") {
@@ -71,41 +75,51 @@ async function processSymbol(
 }
 
 Deno.serve(async (req) => {
+    const startedMs = Date.now();
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!supabaseUrl || !supabaseServiceKey) {
+        return new Response(JSON.stringify({ error: "Missing Supabase environment variables" }), {
+            headers: { "Content-Type": "application/json" },
+            status: 500
+        });
+    }
+
+    if (!(await isServiceRoleAuthorized(req, supabaseUrl, supabaseServiceKey))) {
+        return new Response(JSON.stringify({ error: "Unauthorized: service_role authorization required" }), {
+            headers: { "Content-Type": "application/json" },
+            status: 401
+        });
+    }
+
+    let body: { chainDepth?: number; cycleId?: string } = {};
     try {
-        const supabaseUrl = Deno.env.get("SUPABASE_URL");
-        const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-        if (!supabaseUrl || !supabaseServiceKey) {
-            return new Response(JSON.stringify({ error: "Missing Supabase environment variables" }), {
-                headers: { "Content-Type": "application/json" },
-                status: 500
-            });
+        if (req.method === "POST") {
+            const raw = await req.text();
+            if (raw.trim().length > 0) body = JSON.parse(raw);
         }
+    } catch {
+        // Ignore empty/malformed JSON body
+    }
 
-        if (!(await isServiceRoleAuthorized(req, supabaseUrl, supabaseServiceKey))) {
-            return new Response(JSON.stringify({ error: "Unauthorized: service_role authorization required" }), {
-                headers: { "Content-Type": "application/json" },
-                status: 401
-            });
-        }
+    const chainDepth = Number(body.chainDepth ?? 0) || 0;
+    const requestedCycleId = typeof body.cycleId === "string" && body.cycleId.length > 0 ? body.cycleId : null;
+    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const workerId = `worker_${crypto.randomUUID().slice(0, 8)}`;
 
-        let body: { chainDepth?: number } = {};
-        try {
-            if (req.method === "POST") {
-                const raw = await req.text();
-                if (raw.trim().length > 0) body = JSON.parse(raw);
-            }
-        } catch {
-            // Ignore empty/malformed JSON body
-        }
-        const chainDepth = Number(body.chainDepth ?? 0) || 0;
+    let claimedBatchId: string | null = null;
+    let cycleId: string | null = requestedCycleId;
+    let successCount = 0;
+    let failCount = 0;
+    let lastError: string | null = null;
+    let batchCompleted = false;
 
-        const supabase = createClient(supabaseUrl, supabaseServiceKey);
-        const workerId = `worker_${crypto.randomUUID().slice(0, 8)}`;
-
-        // 1. Atomically claim a queued batch (or expired lease) via RPC
+    try {
+        // 1. Atomically claim a QUEUED, due RETRY, or lease-expired batch via v2 3-arg RPC
         const { data: batches, error: claimErr } = await supabase.rpc("claim_scanner_batch", {
             p_worker_id: workerId,
-            p_lease_seconds: 90
+            p_lease_seconds: BATCH_LEASE_SECONDS,
+            p_cycle_id: requestedCycleId
         });
 
         if (claimErr) {
@@ -114,14 +128,14 @@ Deno.serve(async (req) => {
 
         const batch = Array.isArray(batches) && batches.length > 0 ? batches[0] : null;
         if (!batch) {
-            return new Response(JSON.stringify({ message: "No queued batches found to claim" }), {
+            return new Response(JSON.stringify({ message: "No claimable batches found", cycleId: requestedCycleId }), {
                 headers: { "Content-Type": "application/json" },
                 status: 200
             });
         }
 
-        const batchId: string = batch.batch_id;
-        const cycleId: string = batch.cycle_id;
+        claimedBatchId = batch.batch_id;
+        cycleId = batch.cycle_id;
         const symbols: string[] = Array.isArray(batch.symbols) ? batch.symbols : [];
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
@@ -132,33 +146,70 @@ Deno.serve(async (req) => {
             "1d": expectedLatestClosedTimeMs("1d", nowMs)
         };
 
-        // 2. Bulk load funding rates & HTF cache states for the entire batch
-        const [{ data: symRows }, { data: tfRows }] = await Promise.all([
+        // 2. Bulk load funding rates, HTF cached payloads, and recent confirmed signals (30m cooldown)
+        const cooldownFloorMs = nowMs - COOLDOWN_MS;
+        const [{ data: symRows }, { data: tfRows }, { data: recentSignals }] = await Promise.all([
             supabase.from("scanner_symbols").select("symbol, funding_rate").in("symbol", symbols),
             supabase.from("scanner_tf_state")
                 .select("symbol, timeframe_code, closed_candle_time, payload_json")
                 .in("symbol", symbols)
-                .in("timeframe_code", ["1h", "4h", "1d"])
+                .in("timeframe_code", ["1h", "4h", "1d"]),
+            supabase.from("trading_signals")
+                .select("symbol, direction, entry_timeframe, candle_confirmation_time_ms")
+                .in("symbol", symbols)
+                .gte("candle_confirmation_time_ms", cooldownFloorMs)
         ]);
 
         const fundingMap = new Map<string, number | null>(
-            (symRows ?? []).map((r: any) => [r.symbol, r.funding_rate !== null && r.funding_rate !== undefined ? Number(r.funding_rate) : null])
+            (symRows ?? []).map((r: any) => [
+                r.symbol,
+                r.funding_rate !== null && r.funding_rate !== undefined ? Number(r.funding_rate) : null
+            ])
         );
+
         const tfCacheBySymbol = new Map<string, Map<string, any>>();
         for (const r of (tfRows ?? [])) {
             if (!tfCacheBySymbol.has(r.symbol)) tfCacheBySymbol.set(r.symbol, new Map());
             tfCacheBySymbol.get(r.symbol)!.set(r.timeframe_code, r);
         }
 
-        let successCount = 0;
-        let failCount = 0;
-        let lastError: string | null = null;
+        const recentSignalMap = new Map<string, number>();
+        for (const s of (recentSignals ?? [])) {
+            const key = `${s.symbol}_${s.entry_timeframe}_${s.direction}`;
+            const ts = Number(s.candle_confirmation_time_ms ?? 0);
+            const prev = recentSignalMap.get(key) ?? 0;
+            if (ts > prev) recentSignalMap.set(key, ts);
+        }
+
         let totalReusedHtf = 0;
+        let cooldownSkippedCount = 0;
         const tfUpserts: any[] = [];
         const insertedSignalIds: string[] = [];
+        const symbolUpdates: any[] = [];
 
-        // 3. Process batch symbols with bounded concurrency of 2
+        // 3. Process symbols in bounded concurrency pairs of 2 with batch lease heartbeats
         for (let i = 0; i < symbols.length; i += 2) {
+            if (i > 0) {
+                await supabase.rpc("heartbeat_scanner_batch", {
+                    p_batch_id: claimedBatchId,
+                    p_worker_id: workerId,
+                    p_lease_seconds: BATCH_LEASE_SECONDS
+                });
+            }
+
+            if (Date.now() - startedMs > WORKER_SOFT_BUDGET_MS) {
+                const remaining = symbols.slice(i);
+                failCount += remaining.length;
+                lastError = `Worker exceeded ${WORKER_SOFT_BUDGET_MS}ms budget cleanly at index ${i}/${symbols.length}`;
+                await supabase.from("scanner_execution_logs").insert({
+                    cycle_id: cycleId,
+                    level: "WARN",
+                    message: lastError,
+                    details: { batchId: claimedBatchId, workerId, batchIndex: batch.batch_index, remaining }
+                });
+                break;
+            }
+
             const pair = symbols.slice(i, i + 2);
             const settled = await Promise.allSettled(
                 pair.map((sym) =>
@@ -178,18 +229,18 @@ Deno.serve(async (req) => {
                 if (res.status === "rejected") {
                     failCount++;
                     lastError = res.reason?.message ?? String(res.reason);
-                    await supabase.from("scanner_symbols").update({
+                    symbolUpdates.push({
+                        symbol: sym,
                         overall_status: "FAILED",
                         last_error: lastError,
                         updated_at: nowIso
-                    }).eq("symbol", sym);
+                    });
                     continue;
                 }
 
                 const { analysis, reusedHtfCount } = res.value;
                 totalReusedHtf += reusedHtfCount;
 
-                // Queue scanner_tf_state upserts for freshly analyzed TFs
                 for (const [tf, payload] of Object.entries(analysis.tfCachePayloads)) {
                     const snap = payload.snapshot;
                     tfUpserts.push({
@@ -210,7 +261,8 @@ Deno.serve(async (req) => {
 
                 const dataValid = analysis.gates[0]?.passed === true;
                 const symStatus = !dataValid ? "STALE" : reusedHtfCount > 0 ? "REUSED" : "FRESH";
-                await supabase.from("scanner_symbols").update({
+                symbolUpdates.push({
+                    symbol: sym,
                     last_15m_closed_at: analysis.tfSnapshots["15m"]?.closedAtMillis ?? null,
                     last_1h_closed_at: analysis.tfSnapshots["1h"]?.closedAtMillis ?? null,
                     last_4h_closed_at: analysis.tfSnapshots["4h"]?.closedAtMillis ?? null,
@@ -221,36 +273,58 @@ Deno.serve(async (req) => {
                     last_scanned_at: nowIso,
                     last_error: dataValid ? null : (analysis.rejectionReasons[0] ?? null),
                     updated_at: nowIso
-                }).eq("symbol", sym);
+                });
 
-                // Persist confirmed 10-gate signals idempotently
+                // Persist confirmed 10-gate signals idempotently, enforcing 30m SignalStability cooldown
                 if (analysis.allGatesPassed && analysis.decision !== "NO_TRADE") {
-                    const dedupeKey = `${sym}_${analysis.timeframe}_${analysis.decision}_${analysis.candleConfirmationTime}`;
-                    const { data: insertedRows, error: sigErr } = await supabase
-                        .from("trading_signals")
-                        .upsert({
-                            symbol: sym,
-                            direction: analysis.decision,
-                            entry_timeframe: analysis.timeframe,
-                            entry_price: analysis.entryPrice,
-                            stop_loss: analysis.stopLoss,
-                            tp1: analysis.tp1,
-                            tp2: analysis.tp2,
-                            tp3: analysis.tp3,
-                            net_rr_tp1: analysis.netRrTp1,
-                            net_rr_tp2: analysis.netRrTp2,
-                            confidence_score: analysis.confluenceScore,
-                            signal_quality: analysis.signalQuality,
-                            regime: analysis.regime,
-                            candle_confirmation_time_ms: analysis.candleConfirmationTime,
-                            expires_at_ms: analysis.candleConfirmationTime + 4 * 15 * 60 * 1000,
-                            dedupe_key: dedupeKey
-                        }, { onConflict: "dedupe_key", ignoreDuplicates: true })
-                        .select("signal_id");
+                    const cooldownKey = `${sym}_${analysis.timeframe}_${analysis.decision}`;
+                    const lastConfirmMs = recentSignalMap.get(cooldownKey) ?? 0;
+                    const inCooldown = lastConfirmMs > 0 &&
+                        (analysis.candleConfirmationTime - lastConfirmMs) < COOLDOWN_MS;
 
-                    if (!sigErr && Array.isArray(insertedRows)) {
-                        for (const row of insertedRows) {
-                            if (row?.signal_id) insertedSignalIds.push(row.signal_id);
+                    if (inCooldown) {
+                        cooldownSkippedCount++;
+                    } else {
+                        const dedupeKey = `${sym}_${analysis.timeframe}_${analysis.decision}_${analysis.candleConfirmationTime}`;
+                        const { data: insertedRows, error: sigErr } = await supabase
+                            .from("trading_signals")
+                            .upsert({
+                                symbol: sym,
+                                direction: analysis.decision,
+                                entry_timeframe: analysis.timeframe,
+                                entry_price: analysis.entryPrice,
+                                entry_zone_low: analysis.entryZoneLow,
+                                entry_zone_high: analysis.entryZoneHigh,
+                                stop_loss: analysis.stopLoss,
+                                tp1: analysis.tp1,
+                                tp2: analysis.tp2,
+                                tp3: analysis.tp3,
+                                net_rr_tp1: analysis.netRrTp1,
+                                net_rr_tp2: analysis.netRrTp2,
+                                confidence_score: analysis.confluenceScore,
+                                signal_quality: analysis.signalQuality,
+                                regime: analysis.regime,
+                                engine_version: "v2-parity",
+                                signal_reason: analysis.signalReason,
+                                invalidation_condition: analysis.invalidationCondition,
+                                score_summary: analysis.scoreSummary,
+                                timeframe_summary: {
+                                    summary: analysis.timeframeSummary,
+                                    snapshots: analysis.tfSnapshots
+                                },
+                                candle_confirmation_time_ms: analysis.candleConfirmationTime,
+                                expires_at_ms: analysis.candleConfirmationTime + 4 * 15 * 60 * 1000,
+                                dedupe_key: dedupeKey
+                            }, { onConflict: "dedupe_key", ignoreDuplicates: true })
+                            .select("signal_id");
+
+                        if (sigErr) {
+                            lastError = `trading_signals upsert error (${sym}): ${sigErr.message}`;
+                        } else if (Array.isArray(insertedRows)) {
+                            for (const row of insertedRows) {
+                                if (row?.signal_id) insertedSignalIds.push(row.signal_id);
+                            }
+                            recentSignalMap.set(cooldownKey, analysis.candleConfirmationTime);
                         }
                     }
                 }
@@ -259,7 +333,12 @@ Deno.serve(async (req) => {
             }
         }
 
-        // 4. Bulk upsert freshly analyzed TF state rows
+        // 4. Persist symbol statuses & HTF cache payloads
+        for (const symUpd of symbolUpdates) {
+            const { symbol, ...fields } = symUpd;
+            await supabase.from("scanner_symbols").update(fields).eq("symbol", symbol);
+        }
+
         if (tfUpserts.length > 0) {
             const { error: tfUpErr } = await supabase
                 .from("scanner_tf_state")
@@ -269,20 +348,37 @@ Deno.serve(async (req) => {
             }
         }
 
-        // 5. Complete the batch atomically via RPC
+        // 5. Complete the batch atomically via v2 5-arg RPC
         const { error: completeErr } = await supabase.rpc("complete_scanner_batch", {
-            p_batch_id: batchId,
+            p_batch_id: claimedBatchId,
             p_success_count: successCount,
             p_failed_count: failCount,
-            p_error_message: lastError
+            p_error_message: lastError,
+            p_retry_backoff_seconds: 30
         });
         if (completeErr) {
             throw new Error(`complete_scanner_batch RPC failed: ${completeErr.message}`);
         }
+        batchCompleted = true;
 
-        // 6. Trigger fcm-notifier if new confirmed signals were inserted
+        // 6. Persist durable notification_outbox rows BEFORE triggering fcm-notifier
         const backgroundTasks: Promise<unknown>[] = [];
+        let outboxEnqueued = 0;
         if (insertedSignalIds.length > 0) {
+            const { data: enqueueCount, error: enqueueErr } = await supabase.rpc("enqueue_signal_outbox_events", {
+                p_signal_ids: insertedSignalIds
+            });
+            if (enqueueErr) {
+                await supabase.from("scanner_execution_logs").insert({
+                    cycle_id: cycleId,
+                    level: "ERROR",
+                    message: `enqueue_signal_outbox_events failed: ${enqueueErr.message}`,
+                    details: { insertedSignalIds }
+                });
+            } else {
+                outboxEnqueued = Number(enqueueCount ?? 0);
+            }
+
             backgroundTasks.push(
                 fetch(`${supabaseUrl}/functions/v1/fcm-notifier`, {
                     method: "POST",
@@ -297,15 +393,25 @@ Deno.serve(async (req) => {
             );
         }
 
-        // 7. Self-chain to next queued batch so all batches complete automatically
+        // 7. Self-chain to next QUEUED or due RETRY batch within this cycle
         let chained = false;
-        if (chainDepth < 100) {
-            const { count: remainingQueued } = await supabase
-                .from("scanner_batches")
-                .select("batch_id", { count: "exact", head: true })
-                .eq("status", "QUEUED");
+        if (chainDepth < 150) {
+            const checkNowIso = new Date().toISOString();
+            const [{ count: queuedCount }, { count: dueRetryCount }] = await Promise.all([
+                supabase
+                    .from("scanner_batches")
+                    .select("batch_id", { count: "exact", head: true })
+                    .eq("cycle_id", cycleId)
+                    .eq("status", "QUEUED"),
+                supabase
+                    .from("scanner_batches")
+                    .select("batch_id", { count: "exact", head: true })
+                    .eq("cycle_id", cycleId)
+                    .eq("status", "RETRY")
+                    .lte("next_retry_at", checkNowIso)
+            ]);
 
-            if ((remainingQueued ?? 0) > 0) {
+            if ((queuedCount ?? 0) + (dueRetryCount ?? 0) > 0) {
                 chained = true;
                 backgroundTasks.push(
                     fetch(`${supabaseUrl}/functions/v1/scanner-worker`, {
@@ -325,25 +431,38 @@ Deno.serve(async (req) => {
         if (backgroundTasks.length > 0) {
             const joined = Promise.allSettled(backgroundTasks);
             scheduleBackground(joined);
-            await Promise.race([joined, new Promise((r) => setTimeout(r, 800))]);
+            await Promise.race([joined, new Promise((r) => setTimeout(r, 900))]);
         }
 
         return new Response(JSON.stringify({
             success: true,
-            batchId,
+            batchId: claimedBatchId,
             cycleId,
+            batchIndex: batch.batch_index,
             symbolsProcessed: symbols.length,
             successCount,
             failCount,
             reusedHtfCount: totalReusedHtf,
+            cooldownSkippedCount,
             signalsInserted: insertedSignalIds.length,
-            chainedNextWorker: chained
+            outboxEnqueued,
+            chainedNextWorker: chained,
+            durationMs: Date.now() - startedMs
         }), {
             headers: { "Content-Type": "application/json" },
             status: 200
         });
     } catch (err: any) {
-        return new Response(JSON.stringify({ error: err.message }), {
+        if (claimedBatchId && !batchCompleted) {
+            await supabase.rpc("complete_scanner_batch", {
+                p_batch_id: claimedBatchId,
+                p_success_count: successCount,
+                p_failed_count: Math.max(1, failCount),
+                p_error_message: err?.message ?? String(err),
+                p_retry_backoff_seconds: 30
+            }).catch(() => null);
+        }
+        return new Response(JSON.stringify({ error: err?.message ?? String(err) }), {
             headers: { "Content-Type": "application/json" },
             status: 500
         });

@@ -21,6 +21,7 @@ import type { NetTradePlan } from "./risk.ts";
 import type { FailedBreakoutAnalysis } from "./failedBreakout.ts";
 import type { StructuralObstacleAssessment } from "./obstacles.ts";
 import { SmartEntryTimingState, type SmartEntryTimingAnalysis } from "./smartEntry.ts";
+import type { OrderFlowAnalysis } from "./orderFlow.ts";
 
 export const FinalSignalOutcome = {
     CONFIRMED_LONG: "CONFIRMED_LONG",
@@ -113,7 +114,10 @@ export interface SetupScoringInput {
     volumeRatio: number;
     fundingRate: number | null;
     netTradePlan: NetTradePlan | null;
+    orderFlow?: OrderFlowAnalysis | null;
+    reversalInvalidated?: boolean;
     hasTrendlineBreakAligned?: boolean;
+    hasTrendlineBreakStructure?: boolean;
     trendlineBreakDescription?: string | null;
     confirmationConflicts?: string[];
     scoreThreshold?: number;
@@ -252,7 +256,10 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
         volumeRatio,
         fundingRate,
         netTradePlan,
+        orderFlow = null,
+        reversalInvalidated = false,
         hasTrendlineBreakAligned = false,
+        hasTrendlineBreakStructure = hasTrendlineBreakAligned,
         trendlineBreakDescription = null,
         confirmationConflicts = [],
         scoreThreshold = 80
@@ -342,9 +349,9 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     const hasBreakoutOrRetest = (!isShort && (entryPa.confirmedBreakout === BreakoutDirection.BULLISH || entryPa.breakoutRetest === BreakoutDirection.BULLISH)) ||
         (isShort && (entryPa.confirmedBreakout === BreakoutDirection.BEARISH || entryPa.breakoutRetest === BreakoutDirection.BEARISH));
     let cat3Structure = 2;
-    if (structOk && (recentEvt || hasTrendlineBreakAligned)) cat3Structure = 15;
+    if (structOk && (recentEvt || hasTrendlineBreakStructure)) cat3Structure = 15;
     else if (structOk) cat3Structure = 13;
-    else if (recentEvt || hasTrendlineBreakAligned) cat3Structure = 10;
+    else if (recentEvt || hasTrendlineBreakStructure) cat3Structure = 10;
     else if (hasBreakoutOrRetest) cat3Structure = 7;
     else if (entryPa.structure === MarketStructureState.TRANSITION) cat3Structure = 6;
 
@@ -408,11 +415,13 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     const cat6Momentum = Math.max(0, Math.min(10, macdPts + rsiPts));
 
     // 7. Volume Confirmation (0..10 pts)
-    let cat7Volume = 1;
-    if (volumeRatio >= 1.5) cat7Volume = 9;
-    else if (volumeRatio >= 1.2) cat7Volume = 8;
-    else if (volumeRatio >= 1.0) cat7Volume = 6;
-    else if (volumeRatio >= 0.75) cat7Volume = 4;
+    let cat7VolumeBase = 1;
+    if (volumeRatio >= 1.5) cat7VolumeBase = 9;
+    else if (volumeRatio >= 1.2) cat7VolumeBase = 8;
+    else if (volumeRatio >= 1.0) cat7VolumeBase = 6;
+    else if (volumeRatio >= 0.75) cat7VolumeBase = 4;
+    const ofVolBonus = orderFlow && (orderFlow.volumeAnomalyDetected || (orderFlow.executedDeltaRatio !== null && Math.abs(orderFlow.executedDeltaRatio) > 0.15)) ? 1 : 0;
+    const cat7Volume = Math.max(0, Math.min(10, cat7VolumeBase + ofVolBonus));
 
     // 8. Entry Trigger Quality (0..15 pts)
     let cat8Trigger = 9;
@@ -469,6 +478,7 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     if (!rrPassed) hardRejections.push(HardRejectionReason.POOR_NET_RISK_REWARD);
     if (!obstacleAssessment.passed) hardRejections.push(HardRejectionReason.OPPOSING_OBSTACLE_WALL);
     if (
+        reversalInvalidated ||
         (!isShort && failedBreakout?.hasActiveBullTrap) ||
         (isShort && failedBreakout?.hasActiveBearTrap) ||
         confirmationConflicts.some((c) => !c.startsWith("Multi-Timeframe"))

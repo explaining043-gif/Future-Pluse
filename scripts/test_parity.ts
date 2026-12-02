@@ -187,10 +187,81 @@ assert(
     "HTF cached evaluation is 100% deterministic & identical to full-fetch evaluation"
 );
 
+import fs from "node:fs";
+import path from "node:path";
+import { analyzeReversalDetection } from "../supabase/functions/_shared/reversal.ts";
+import { classifyMarketRegime, MarketRegime8 } from "../supabase/functions/_shared/regime.ts";
+
 // Reject insufficient 1D (< 60)
 const insufficient1d = generateSyntheticCandles(40, 70.0, 0.005, 24 * 60 * 60 * 1000);
 const rejectedRes = evaluateCloudSymbol("BTCUSDT", c15m, c1h, c4h, insufficient1d, 0.0001, testNowMs, true);
 assert(!rejectedRes.gates[0].passed && rejectedRes.decision === "NO_TRADE", "Insufficient 1d (< 60) fails Gate 1 and outputs NO_TRADE");
+
+// 6. Real Historical Fixture Parity (xanusdt_0915.json) & Canonical Snapshot Fields
+console.log("\n--- 6. Historical XANUSDT 09:15 Fixture & Canonical Snapshot Parity ---");
+const fixturePath = path.resolve("scripts/fixtures/xanusdt_0915.json");
+const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as {
+    symbol: string;
+    nowMs: number;
+    fundingRate: number;
+    "15m": Candle[];
+    "1h": Candle[];
+    "4h": Candle[];
+    "1d": Candle[];
+};
+const xanResult = evaluateCloudSymbol(
+    fixture.symbol,
+    fixture["15m"],
+    fixture["1h"],
+    fixture["4h"],
+    fixture["1d"],
+    fixture.fundingRate,
+    fixture.nowMs,
+    false
+);
+assert(xanResult.symbol === "XANUSDT" && xanResult.gates.length === 10, "XANUSDT historical fixture evaluates all 10 gates");
+assert(xanResult.scoreBreakdown !== undefined && xanResult.scoreBreakdown.categories.length === 8, "XANUSDT produces all 8 institutional scoring categories");
+assert(Boolean(xanResult.signalReason) && Boolean(xanResult.invalidationCondition) && Boolean(xanResult.scoreSummary) && Boolean(xanResult.timeframeSummary), "Canonical snapshot strings populated");
+console.log(`TS DECISION=${xanResult.decision} SCORE=${xanResult.confluenceScore}/100 QUALITY=${xanResult.signalQuality}`);
+console.log(`TS REGIME=${xanResult.regime} TIMING=${xanResult.smartEntryTiming?.timingState}(${xanResult.smartEntryTiming?.entryQualityScore})`);
+console.log(`TS REVERSAL=${xanResult.trendReversal?.reversalRiskScore}/100 inv=${xanResult.trendReversal?.invalidationTriggered}`);
+console.log(`TS GATES=${xanResult.gates.map(g => `${g.gateNumber}:${g.passed ? "PASS" : "FAIL"}`).join(" | ")}`);
+console.log(`TS CATEGORIES=${xanResult.scoreBreakdown?.categories.map(c => `${c.category}=${c.score}/${c.maxScore}`).join(", ")}`);
+console.log(`TS PENALTIES=${xanResult.scoreBreakdown?.penalties.map(p => `${p.code}:${p.pointsDeducted}`).join(", ")}`);
+console.log(`TS HARD_REJECT=${xanResult.scoreBreakdown?.hardRejections.join(",")}`);
+console.log(`TS MTF=${Object.entries(xanResult.tfSnapshots).map(([tf, s]) => `${tf}:${s.trendBias}/${s.marketStructure}/rsi=${s.rsi14.toFixed(2)}/adx=${s.adx14.toFixed(2)}`).join(", ")}`);
+
+// 7. Regime & Reversal Sub-Engine Assertions
+console.log("\n--- 7. Market Regime & Reversal Detection Parity Tests ---");
+const bullCandles = generateSyntheticCandles(90, 100.0, 0.004, 15 * 60 * 1000);
+const bullCloses = bullCandles.map(c => c.close);
+const bullRegime = classifyMarketRegime(
+    bullCandles,
+    computeEma(bullCloses, 20),
+    computeEma(bullCloses, 50),
+    new Array(bullCloses.length).fill(null),
+    computeAtr(bullCandles, 14),
+    computeAdx(bullCandles, 14),
+    bullCandles.length - 1
+);
+assert(bullRegime.regime !== MarketRegime8.UNCLASSIFIED_INSUFFICIENT_DATA, `Regime classifier returns classified state (${bullRegime.regime})`);
+
+const revRes = analyzeReversalDetection({
+    symbol: "BTCUSDT",
+    timeframe: "15m",
+    candles: bullCandles,
+    rsi: 74,
+    prevRsi: 76,
+    macdHist: -0.2,
+    prevMacdHist: 0.4,
+    volumeRatio: 2.2,
+    marketStructure: ms.analysis,
+    failedBreakout: fb,
+    currentSetupIsShort: false,
+    atr: atr14[79]!,
+    rsiDivergence: -1
+});
+assert(revRes.reversalRiskScore > 0 && revRes.exhaustionFactors.length > 0, `Reversal detector flags exhaustion factors (${revRes.reversalRiskScore}/100)`);
 
 console.log(`Decision (full): ${result.decision}, Score: ${result.confluenceScore}/100, SmartEntry: ${result.smartEntryTiming?.timingState}, AllGatesPassed: ${result.allGatesPassed}`);
 console.log(`\n=== PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);

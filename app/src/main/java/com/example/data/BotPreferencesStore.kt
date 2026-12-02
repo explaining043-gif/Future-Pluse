@@ -11,7 +11,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AlertPreferences
 import com.example.model.BotConfig
+import com.example.model.CloudScannerHealthSummaryDto
+import com.example.model.CloudSyncCursor
+import com.example.model.CloudTradingSignalDto
 import com.example.model.MtfProfile
+import com.example.model.PendingOutboxAck
 import com.example.model.ScannerUniverse
 import com.example.model.SignalAlertRule
 import com.example.model.Timeframe
@@ -36,6 +40,14 @@ class BotPreferencesStore(private val context: Context) {
 
     private val eventsListType = Types.newParameterizedType(List::class.java, TriggeredAlertEvent::class.java)
     private val eventsAdapter = moshi.adapter<List<TriggeredAlertEvent>>(eventsListType)
+
+    private val cloudSignalsListType = Types.newParameterizedType(List::class.java, CloudTradingSignalDto::class.java)
+    private val cloudSignalsAdapter = moshi.adapter<List<CloudTradingSignalDto>>(cloudSignalsListType)
+
+    private val cloudHealthAdapter = moshi.adapter(CloudScannerHealthSummaryDto::class.java)
+
+    private val pendingAcksListType = Types.newParameterizedType(List::class.java, PendingOutboxAck::class.java)
+    private val pendingAcksAdapter = moshi.adapter<List<PendingOutboxAck>>(pendingAcksListType)
 
     private val cooldownsMapType = Types.newParameterizedType(
         Map::class.java,
@@ -99,6 +111,12 @@ class BotPreferencesStore(private val context: Context) {
         val ALERT_RULES_JSON = stringPreferencesKey("alert_rules_json")
         val TRIGGERED_ALERTS_JSON = stringPreferencesKey("triggered_alerts_json")
         val ALERT_COOLDOWNS_JSON = stringPreferencesKey("alert_cooldowns_json")
+
+        val CLOUD_SYNC_LAST_CREATED_AT = stringPreferencesKey("cloud_sync_last_created_at")
+        val CLOUD_SYNC_LAST_SIGNAL_ID = stringPreferencesKey("cloud_sync_last_signal_id")
+        val CLOUD_SIGNALS_CACHE_JSON = stringPreferencesKey("cloud_signals_cache_json")
+        val CLOUD_HEALTH_CACHE_JSON = stringPreferencesKey("cloud_health_cache_json")
+        val PENDING_OUTBOX_ACKS_JSON = stringPreferencesKey("pending_outbox_acks_json")
     }
 
     val configFlow: Flow<BotConfig> = context.botDataStore.data.map { prefs ->
@@ -125,6 +143,18 @@ class BotPreferencesStore(private val context: Context) {
         val raw = prefs[Keys.ALERT_COOLDOWNS_JSON]
         if (raw.isNullOrBlank()) emptyMap()
         else runCatching { cooldownsAdapter.fromJson(raw) }.getOrNull().orEmpty()
+    }
+
+    val cloudSignalsCacheFlow: Flow<List<CloudTradingSignalDto>> = context.botDataStore.data.map { prefs ->
+        val raw = prefs[Keys.CLOUD_SIGNALS_CACHE_JSON]
+        if (raw.isNullOrBlank()) emptyList()
+        else runCatching { cloudSignalsAdapter.fromJson(raw) }.getOrNull().orEmpty()
+    }
+
+    val cloudHealthCacheFlow: Flow<CloudScannerHealthSummaryDto?> = context.botDataStore.data.map { prefs ->
+        val raw = prefs[Keys.CLOUD_HEALTH_CACHE_JSON]
+        if (raw.isNullOrBlank()) null
+        else runCatching { cloudHealthAdapter.fromJson(raw) }.getOrNull()
     }
 
     private fun parseConfig(prefs: Preferences): BotConfig {
@@ -264,14 +294,37 @@ class BotPreferencesStore(private val context: Context) {
     }
 
     suspend fun appendTriggeredAlerts(newEvents: List<TriggeredAlertEvent>) {
-        if (newEvents.isEmpty()) return
+        appendTriggeredAlertsReturningAdded(newEvents)
+    }
+
+    suspend fun appendTriggeredAlertsReturningAdded(newEvents: List<TriggeredAlertEvent>): List<TriggeredAlertEvent> {
+        if (newEvents.isEmpty()) return emptyList()
+        var addedList: List<TriggeredAlertEvent> = emptyList()
         context.botDataStore.edit { prefs ->
             val raw = prefs[Keys.TRIGGERED_ALERTS_JSON]
             val current = if (raw.isNullOrBlank()) emptyList()
             else runCatching { eventsAdapter.fromJson(raw) }.getOrNull().orEmpty()
-            val combined = (newEvents.sortedByDescending { it.triggeredAtMillis } + current).take(50)
-            prefs[Keys.TRIGGERED_ALERTS_JSON] = eventsAdapter.toJson(combined)
+
+            val existingKeys = current.flatMap { e ->
+                listOfNotNull(e.id, e.signalId?.let { "sig:$it" })
+            }.toHashSet()
+
+            val incomingFiltered = newEvents
+                .distinctBy { it.signalId?.let { sid -> "sig:$sid" } ?: it.id }
+                .filter { e ->
+                    val idPresent = e.id in existingKeys
+                    val sigPresent = e.signalId?.let { "sig:$it" in existingKeys } == true
+                    !idPresent && !sigPresent
+                }
+            addedList = incomingFiltered
+
+            if (incomingFiltered.isNotEmpty()) {
+                val combined = (incomingFiltered + current)
+                    .sortedByDescending { it.triggeredAtMillis }
+                prefs[Keys.TRIGGERED_ALERTS_JSON] = eventsAdapter.toJson(combined)
+            }
         }
+        return addedList
     }
 
     suspend fun clearTriggeredAlerts() {
@@ -283,6 +336,95 @@ class BotPreferencesStore(private val context: Context) {
     suspend fun saveCooldowns(cooldowns: Map<String, Long>) {
         context.botDataStore.edit { prefs ->
             prefs[Keys.ALERT_COOLDOWNS_JSON] = cooldownsAdapter.toJson(cooldowns)
+        }
+    }
+
+    suspend fun getCloudSyncCursor(): CloudSyncCursor? {
+        val prefs = context.botDataStore.data.first()
+        val createdAt = prefs[Keys.CLOUD_SYNC_LAST_CREATED_AT]?.takeIf { it.isNotBlank() } ?: return null
+        val signalId = prefs[Keys.CLOUD_SYNC_LAST_SIGNAL_ID]?.takeIf { it.isNotBlank() } ?: return null
+        return CloudSyncCursor(lastCreatedAt = createdAt, lastSignalId = signalId)
+    }
+
+    suspend fun saveCloudSyncCursor(cursor: CloudSyncCursor) {
+        context.botDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_SYNC_LAST_CREATED_AT] = cursor.lastCreatedAt
+            prefs[Keys.CLOUD_SYNC_LAST_SIGNAL_ID] = cursor.lastSignalId
+        }
+    }
+
+    suspend fun getCloudSignalsCacheSnapshot(): List<CloudTradingSignalDto> = cloudSignalsCacheFlow.first()
+
+    suspend fun mergeAndSaveCloudSignalsCache(incoming: List<CloudTradingSignalDto>): List<CloudTradingSignalDto> {
+        if (incoming.isEmpty()) return getCloudSignalsCacheSnapshot()
+        var mergedResult: List<CloudTradingSignalDto> = emptyList()
+        context.botDataStore.edit { prefs ->
+            val raw = prefs[Keys.CLOUD_SIGNALS_CACHE_JSON]
+            val existing = if (raw.isNullOrBlank()) emptyList()
+            else runCatching { cloudSignalsAdapter.fromJson(raw) }.getOrNull().orEmpty()
+
+            val byId = LinkedHashMap<String, CloudTradingSignalDto>()
+            for (item in existing) {
+                byId[item.signalId] = item
+            }
+            for (item in incoming) {
+                val prev = byId[item.signalId]
+                byId[item.signalId] = if (prev != null && item.outboxEventId == null && prev.outboxEventId != null) {
+                    item.copy(outboxEventId = prev.outboxEventId, outboxStatus = prev.outboxStatus)
+                } else {
+                    item
+                }
+            }
+            val sorted = byId.values.sortedWith(
+                compareByDescending<CloudTradingSignalDto> { it.candleConfirmationTimeMs }
+                    .thenByDescending { it.createdAt }
+            )
+            mergedResult = sorted
+            prefs[Keys.CLOUD_SIGNALS_CACHE_JSON] = cloudSignalsAdapter.toJson(sorted)
+        }
+        return mergedResult
+    }
+
+    suspend fun saveCloudHealthCache(health: CloudScannerHealthSummaryDto) {
+        context.botDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_HEALTH_CACHE_JSON] = cloudHealthAdapter.toJson(health)
+        }
+    }
+
+    suspend fun getCloudHealthCacheSnapshot(): CloudScannerHealthSummaryDto? = cloudHealthCacheFlow.first()
+
+    suspend fun getPendingOutboxAcksSnapshot(): List<PendingOutboxAck> {
+        val raw = context.botDataStore.data.first()[Keys.PENDING_OUTBOX_ACKS_JSON]
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { pendingAcksAdapter.fromJson(raw) }.getOrNull().orEmpty()
+    }
+
+    suspend fun enqueuePendingOutboxAcks(acks: List<PendingOutboxAck>) {
+        if (acks.isEmpty()) return
+        context.botDataStore.edit { prefs ->
+            val raw = prefs[Keys.PENDING_OUTBOX_ACKS_JSON]
+            val current = if (raw.isNullOrBlank()) emptyList()
+            else runCatching { pendingAcksAdapter.fromJson(raw) }.getOrNull().orEmpty()
+            val byEvent = LinkedHashMap<String, PendingOutboxAck>()
+            current.forEach { byEvent[it.eventId] = it }
+            acks.forEach { incoming ->
+                val prev = byEvent[incoming.eventId]
+                if (prev == null || incoming.status == "ACKNOWLEDGED") {
+                    byEvent[incoming.eventId] = incoming
+                }
+            }
+            prefs[Keys.PENDING_OUTBOX_ACKS_JSON] = pendingAcksAdapter.toJson(byEvent.values.toList())
+        }
+    }
+
+    suspend fun removePendingOutboxAcks(eventIds: Set<String>) {
+        if (eventIds.isEmpty()) return
+        context.botDataStore.edit { prefs ->
+            val raw = prefs[Keys.PENDING_OUTBOX_ACKS_JSON]
+            val current = if (raw.isNullOrBlank()) emptyList()
+            else runCatching { pendingAcksAdapter.fromJson(raw) }.getOrNull().orEmpty()
+            val remaining = current.filterNot { it.eventId in eventIds }
+            prefs[Keys.PENDING_OUTBOX_ACKS_JSON] = pendingAcksAdapter.toJson(remaining)
         }
     }
 
@@ -356,7 +498,7 @@ class BotPreferencesStore(private val context: Context) {
             prefs[Keys.BACKGROUND_MONITOR_ACTIVE] = alertPreferences.backgroundMonitorActive
 
             prefs[Keys.ALERT_RULES_JSON] = rulesAdapter.toJson(alertRules)
-            prefs[Keys.TRIGGERED_ALERTS_JSON] = eventsAdapter.toJson(triggeredAlerts.take(50))
+            prefs[Keys.TRIGGERED_ALERTS_JSON] = eventsAdapter.toJson(triggeredAlerts)
             prefs[Keys.ALERT_COOLDOWNS_JSON] = cooldownsAdapter.toJson(cooldowns)
         }
     }

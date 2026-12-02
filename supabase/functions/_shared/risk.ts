@@ -33,6 +33,10 @@ export interface NetTradePlan {
     tp1Reason: string;
     tp2Reason: string | null;
     tp3Reason: string | null;
+    entryZoneLow: number;
+    entryZoneHigh: number;
+    entryDeviationPct: number;
+    riskWarnings: string[];
 }
 
 export function adverseFundingPctPerInterval(
@@ -131,7 +135,8 @@ export function buildLayeredTradePlan(
     primaryPattern: DetectedChartPattern | null = null,
     structuralInvalidationLevel: number | null = null,
     regime: MarketRegime8 = "WEAK_TREND",
-    fibonacci: FibonacciAnalysis | null = null
+    fibonacci: FibonacciAnalysis | null = null,
+    idealEntryZone: [number, number] | null = null
 ): NetTradePlan | null {
     if (decision === "NO_TRADE" || !Number.isFinite(entryPrice) || entryPrice <= 0) {
         return null;
@@ -193,12 +198,29 @@ export function buildLayeredTradePlan(
 
     zoneCandidates.forEach(z => {
         if (z.isInvalidated) return;
+        if (
+            z.type === "ORDER_BLOCK_CANDIDATE_BULLISH" ||
+            z.type === "ORDER_BLOCK_CANDIDATE_BEARISH" ||
+            z.type === "FVG_CANDIDATE_BULLISH" ||
+            z.type === "FVG_CANDIDATE_BEARISH"
+        ) {
+            return;
+        }
         const isOpposing = !isShort ? z.direction === "BEARISH" : z.direction === "BULLISH";
         if (!isOpposing) return;
         const p = !isShort ? z.lowPrice : z.highPrice;
         const validAhead = !isShort ? p >= entryPrice + grossRisk * 1.05 : p > 0 && p <= entryPrice - grossRisk * 1.05;
         if (validAhead) {
-            candidates.push({ price: p, priority: 2, label: `${z.type} key level` });
+            const prio =
+                z.type === "EQUAL_HIGHS" ||
+                z.type === "EQUAL_LOWS" ||
+                z.type === "PREV_DAY_HIGH" ||
+                z.type === "PREV_DAY_LOW"
+                    ? 2
+                    : z.type === "MAJOR_RESISTANCE" || z.type === "MAJOR_SUPPORT"
+                    ? 3
+                    : 4;
+            candidates.push({ price: p, priority: prio, label: `${z.type} key level` });
         }
     });
 
@@ -244,9 +266,23 @@ export function buildLayeredTradePlan(
 
     const hasNearOpposingWall = !isShort
         ? (resistances.some(r => r > entryPrice && r < entryPrice + grossRisk * 2.5) ||
-            zoneCandidates.some(z => !z.isInvalidated && z.direction === "BEARISH" && z.lowPrice > entryPrice && z.lowPrice < entryPrice + grossRisk * 2.5))
+            zoneCandidates.some(z =>
+                !z.isInvalidated &&
+                z.direction === "BEARISH" &&
+                z.type !== "ORDER_BLOCK_CANDIDATE_BEARISH" &&
+                z.type !== "FVG_CANDIDATE_BEARISH" &&
+                z.lowPrice > entryPrice &&
+                z.lowPrice < entryPrice + grossRisk * 2.5
+            ))
         : (supports.some(s => s < entryPrice && s > entryPrice - grossRisk * 2.5) ||
-            zoneCandidates.some(z => !z.isInvalidated && z.direction === "BULLISH" && z.highPrice < entryPrice && z.highPrice > entryPrice - grossRisk * 2.5));
+            zoneCandidates.some(z =>
+                !z.isInvalidated &&
+                z.direction === "BULLISH" &&
+                z.type !== "ORDER_BLOCK_CANDIDATE_BULLISH" &&
+                z.type !== "FVG_CANDIDATE_BULLISH" &&
+                z.highPrice < entryPrice &&
+                z.highPrice > entryPrice - grossRisk * 2.5
+            ));
 
     let supportedCount = distinctTargets.length;
     let effTp1: number;
@@ -307,6 +343,22 @@ export function buildLayeredTradePlan(
     );
     if (!metrics) return null;
 
+    const zoneLow = idealEntryZone ? Math.min(idealEntryZone[0], idealEntryZone[1]) : entryPrice - safeAtr * 0.25;
+    const zoneHigh = idealEntryZone ? Math.max(idealEntryZone[0], idealEntryZone[1]) : entryPrice + safeAtr * 0.25;
+    const zoneMid = Math.max(1e-9, (zoneLow + zoneHigh) * 0.5);
+    const deviationPct = ((entryPrice - zoneMid) / zoneMid) * 100.0;
+
+    const warnings: string[] = [];
+    if (regime === "HIGH_VOLATILITY") {
+        warnings.push("High Volatility regime active: elevated wick/stop-run risk");
+    }
+    if (supportedCount < 3) {
+        warnings.push(`Only ${supportedCount} structurally supported TP target(s) identified ahead of price`);
+    }
+    if (Math.abs(deviationPct) > 0.9) {
+        warnings.push(`Entry price is ${Math.abs(deviationPct).toFixed(2)}% away from ideal zone midpoint`);
+    }
+
     return {
         direction: decision,
         entryPrice,
@@ -325,6 +377,10 @@ export function buildLayeredTradePlan(
         invalidationCondition,
         tp1Reason,
         tp2Reason,
-        tp3Reason
+        tp3Reason,
+        entryZoneLow: zoneLow,
+        entryZoneHigh: zoneHigh,
+        entryDeviationPct: deviationPct,
+        riskWarnings: warnings
     };
 }

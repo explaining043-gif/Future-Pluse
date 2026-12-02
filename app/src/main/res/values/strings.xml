@@ -34,4 +34,6 @@
     <string name="cloud_scanner_no_cycle">Tap refresh to sync latest cloud scanner cycle.</string>
     <string name="cloud_signals_title">Cloud Confirmed Signals</string>
     <string name="cloud_signals_empty">No active 10-gate cloud signals at the moment.</string>
+    <string name="canonical_cloud_signal_title">Canonical Cloud Signal</string>
+    <string name="cloud_health_title">Live Cloud Health</string>
 </resources>

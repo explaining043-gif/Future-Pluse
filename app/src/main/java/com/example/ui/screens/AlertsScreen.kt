@@ -80,6 +80,7 @@ import com.example.model.AlertTriggerCondition
 import com.example.model.AnalysisMode
 import com.example.model.BotConfig
 import com.example.model.CloudScannerCycleDto
+import com.example.model.CloudScannerHealthSummaryDto
 import com.example.model.CloudTradingSignalDto
 import com.example.model.PerpContractInfo
 import com.example.model.SignalAlertRule
@@ -133,6 +134,7 @@ fun AlertsScreen(
     alertDiagnostics: List<String> = emptyList(),
     cloudSignals: List<CloudTradingSignalDto> = emptyList(),
     latestCloudCycle: CloudScannerCycleDto? = null,
+    cloudHealthSummary: CloudScannerHealthSummaryDto? = null,
     isCloudScannerLoading: Boolean = false,
     cloudScannerError: String? = null,
     onRefreshCloudScanner: () -> Unit = {},
@@ -518,11 +520,12 @@ fun AlertsScreen(
                 )
             }
 
-            // Global Cloud Confirmed Signals feed card (public trading_signals table)
+            // Live Cloud Health & Confirmed Signals feed card
             item(key = "cloud_signals_feed_card", contentType = "cloud_signals_card") {
                 CloudSignalsFeedCard(
                     cloudSignals = cloudSignals,
                     latestCycle = latestCloudCycle,
+                    healthSummary = cloudHealthSummary,
                     isLoading = isCloudScannerLoading,
                     errorMessage = cloudScannerError,
                     onRefresh = onRefreshCloudScanner,
@@ -1114,14 +1117,23 @@ private fun CreateAlertRuleSheet(
 private fun CloudSignalsFeedCard(
     cloudSignals: List<CloudTradingSignalDto>,
     latestCycle: CloudScannerCycleDto?,
+    healthSummary: CloudScannerHealthSummaryDto?,
     isLoading: Boolean,
     errorMessage: String?,
     onRefresh: () -> Unit,
     onOpenChart: (String, Timeframe) -> Unit
 ) {
+    val healthStatus = healthSummary?.healthStatus?.uppercase(java.util.Locale.US)?.takeIf { it.isNotBlank() }
+    val healthColor = when (healthStatus) {
+        "HEALTHY", "COMPLETED", "OK" -> BullEmerald
+        "RUNNING", "PROCESSING", "DEGRADED", "STALLED" -> BinanceGold
+        "FAILED" -> BearCrimson
+        else -> InfoCyan
+    }
+
     Surface(
         color = TerminalSurface,
-        border = BorderStroke(1.dp, if (errorMessage != null) BearCrimson.copy(alpha = 0.5f) else TerminalBorder),
+        border = BorderStroke(1.dp, if (errorMessage != null || healthStatus == "FAILED") BearCrimson.copy(alpha = 0.5f) else TerminalBorder),
         shape = CardShape,
         modifier = Modifier
             .fillMaxWidth()
@@ -1139,13 +1151,18 @@ private fun CloudSignalsFeedCard(
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary
                     )
-                    latestCycle?.let { cycle ->
+                    val subtitleText = when {
+                        healthSummary != null -> "Health $healthStatus • ${healthSummary.completedBatches}/${healthSummary.totalBatches} batches • ${healthSummary.activeSymbolCount} perps"
+                        latestCycle != null -> "Cycle ${latestCycle.status} • ${latestCycle.completedSymbols}/${latestCycle.totalSymbols} pairs"
+                        else -> null
+                    }
+                    subtitleText?.let { sub ->
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Cycle ${cycle.status} • ${cycle.completedSymbols}/${cycle.totalSymbols} pairs",
+                            text = sub,
                             style = MonoCaption.copy(fontSize = 11.sp),
                             color = TextSecondary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1154,6 +1171,15 @@ private fun CloudSignalsFeedCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (healthStatus != null) {
+                        V2Badge(
+                            text = healthStatus,
+                            fgColor = healthColor,
+                            bgColor = healthColor.copy(alpha = 0.14f),
+                            borderColor = healthColor.copy(alpha = 0.45f),
+                            modifier = Modifier.testTag("alerts_cloud_health_card")
+                        )
+                    }
                     V2Badge(
                         text = when {
                             isLoading -> "SYNCING"
@@ -1184,6 +1210,41 @@ private fun CloudSignalsFeedCard(
                 }
             }
 
+            if (healthSummary != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    V2Badge(
+                        text = "UNIVERSE ${healthSummary.activeSymbolCount}",
+                        fgColor = InfoCyan,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                    V2Badge(
+                        text = "PAIRS ${healthSummary.completedSymbols}/${healthSummary.totalSymbols}",
+                        fgColor = if (healthSummary.failedSymbols > 0) BinanceGold else BullEmerald,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                    V2Badge(
+                        text = "OUTBOX P:${healthSummary.outboxPendingCount} S:${healthSummary.outboxSentCount} D:${healthSummary.outboxDeliveredCount} F:${healthSummary.outboxFailedCount}",
+                        fgColor = if (healthSummary.outboxFailedCount > 0) BearCrimson else TextSecondary,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                    V2Badge(
+                        text = "DEVICES ${healthSummary.activeDeviceCount}",
+                        fgColor = TextSecondary,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
             if (errorMessage != null) {
                 Text(
@@ -1198,10 +1259,11 @@ private fun CloudSignalsFeedCard(
                     color = TextSecondary
                 )
             } else {
-                cloudSignals.take(10).forEachIndexed { idx, sig ->
+                cloudSignals.forEachIndexed { idx, sig ->
                     val isLong = sig.direction.contains("LONG", ignoreCase = true)
                     val direction = if (isLong) SignalDirection.STRONG_LONG else SignalDirection.STRONG_SHORT
                     val parts = splitPerpSymbol(sig.symbol)
+                    val expired = sig.isExpired()
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1234,6 +1296,14 @@ private fun CloudSignalsFeedCard(
                                 bgColor = BinanceGold.copy(alpha = 0.14f),
                                 borderColor = BinanceGold.copy(alpha = 0.45f)
                             )
+                            if (expired) {
+                                V2Badge(
+                                    text = "EXPIRED",
+                                    fgColor = BinanceGold,
+                                    bgColor = TerminalSurfaceHigh,
+                                    borderColor = BinanceGold.copy(alpha = 0.45f)
+                                )
+                            }
                             Spacer(modifier = Modifier.weight(1f))
                             Text(
                                 text = sig.entryTimeframe,
@@ -1254,7 +1324,7 @@ private fun CloudSignalsFeedCard(
                             style = MonoCaption.copy(fontSize = 11.5.sp)
                         )
                     }
-                    if (idx < minOf(cloudSignals.size, 10) - 1) {
+                    if (idx < cloudSignals.lastIndex) {
                         HorizontalDivider(
                             color = TerminalBorder.copy(alpha = 0.55f),
                             modifier = Modifier.padding(vertical = 6.dp)

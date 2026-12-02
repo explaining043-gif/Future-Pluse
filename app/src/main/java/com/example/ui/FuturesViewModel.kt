@@ -9,11 +9,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.analysis.TradeTrackingEngine
 import com.example.data.AuthOperationResult
 import com.example.data.BotPreferencesStore
+import com.example.data.CloudSignalSyncWorker
 import com.example.data.FcmSyncState
 import com.example.data.FcmTokenRepository
 import com.example.data.FuturesLiveCoordinator
 import com.example.data.FuturesRepository
 import com.example.data.LocalDataBackupManager
+import com.example.data.NetworkConnectivityObserver
 import com.example.data.SupabaseAuthRepository
 import com.example.data.SupabaseAuthState
 import com.example.data.TrackedTradesStore
@@ -219,6 +221,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
 
     private val cloudScannerRepo = com.example.data.CloudScannerRepository(application)
+    private val connectivityObserver = NetworkConnectivityObserver(application)
+    private var lastCloudSyncAttemptMs = 0L
+
     private val _latestCloudCycle = MutableStateFlow<com.example.model.CloudScannerCycleDto?>(null)
     val latestCloudCycle: StateFlow<com.example.model.CloudScannerCycleDto?> = _latestCloudCycle.asStateFlow()
 
@@ -227,6 +232,12 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     private val _cloudSignals = MutableStateFlow<List<com.example.model.CloudTradingSignalDto>>(emptyList())
     val cloudSignals: StateFlow<List<com.example.model.CloudTradingSignalDto>> = _cloudSignals.asStateFlow()
+
+    private val _cloudHealthSummary = MutableStateFlow<com.example.model.CloudScannerHealthSummaryDto?>(null)
+    val cloudHealthSummary: StateFlow<com.example.model.CloudScannerHealthSummaryDto?> = _cloudHealthSummary.asStateFlow()
+
+    private val _selectedCloudSignalId = MutableStateFlow<String?>(null)
+    val selectedCloudSignalId: StateFlow<String?> = _selectedCloudSignalId.asStateFlow()
 
     private val _isCloudScannerLoading = MutableStateFlow(false)
     val isCloudScannerLoading: StateFlow<Boolean> = _isCloudScannerLoading.asStateFlow()
@@ -260,6 +271,8 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         SignalNotificationHelper.ensureChannels(appContext)
+        CloudSignalSyncWorker.schedulePeriodicSync(appContext)
+        connectivityObserver.start()
 
         viewModelScope.launch {
             val initialConfig = prefsStore.configFlow.first()
@@ -268,6 +281,8 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             _alertPreferences.value = initialAlertPrefs
             _alertRules.value = prefsStore.alertRulesFlow.first()
             _triggeredAlerts.value = prefsStore.triggeredAlertsFlow.first()
+            _cloudSignals.value = prefsStore.getCloudSignalsCacheSnapshot()
+            _cloudHealthSummary.value = prefsStore.getCloudHealthCacheSnapshot()
             cooldownsCache = prefsStore.cooldownsFlow.first()
             _trackedTrades.value = tradesStore.tradesFlow.first()
             _tradeNotifPrefs.value = tradesStore.notificationPreferencesFlow.first()
@@ -291,6 +306,21 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             refreshCloudScanner()
             startAutoRefreshLoop()
             startTradeTrackingLoop()
+
+            launch {
+                connectivityObserver.reconnectedEvents.collect {
+                    CloudSignalSyncWorker.enqueueReconnectSync(appContext, "connectivity_restored")
+                    syncFcmToken()
+                    refreshCloudScanner()
+                }
+            }
+            launch {
+                prefsStore.cloudSignalsCacheFlow.collect { cached ->
+                    if (cached.isNotEmpty() && _cloudSignals.value.isEmpty()) {
+                        _cloudSignals.value = cached
+                    }
+                }
+            }
 
             launch {
                 prefsStore.configFlow.collect { _config.value = it }
@@ -355,6 +385,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     userId = auth.userId,
                     userAccessToken = token
                 )
+                if (auth.isSignedIn) {
+                    refreshCloudScanner()
+                }
             }
         }
     }
@@ -602,13 +635,38 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun onAppResumed() {
+        val now = System.currentTimeMillis()
+        if (now - lastCloudSyncAttemptMs < 5_000L) return
+        refreshCloudScanner()
+    }
+
     fun refreshCloudScanner() {
+        lastCloudSyncAttemptMs = System.currentTimeMillis()
         viewModelScope.launch {
             _isCloudScannerLoading.value = true
-            val result = cloudScannerRepo.fetchAllCloudState()
+            val result = cloudScannerRepo.fetchAllCloudState(
+                syncMissedSignals = true,
+                recordSyncedAlerts = true
+            )
             _latestCloudCycle.value = result.latestCycle
             _cloudSymbols.value = result.symbols
-            _cloudSignals.value = result.signals
+            if (result.signals.isNotEmpty() || result.errorMessage == null) {
+                _cloudSignals.value = result.signals
+                val signalSymbols = result.signals.map { it.symbol }.distinct()
+                if (signalSymbols.isNotEmpty()) {
+                    prefsStore.updateConfig { cfg ->
+                        val missing = signalSymbols.filter { it !in cfg.watchlist }
+                        if (missing.isEmpty()) cfg else cfg.copy(watchlist = cfg.watchlist + missing)
+                    }
+                }
+            }
+            if (result.healthSummary != null || result.errorMessage == null) {
+                _cloudHealthSummary.value = result.healthSummary
+            }
+            if (result.newlySyncedSignals.isNotEmpty()) {
+                _unreadAlertCount.update { it + result.newlySyncedSignals.size }
+            }
             _cloudScannerError.value = result.errorMessage
             _isCloudScannerLoading.value = false
         }
@@ -941,9 +999,10 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun selectSymbol(symbol: String, timeframe: Timeframe? = null) {
+    fun selectSymbol(symbol: String, timeframe: Timeframe? = null, cloudSignalId: String? = null) {
         val clean = symbol.trim().uppercase()
         if (clean.isBlank()) return
+        _selectedCloudSignalId.value = cloudSignalId
         viewModelScope.launch {
             prefsStore.updateConfig { cfg ->
                 val updatedWatchlist = if (clean in cfg.watchlist) cfg.watchlist else cfg.watchlist + clean
@@ -1357,6 +1416,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                         statusMessage = "Signed in as ${result.state.email}"
                     )
                     syncFcmToken()
+                    refreshCloudScanner()
                 }
                 is AuthOperationResult.PendingConfirmation -> {
                     _authState.update {
@@ -1394,6 +1454,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                         statusMessage = "Account created & signed in as ${result.state.email}"
                     )
                     syncFcmToken()
+                    refreshCloudScanner()
                 }
                 is AuthOperationResult.PendingConfirmation -> {
                     _authState.update {
@@ -1508,17 +1569,28 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         symbol: String?,
         timeframeCode: String?,
         destinationTab: String?,
-        tradeId: String?
+        tradeId: String?,
+        signalId: String? = null,
+        outboxEventId: String? = null
     ) {
         val cleanSymbol = symbol?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val cleanTradeId = tradeId?.trim()?.takeIf { it.isNotBlank() }
+        val cleanSignalId = signalId?.trim()?.takeIf { it.isNotBlank() }
+        val cleanOutboxId = outboxEventId?.trim()?.takeIf { it.isNotBlank() }
         val tf = timeframeCode?.trim()?.takeIf { it.isNotBlank() }?.let { Timeframe.fromCode(it) }
 
+        if (cleanOutboxId != null) {
+            viewModelScope.launch {
+                cloudScannerRepo.ackOutboxEvent(cleanOutboxId, "ACKNOWLEDGED")
+            }
+        }
         if (cleanTradeId != null) {
             _selectedTradeDetailId.value = cleanTradeId
         }
         if (cleanSymbol != null && destinationTab?.trim()?.uppercase() != "TRADES") {
-            selectSymbol(cleanSymbol, tf)
+            selectSymbol(cleanSymbol, tf, cloudSignalId = cleanSignalId)
+        } else if (cleanSignalId != null) {
+            _selectedCloudSignalId.value = cleanSignalId
         }
 
         val normalizedTab = destinationTab?.trim()?.uppercase()
@@ -1538,6 +1610,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        connectivityObserver.stop()
         FuturesLiveCoordinator.detachUi(_trackedTrades.value)
         super.onCleared()
     }

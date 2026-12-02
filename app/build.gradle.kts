@@ -39,7 +39,9 @@ fun cleanSecretValue(raw: String?): String {
 }
 
 fun isPlaceholderConfigValue(value: String): Boolean =
-  value.isBlank() || value.contains("YOUR_", ignoreCase = true)
+  value.isBlank() ||
+    value.equals("null", ignoreCase = true) ||
+    value.contains("YOUR_", ignoreCase = true)
 
 fun isSupabaseServiceRoleKey(key: String): Boolean {
   val clean = key.trim()
@@ -64,9 +66,9 @@ val exampleEnvValues = parseDotEnvFile(rootProject.file(".env.example"))
 
 fun resolveSupabaseConfigValue(key: String): String {
   val candidates = listOf(
-    cleanSecretValue(dotEnvValues[key]),
     cleanSecretValue(providers.environmentVariable(key).orNull),
-    cleanSecretValue(providers.gradleProperty(key).orNull)
+    cleanSecretValue(providers.gradleProperty(key).orNull),
+    cleanSecretValue(dotEnvValues[key])
   )
   return candidates.firstOrNull { !isPlaceholderConfigValue(it) }
     ?: cleanSecretValue(exampleEnvValues[key])
@@ -221,6 +223,7 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
+  implementation(libs.androidx.work.runtime.ktx)
   // implementation(libs.androidx.media3.exoplayer)
   // implementation(libs.androidx.media3.ui.compose)
   // implementation(libs.androidx.navigation.compose)

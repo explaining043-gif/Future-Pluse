@@ -62,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,7 +79,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.Timeframe
@@ -125,10 +129,12 @@ data class NotificationTapPayload(
     val symbol: String? = null,
     val timeframeCode: String? = null,
     val destinationTab: String? = null,
-    val tradeId: String? = null
+    val tradeId: String? = null,
+    val signalId: String? = null,
+    val outboxEventId: String? = null
 ) {
     val hasNavigationTarget: Boolean
-        get() = !symbol.isNullOrBlank() || !destinationTab.isNullOrBlank() || !tradeId.isNullOrBlank()
+        get() = !symbol.isNullOrBlank() || !destinationTab.isNullOrBlank() || !tradeId.isNullOrBlank() || !signalId.isNullOrBlank()
 }
 
 private fun extractNotificationTapPayload(intent: Intent?): NotificationTapPayload {
@@ -145,11 +151,19 @@ private fun extractNotificationTapPayload(intent: Intent?): NotificationTapPaylo
     val tradeId = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_TRADE_ID)
         ?: intent.getStringExtra("trade_id")
         ?: intent.getStringExtra("tradeId")
+    val signalId = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_SIGNAL_ID)
+        ?: intent.getStringExtra("signal_id")
+        ?: intent.getStringExtra("signalId")
+    val outboxEventId = intent.getStringExtra(SignalNotificationHelper.EXTRA_OUTBOX_EVENT_ID)
+        ?: intent.getStringExtra("event_id")
+        ?: intent.getStringExtra("eventId")
     return NotificationTapPayload(
         symbol = symbol?.trim()?.takeIf { it.isNotBlank() },
         timeframeCode = timeframe?.trim()?.takeIf { it.isNotBlank() },
         destinationTab = tab?.trim()?.takeIf { it.isNotBlank() },
-        tradeId = tradeId?.trim()?.takeIf { it.isNotBlank() }
+        tradeId = tradeId?.trim()?.takeIf { it.isNotBlank() },
+        signalId = signalId?.trim()?.takeIf { it.isNotBlank() },
+        outboxEventId = outboxEventId?.trim()?.takeIf { it.isNotBlank() }
     )
 }
 
@@ -207,7 +221,9 @@ class MainActivity : ComponentActivity() {
                 symbol = tap.symbol,
                 timeframeCode = tap.timeframeCode,
                 destinationTab = tap.destinationTab,
-                tradeId = tap.tradeId
+                tradeId = tap.tradeId,
+                signalId = tap.signalId,
+                outboxEventId = tap.outboxEventId
             )
         }
     }
@@ -257,6 +273,8 @@ fun FuturesPulseApp(
     val latestCloudCycle by viewModel.latestCloudCycle.collectAsStateWithLifecycle()
     val cloudSymbols by viewModel.cloudSymbols.collectAsStateWithLifecycle()
     val cloudSignals by viewModel.cloudSignals.collectAsStateWithLifecycle()
+    val cloudHealthSummary by viewModel.cloudHealthSummary.collectAsStateWithLifecycle()
+    val selectedCloudSignalId by viewModel.selectedCloudSignalId.collectAsStateWithLifecycle()
     val isCloudScannerLoading by viewModel.isCloudScannerLoading.collectAsStateWithLifecycle()
     val cloudScannerError by viewModel.cloudScannerError.collectAsStateWithLifecycle()
     val activeLiveTradesCount = remember(trackedTrades) {
@@ -290,13 +308,26 @@ fun FuturesPulseApp(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(initialTapPayload) {
         if (initialTapPayload.hasNavigationTarget) {
             viewModel.handleNotificationNavigation(
                 symbol = initialTapPayload.symbol,
                 timeframeCode = initialTapPayload.timeframeCode,
                 destinationTab = initialTapPayload.destinationTab,
-                tradeId = initialTapPayload.tradeId
+                tradeId = initialTapPayload.tradeId,
+                signalId = initialTapPayload.signalId,
+                outboxEventId = initialTapPayload.outboxEventId
             )
         }
     }
@@ -426,6 +457,8 @@ fun FuturesPulseApp(
                             pendingTradeDraft = pendingTradeDraft,
                             selectedTradeDetailId = selectedTradeDetailId,
                             authState = authState,
+                            cloudSignals = cloudSignals,
+                            selectedCloudSignalId = selectedCloudSignalId,
                             onOpenAccountSheet = { showAccountSheet = true },
                             onSelectSymbol = { viewModel.selectSymbol(it) },
                             onSelectTimeframe = viewModel::selectTimeframe,
@@ -497,6 +530,7 @@ fun FuturesPulseApp(
                             latestCloudCycle = latestCloudCycle,
                             cloudSymbols = cloudSymbols,
                             cloudSignals = cloudSignals,
+                            cloudHealthSummary = cloudHealthSummary,
                             isCloudScannerLoading = isCloudScannerLoading,
                             cloudScannerError = cloudScannerError,
                             onRefreshCloudScanner = viewModel::refreshCloudScanner
@@ -513,6 +547,7 @@ fun FuturesPulseApp(
                             alertDiagnostics = alertDiagnostics,
                             cloudSignals = cloudSignals,
                             latestCloudCycle = latestCloudCycle,
+                            cloudHealthSummary = cloudHealthSummary,
                             isCloudScannerLoading = isCloudScannerLoading,
                             cloudScannerError = cloudScannerError,
                             onRefreshCloudScanner = viewModel::refreshCloudScanner,

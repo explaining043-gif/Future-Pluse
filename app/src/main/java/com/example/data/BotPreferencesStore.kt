@@ -298,6 +298,8 @@ class BotPreferencesStore(private val context: Context) {
     }
 
     suspend fun appendTriggeredAlertsReturningAdded(newEvents: List<TriggeredAlertEvent>): List<TriggeredAlertEvent> {
+        val maxAgeMillis = 24L * 60L * 60L * 1000L
+        val now = System.currentTimeMillis()
         if (newEvents.isEmpty()) return emptyList()
         var addedList: List<TriggeredAlertEvent> = emptyList()
         context.botDataStore.edit { prefs ->
@@ -305,11 +307,14 @@ class BotPreferencesStore(private val context: Context) {
             val current = if (raw.isNullOrBlank()) emptyList()
             else runCatching { eventsAdapter.fromJson(raw) }.getOrNull().orEmpty()
 
-            val existingKeys = current.flatMap { e ->
+            val validCurrent = current.filter { (now - it.triggeredAtMillis) <= maxAgeMillis }
+
+            val existingKeys = validCurrent.flatMap { e ->
                 listOfNotNull(e.id, e.signalId?.let { "sig:$it" })
             }.toHashSet()
 
             val incomingFiltered = newEvents
+                .filter { (now - it.triggeredAtMillis) <= maxAgeMillis }
                 .distinctBy { it.signalId?.let { sid -> "sig:$sid" } ?: it.id }
                 .filter { e ->
                     val idPresent = e.id in existingKeys
@@ -318,11 +323,9 @@ class BotPreferencesStore(private val context: Context) {
                 }
             addedList = incomingFiltered
 
-            if (incomingFiltered.isNotEmpty()) {
-                val combined = (incomingFiltered + current)
-                    .sortedByDescending { it.triggeredAtMillis }
-                prefs[Keys.TRIGGERED_ALERTS_JSON] = eventsAdapter.toJson(combined)
-            }
+            val combined = (incomingFiltered + validCurrent)
+                .sortedByDescending { it.triggeredAtMillis }
+            prefs[Keys.TRIGGERED_ALERTS_JSON] = eventsAdapter.toJson(combined)
         }
         return addedList
     }
@@ -356,18 +359,28 @@ class BotPreferencesStore(private val context: Context) {
     suspend fun getCloudSignalsCacheSnapshot(): List<CloudTradingSignalDto> = cloudSignalsCacheFlow.first()
 
     suspend fun mergeAndSaveCloudSignalsCache(incoming: List<CloudTradingSignalDto>): List<CloudTradingSignalDto> {
-        if (incoming.isEmpty()) return getCloudSignalsCacheSnapshot()
+        val maxAgeMillis = 24L * 60L * 60L * 1000L
+        val now = System.currentTimeMillis()
         var mergedResult: List<CloudTradingSignalDto> = emptyList()
         context.botDataStore.edit { prefs ->
             val raw = prefs[Keys.CLOUD_SIGNALS_CACHE_JSON]
             val existing = if (raw.isNullOrBlank()) emptyList()
             else runCatching { cloudSignalsAdapter.fromJson(raw) }.getOrNull().orEmpty()
 
+            val validExisting = existing.filter { item ->
+                val t = if (item.candleConfirmationTimeMs > 0L) item.candleConfirmationTimeMs else now
+                (now - t) <= maxAgeMillis
+            }
+            val validIncoming = incoming.filter { item ->
+                val t = if (item.candleConfirmationTimeMs > 0L) item.candleConfirmationTimeMs else now
+                (now - t) <= maxAgeMillis
+            }
+
             val byId = LinkedHashMap<String, CloudTradingSignalDto>()
-            for (item in existing) {
+            for (item in validExisting) {
                 byId[item.signalId] = item
             }
-            for (item in incoming) {
+            for (item in validIncoming) {
                 val prev = byId[item.signalId]
                 byId[item.signalId] = if (prev != null && item.outboxEventId == null && prev.outboxEventId != null) {
                     item.copy(outboxEventId = prev.outboxEventId, outboxStatus = prev.outboxStatus)

@@ -422,19 +422,6 @@ fun ScannerScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                item(key = "cloud_scanner_overview", contentType = "cloud_scanner_overview") {
-                    CloudScannerOverviewCard(
-                        latestCycle = latestCloudCycle,
-                        cloudSymbolsCount = cloudSymbols.size,
-                        cloudSignals = cloudSignals,
-                        healthSummary = cloudHealthSummary,
-                        isLoading = isCloudScannerLoading,
-                        errorMessage = cloudScannerError,
-                        onRefresh = onRefreshCloudScanner,
-                        onOpenChart = onOpenChart
-                    )
-                }
-
                 if (displayed.isEmpty() && !scannerState.isScanning) {
                     item(key = "scanner_empty_state", contentType = "empty_state") {
                         Box(
@@ -487,6 +474,20 @@ fun ScannerScreen(
                             )
                         }
                     }
+                }
+
+                item(key = "cloud_scanner_overview", contentType = "cloud_scanner_overview") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    CloudScannerOverviewCard(
+                        latestCycle = latestCloudCycle,
+                        cloudSymbolsCount = cloudSymbols.size,
+                        cloudSignals = cloudSignals,
+                        healthSummary = cloudHealthSummary,
+                        isLoading = isCloudScannerLoading,
+                        errorMessage = cloudScannerError,
+                        onRefresh = onRefreshCloudScanner,
+                        onOpenChart = onOpenChart
+                    )
                 }
             }
         }

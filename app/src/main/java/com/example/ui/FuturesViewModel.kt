@@ -645,6 +645,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         lastCloudSyncAttemptMs = System.currentTimeMillis()
         viewModelScope.launch {
             _isCloudScannerLoading.value = true
+            syncFcmToken()
             val result = cloudScannerRepo.fetchAllCloudState(
                 syncMissedSignals = true,
                 recordSyncedAlerts = true

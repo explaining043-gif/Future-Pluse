@@ -1099,6 +1099,7 @@ private fun CloudScannerOverviewCard(
                                     bgColor = dirColor.copy(alpha = 0.14f),
                                     borderColor = dirColor.copy(alpha = 0.45f)
                                 )
+                                com.example.ui.components.InstitutionalAiStatusBadge(signal = sig)
                                 Text(
                                     text = sig.entryTimeframe,
                                     style = MonoCaption.copy(fontSize = 10.5.sp),
@@ -1106,8 +1107,17 @@ private fun CloudScannerOverviewCard(
                                 )
                             }
                             Spacer(modifier = Modifier.height(2.dp))
+                            val aiNote = sig.institutionalAiSummary?.let { ai ->
+                                listOfNotNull(ai.entryTiming, ai.trendMaturity)
+                                    .filter { it.isNotBlank() }
+                                    .takeIf { it.isNotEmpty() }
+                                    ?.joinToString(" · ")
+                            }
                             Text(
-                                text = "Entry ${formatPrice(sig.entryPrice)} · SL ${formatPrice(sig.stopLoss)} · TP1 ${formatPrice(sig.tp1)}",
+                                text = buildString {
+                                    append("Entry ${formatPrice(sig.entryPrice)} · SL ${formatPrice(sig.stopLoss)} · TP1 ${formatPrice(sig.tp1)}")
+                                    if (!aiNote.isNullOrBlank()) append(" · $aiNote")
+                                },
                                 style = MonoCaption.copy(fontSize = 11.sp),
                                 color = TextSecondary,
                                 maxLines = 1,

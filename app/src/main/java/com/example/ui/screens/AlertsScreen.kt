@@ -1296,6 +1296,7 @@ private fun CloudSignalsFeedCard(
                                 bgColor = BinanceGold.copy(alpha = 0.14f),
                                 borderColor = BinanceGold.copy(alpha = 0.45f)
                             )
+                            com.example.ui.components.InstitutionalAiStatusBadge(signal = sig)
                             if (expired) {
                                 V2Badge(
                                     text = "EXPIRED",
@@ -1322,6 +1323,11 @@ private fun CloudSignalsFeedCard(
                                 withStyle(SpanStyle(color = BullEmerald)) { append(formatPrice(sig.tp1)) }
                             },
                             style = MonoCaption.copy(fontSize = 11.5.sp)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        com.example.ui.components.InstitutionalAiReviewPanel(
+                            signal = sig,
+                            initiallyExpanded = false
                         )
                     }
                     if (idx < cloudSignals.lastIndex) {

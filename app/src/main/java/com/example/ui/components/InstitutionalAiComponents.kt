@@ -1,0 +1,441 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.CloudInstitutionalAiSummaryDto
+import com.example.model.CloudTradingSignalDto
+import com.example.ui.theme.BearCrimson
+import com.example.ui.theme.BearCrimsonContainer
+import com.example.ui.theme.BinanceGold
+import com.example.ui.theme.BinanceGoldContainer
+import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.BullEmeraldContainer
+import com.example.ui.theme.DeepNavyCanvas
+import com.example.ui.theme.InfoCyan
+import com.example.ui.theme.MonoCaption
+import com.example.ui.theme.OrangeEma
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurfaceHigh
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TileShape
+import com.example.ui.theme.VioletSignal
+
+data class AiStatusColors(
+    val fg: Color,
+    val bg: Color,
+    val label: String
+)
+
+fun resolveInstitutionalAiStatusColors(rawStatus: String?): AiStatusColors {
+    val norm = rawStatus?.trim()?.uppercase().orEmpty()
+    return when {
+        norm == "AI APPROVED" || norm == "APPROVED" -> AiStatusColors(
+            fg = BullEmerald,
+            bg = BullEmeraldContainer,
+            label = "AI APPROVED"
+        )
+        norm == "AI WAITING" || norm == "WAIT" -> AiStatusColors(
+            fg = BinanceGold,
+            bg = BinanceGoldContainer,
+            label = "AI WAITING"
+        )
+        norm == "AI REJECTED" || norm == "REJECTED" || norm == "REJECT" -> AiStatusColors(
+            fg = BearCrimson,
+            bg = BearCrimsonContainer,
+            label = "AI REJECTED"
+        )
+        norm.contains("QUOTA") -> AiStatusColors(
+            fg = OrangeEma,
+            bg = Color(0xFF2E1A0B),
+            label = "AI UNAVAILABLE"
+        )
+        norm.contains("UNAVAILABLE") || norm.contains("FAILED") || norm.contains("INSUFFICIENT") -> AiStatusColors(
+            fg = OrangeEma,
+            bg = Color(0xFF2E1A0B),
+            label = "AI UNAVAILABLE"
+        )
+        else -> AiStatusColors(
+            fg = TextSecondary,
+            bg = TerminalSurfaceHigh,
+            label = "AI NOT REVIEWED"
+        )
+    }
+}
+
+@Composable
+fun InstitutionalAiStatusBadge(
+    signal: CloudTradingSignalDto,
+    modifier: Modifier = Modifier
+) {
+    val statusColors = resolveInstitutionalAiStatusColors(signal.resolvedAiDisplayStatus())
+    V2Badge(
+        text = statusColors.label,
+        fgColor = statusColors.fg,
+        bgColor = statusColors.bg,
+        borderColor = statusColors.fg.copy(alpha = 0.45f),
+        modifier = modifier.testTag("institutional_ai_status_badge_${signal.signalId}")
+    )
+}
+
+@Composable
+fun InstitutionalAiReviewPanel(
+    signal: CloudTradingSignalDto,
+    initiallyExpanded: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val summary = signal.institutionalAiSummary
+    val displayStatus = signal.resolvedAiDisplayStatus()
+    val statusColors = resolveInstitutionalAiStatusColors(displayStatus)
+    var expanded by rememberSaveable(signal.signalId) { mutableStateOf(initiallyExpanded) }
+
+    Surface(
+        color = DeepNavyCanvas,
+        border = BorderStroke(1.dp, statusColors.fg.copy(alpha = 0.38f)),
+        shape = TileShape,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("institutional_ai_panel_${signal.signalId}")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(TileShape)
+                    .clickable { expanded = !expanded }
+                    .testTag("institutional_ai_toggle_${signal.signalId}"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).padding(end = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "Institutional Gemini AI Analyst",
+                        tint = VioletSignal,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Institutional Gemini AI",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val quickLine = buildCompactPreviewLine(summary, statusColors.label)
+                        Text(
+                            text = quickLine,
+                            style = MonoCaption.copy(fontSize = 10.5.sp),
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    V2Badge(
+                        text = statusColors.label,
+                        fgColor = statusColors.fg,
+                        bgColor = statusColors.bg,
+                        borderColor = statusColors.fg.copy(alpha = 0.45f)
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Collapse AI review" else "Expand AI review",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+
+                    if (summary == null || statusColors.label in setOf("AI NOT REVIEWED", "AI UNAVAILABLE")) {
+                        val fallbackMsg = when {
+                            statusColors.label == "AI UNAVAILABLE" ->
+                                "Gemini AI review is currently unavailable or daily quota is reached. Displayed levels come strictly from the deterministic quantitative MTF & Risk engine — not Gemini approval."
+                            else ->
+                                "This signal passed deterministic quantitative gates but was outside the prioritized Gemini AI review batch. Levels come solely from the quantitative MTF & Risk engine."
+                        }
+                        Text(
+                            text = summary?.reasoning?.takeIf { it.isNotBlank() } ?: fallbackMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = "AI Review Status: ${statusColors.label} • Quantitative Status: ${summary?.quantitativeStatus ?: signal.signalQuality}",
+                            style = MonoCaption.copy(fontSize = 10.5.sp),
+                            color = statusColors.fg
+                        )
+                    } else {
+                        // Core 4 summary tiles (Items 1, 2, 4, 5)
+                        V2StatGrid(
+                            items = listOf(
+                                Triple(
+                                    "1. AI Market Bias",
+                                    summary.marketBias ?: "—",
+                                    biasColor(summary.marketBias)
+                                ),
+                                Triple(
+                                    "2. Trend Maturity",
+                                    summary.trendMaturity ?: "—",
+                                    maturityColor(summary.trendMaturity)
+                                ),
+                                Triple(
+                                    "4. Entry Timing",
+                                    buildString {
+                                        append(summary.entryTiming ?: "—")
+                                        summary.entryQuality?.let { append(" ($it)") }
+                                    },
+                                    timingColor(summary.entryTiming)
+                                ),
+                                Triple(
+                                    "5. Reversal Risk",
+                                    buildString {
+                                        append(summary.reversalRisk ?: "—")
+                                        summary.reversalDirection?.takeIf { it != "NONE" }?.let {
+                                            append(" • $it")
+                                        }
+                                        if (summary.trendExhaustionDetected == true) append(" (EXHAUSTED)")
+                                    },
+                                    reversalRiskColor(summary.reversalRisk)
+                                )
+                            )
+                        )
+
+                        // Item 3: MTF Alignment + 1D / 4H / 1H / 15M assessment
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "3. MTF Alignment: ${summary.mtfAlignment ?: "—"}",
+                                style = MonoCaption.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                color = InfoCyan
+                            )
+                            summary.mtfAssessment?.let { mtf ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    listOf(
+                                        "1D" to mtf.daily,
+                                        "4H" to mtf.fourHour,
+                                        "1H" to mtf.oneHour,
+                                        "15M" to mtf.fifteenMinute
+                                    ).forEach { (tf, note) ->
+                                        if (!note.isNullOrBlank()) {
+                                            V2Badge(
+                                                text = "$tf: ${note.take(28)}",
+                                                fgColor = TextSecondary,
+                                                bgColor = TerminalSurfaceHigh,
+                                                borderColor = TerminalBorder
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Items 6 & 7: Bullish & Bearish Scenarios
+                        summary.bullishScenario?.takeIf { it.isNotBlank() }?.let { bull ->
+                            AiKeyValueBlock(
+                                title = "6. Bullish Scenario",
+                                body = bull,
+                                accent = BullEmerald
+                            )
+                        }
+                        summary.bearishScenario?.takeIf { it.isNotBlank() }?.let { bear ->
+                            AiKeyValueBlock(
+                                title = "7. Bearish Scenario",
+                                body = bear,
+                                accent = BearCrimson
+                            )
+                        }
+
+                        // Items 8 & 9: Primary & Alternative Scenarios
+                        summary.primaryScenario?.let { primary ->
+                            val primaryText = buildString {
+                                append(primary.direction ?: "—")
+                                primary.confirmation?.takeIf { it.isNotBlank() }?.let { append(" • Confirm: $it") }
+                                primary.invalidation?.takeIf { it.isNotBlank() }?.let { append(" • Inval: $it") }
+                            }
+                            AiKeyValueBlock(
+                                title = "8. Primary Scenario",
+                                body = primaryText,
+                                accent = InfoCyan
+                            )
+                        }
+                        summary.alternativeScenario?.let { alt ->
+                            val altText = buildString {
+                                append(alt.direction ?: "—")
+                                alt.confirmation?.takeIf { it.isNotBlank() }?.let { append(" • Confirm: $it") }
+                                alt.invalidation?.takeIf { it.isNotBlank() }?.let { append(" • Inval: $it") }
+                            }
+                            AiKeyValueBlock(
+                                title = "9. Alternative Scenario",
+                                body = altText,
+                                accent = BinanceGold
+                            )
+                        }
+
+                        // Items 10 & 11: AI Decision & Reasoning + Counter-Argument
+                        val decisionText = buildString {
+                            append("Final Decision: ${summary.finalDecision ?: signal.aiFinalDecision ?: "—"}")
+                            summary.geminiDecision?.let { append(" (Gemini: $it)") }
+                            summary.preferredAction?.let { append(" • Action: $it") }
+                        }
+                        AiKeyValueBlock(
+                            title = "10. AI Decision",
+                            body = decisionText,
+                            accent = statusColors.fg
+                        )
+
+                        val reasoningBody = buildString {
+                            summary.reasoning?.takeIf { it.isNotBlank() }?.let { append(it) }
+                            summary.counterArgument?.takeIf { it.isNotBlank() }?.let {
+                                if (isNotEmpty()) append("\n")
+                                append("Counter-Argument: $it")
+                            }
+                        }
+                        if (reasoningBody.isNotBlank()) {
+                            AiKeyValueBlock(
+                                title = "11. Reasoning & Counter-Argument",
+                                body = reasoningBody,
+                                accent = TextPrimary
+                            )
+                        }
+
+                        // Item 12: AI Review Status & Audit Metadata
+                        val metaFooter = buildString {
+                            append("12. Status: ${statusColors.label}")
+                            summary.modelUsed?.takeIf { it.isNotBlank() }?.let { append(" • Model: $it") }
+                            summary.cacheHit?.let { append(if (it) " • Cache Hit" else " • Live Analysis") }
+                            summary.promptVersion?.takeIf { it.isNotBlank() }?.let { append(" • $it") }
+                        }
+                        Text(
+                            text = metaFooter,
+                            style = MonoCaption.copy(fontSize = 10.sp),
+                            color = TextMuted
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiKeyValueBlock(
+    title: String,
+    body: String,
+    accent: Color
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = accent
+        )
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+            color = TextSecondary
+        )
+    }
+}
+
+private fun buildCompactPreviewLine(
+    summary: CloudInstitutionalAiSummaryDto?,
+    statusLabel: String
+): String {
+    if (summary == null) return "$statusLabel • Tap for details"
+    val parts = buildList {
+        summary.marketBias?.takeIf { it.isNotBlank() }?.let { add(it) }
+        summary.entryTiming?.takeIf { it.isNotBlank() }?.let { add(it) }
+        summary.trendMaturity?.takeIf { it.isNotBlank() }?.let { add(it) }
+        summary.reversalRisk?.takeIf { it.isNotBlank() }?.let { add("Rev $it") }
+    }
+    return if (parts.isNotEmpty()) parts.joinToString(" · ") else "$statusLabel • Tap for full briefing"
+}
+
+private fun biasColor(bias: String?): Color = when {
+    bias.isNullOrBlank() -> TextSecondary
+    bias.contains("BULL", ignoreCase = true) -> BullEmerald
+    bias.contains("BEAR", ignoreCase = true) -> BearCrimson
+    bias.contains("CONFLICT", ignoreCase = true) || bias.contains("RANGE", ignoreCase = true) -> BinanceGold
+    else -> TextPrimary
+}
+
+private fun maturityColor(maturity: String?): Color = when {
+    maturity.isNullOrBlank() -> TextSecondary
+    maturity.contains("EARLY", ignoreCase = true) -> BullEmerald
+    maturity.contains("MID", ignoreCase = true) -> InfoCyan
+    maturity.contains("LATE", ignoreCase = true) || maturity.contains("EXHAUST", ignoreCase = true) -> BearCrimson
+    else -> BinanceGold
+}
+
+private fun timingColor(timing: String?): Color = when {
+    timing.isNullOrBlank() -> TextSecondary
+    timing.contains("GOOD", ignoreCase = true) || timing.contains("PULLBACK", ignoreCase = true) ||
+        timing.contains("RETEST", ignoreCase = true) -> BullEmerald
+    timing.contains("CHASE", ignoreCase = true) || timing.contains("LATE", ignoreCase = true) -> BearCrimson
+    else -> BinanceGold
+}
+
+private fun reversalRiskColor(risk: String?): Color = when {
+    risk.isNullOrBlank() -> TextSecondary
+    risk.contains("LOW", ignoreCase = true) -> BullEmerald
+    risk.contains("HIGH", ignoreCase = true) || risk.contains("CRITICAL", ignoreCase = true) -> BearCrimson
+    else -> BinanceGold
+}

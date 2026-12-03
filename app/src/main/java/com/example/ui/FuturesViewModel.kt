@@ -316,7 +316,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             }
             launch {
                 prefsStore.cloudSignalsCacheFlow.collect { cached ->
-                    if (cached.isNotEmpty() && _cloudSignals.value.isEmpty()) {
+                    if (cached.isNotEmpty() && cached != _cloudSignals.value) {
                         _cloudSignals.value = cached
                     }
                 }

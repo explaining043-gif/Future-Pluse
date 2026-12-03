@@ -1,5 +1,9 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { isServiceRoleAuthorized } from "../_shared/auth.ts";
+import {
+    buildHighPriorityDataFcmPayload,
+    checkFcmSignalEligibility
+} from "../_shared/fcmPayload.ts";
 
 function base64url(input: Uint8Array | string): string {
     const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
@@ -70,11 +74,6 @@ async function getGoogleAccessToken(clientEmail: string, privateKeyPem: string):
         throw new Error("OAuth response missing access_token");
     }
     return tokenData.access_token;
-}
-
-function asFcmStr(v: unknown, fallback = ""): string {
-    if (v === null || v === undefined) return fallback;
-    return String(v);
 }
 
 Deno.serve(async (req) => {
@@ -218,14 +217,17 @@ Deno.serve(async (req) => {
 
             const sig = signalMap.get(ev.signal_id);
             const tok = tokenMap.get(ev.device_id);
-            if (!sig || !tok || !tok.notifications_enabled || !tok.fcm_token) {
+            const eligibility = checkFcmSignalEligibility(sig, Date.now());
+            if (!eligibility.eligible || !tok || !tok.notifications_enabled || !tok.fcm_token) {
+                const reason = !eligibility.eligible
+                    ? (eligibility.reason ?? "Signal ineligible")
+                    : "Device token missing or notifications disabled";
+                const finalBlockStatus = !eligibility.eligible ? (eligibility.suppressStatus ?? "FAILED") : "FAILED";
                 await supabase
                     .from("notification_outbox")
                     .update({
-                        status: "FAILED",
-                        last_error: !sig
-                            ? "Missing canonical trading_signal"
-                            : "Device token missing or notifications disabled",
+                        status: finalBlockStatus,
+                        last_error: reason,
                         updated_at: new Date().toISOString()
                     })
                     .eq("event_id", ev.event_id);
@@ -239,43 +241,11 @@ Deno.serve(async (req) => {
             let finalOutboxStatus: "SENT" | "RETRY" | "FAILED" = "FAILED";
 
             try {
-                const dirLabel = sig.direction === "CONFIRMED_LONG" ? "LONG" : "SHORT";
-                const reasonShort = sig.signal_reason ? ` | ${String(sig.signal_reason).slice(0, 80)}` : "";
-                const fcmPayload = {
-                    message: {
-                        token: tok.fcm_token,
-                        android: {
-                            priority: "high"
-                        },
-                        notification: {
-                            title: `FuturesPulse: ${dirLabel} ${sig.symbol} (${sig.entry_timeframe})`,
-                            body: `Entry: ${sig.entry_price} | Score: ${sig.confidence_score}/100 | TP1: ${sig.tp1} | SL: ${sig.stop_loss}${reasonShort}`
-                        },
-                        data: {
-                            type: "SIGNAL_ALERT",
-                            event_id: asFcmStr(ev.event_id),
-                            signal_id: asFcmStr(sig.signal_id),
-                            symbol: asFcmStr(sig.symbol),
-                            direction: asFcmStr(sig.direction),
-                            timeframe: asFcmStr(sig.entry_timeframe),
-                            entry_price: asFcmStr(sig.entry_price),
-                            entry_zone_low: asFcmStr(sig.entry_zone_low),
-                            entry_zone_high: asFcmStr(sig.entry_zone_high),
-                            stop_loss: asFcmStr(sig.stop_loss),
-                            tp1: asFcmStr(sig.tp1),
-                            tp2: asFcmStr(sig.tp2),
-                            tp3: asFcmStr(sig.tp3),
-                            confidence: asFcmStr(sig.confidence_score),
-                            signal_quality: asFcmStr(sig.signal_quality),
-                            regime: asFcmStr(sig.regime),
-                            signal_reason: asFcmStr(sig.signal_reason).slice(0, 350),
-                            invalidation_condition: asFcmStr(sig.invalidation_condition).slice(0, 300),
-                            score_summary: asFcmStr(sig.score_summary).slice(0, 250),
-                            candle_confirmation_time_ms: asFcmStr(sig.candle_confirmation_time_ms),
-                            expires_at_ms: asFcmStr(sig.expires_at_ms)
-                        }
-                    }
-                };
+                const fcmPayload = buildHighPriorityDataFcmPayload({
+                    token: tok.fcm_token,
+                    eventId: String(ev.event_id),
+                    sig
+                });
 
                 const fcmRes = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
                     method: "POST",

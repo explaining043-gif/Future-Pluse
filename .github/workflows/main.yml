@@ -92,7 +92,7 @@ jobs:
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: |
-          supabase functions deploy scanner-dispatcher scanner-worker fcm-notifier elliott-ai-analyzer --no-verify-jwt --use-api --yes
+          supabase functions deploy scanner-dispatcher scanner-worker fcm-notifier elliott-ai-analyzer institutional-ai-analyst --no-verify-jwt --use-api --yes
 
   build:
     name: Build Android APK

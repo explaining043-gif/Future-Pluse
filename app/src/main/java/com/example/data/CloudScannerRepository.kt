@@ -243,15 +243,21 @@ class CloudScannerRepository(
             cachedBefore
         }
 
-        // Identify genuinely missed / newly synced signals not yet in local store
+        // Identify genuinely missed / newly synced tradeable signals not yet in local store or notified
+        val nowMs = System.currentTimeMillis()
+        val notifiedIds = prefsStore.getNotifiedSignalIdsSnapshot(nowMs)
         val newlySynced = fetchedAllNew.filter { sig ->
-            val unseen = sig.signalId !in existingIds
-            if (!unseen) return@filter false
+            val unseen = sig.signalId !in existingIds && sig.signalId !in notifiedIds
+            if (!unseen || !sig.isTradeNotificationEligible(nowMs)) return@filter false
             if (previousCursor != null) {
                 true
             } else {
-                // On initial baseline sync, treat signals awaiting delivery to this device as missed
-                sig.outboxEventId != null && sig.outboxStatus in setOf("PENDING", "SENDING", "SENT", "RETRY")
+                // On initial baseline/reinstall sync, treat active non-expired signals awaiting delivery or recent (<2h) as missed
+                val isOutboxPending = sig.outboxEventId != null &&
+                    sig.outboxStatus in setOf("PENDING", "SENDING", "SENT", "RETRY")
+                val isFreshRecent = sig.candleConfirmationTimeMs > 0L &&
+                    (nowMs - sig.candleConfirmationTimeMs) <= 2L * 60L * 60L * 1000L
+                isOutboxPending || isFreshRecent
             }
         }
 
@@ -290,7 +296,7 @@ class CloudScannerRepository(
             newlySyncedSignals = newlySynced,
             appendedAlerts = appendedAlerts,
             ackedOutboxCount = syncedAckCount,
-            errorMessage = null
+            errorMessage = lastError
         )
     }
 

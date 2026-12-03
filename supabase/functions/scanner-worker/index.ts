@@ -3,6 +3,7 @@ import { isServiceRoleAuthorized } from "../_shared/auth.ts";
 import { fetchBinanceKlines } from "../_shared/binance.ts";
 import {
     evaluateCloudSymbolWithCache,
+    type CloudAnalysisResult,
     type HtfEvaluationSource,
     type TfCachedPayload
 } from "../_shared/mtfEngine.ts";
@@ -12,46 +13,22 @@ import {
     type TimeframeCode
 } from "../_shared/validator.ts";
 import {
-    analyzeElliottCandidateWithGemini,
-    shouldRunGeminiOnCandidate,
-    type CloudElliottWaveAiInsight,
-    type ElliottAiCacheRepo
+    buildDeterministicElliottInsight,
+    type CloudElliottWaveAiInsight
 } from "../_shared/elliottGemini.ts";
+import {
+    analyzeCandidateWithInstitutionalGemini,
+    classifyAiReviewCandidate,
+    createSupabaseBudgetRepo,
+    getInstitutionalGeminiConfig,
+    type InstitutionalAiReviewOutcome
+} from "../_shared/institutionalGeminiAnalyst.ts";
+import { createSupabaseInstitutionalCacheRepo } from "../_shared/institutionalGeminiCache.ts";
 
 const COOLDOWN_MS = 30 * 60 * 1000;
 const BATCH_LEASE_SECONDS = 120;
 const WORKER_SOFT_BUDGET_MS = 38_000;
-const MAX_GEMINI_CALLS_PER_BATCH = 3;
-
-function createSupabaseAiCacheRepo(supabase: any): ElliottAiCacheRepo {
-    return {
-        async getCached(inputHash: string, nowMs: number): Promise<CloudElliottWaveAiInsight | null> {
-            const nowIso = new Date(nowMs).toISOString();
-            const { data } = await supabase
-                .from("elliott_ai_cache")
-                .select("insight_json, expires_at")
-                .eq("input_hash", inputHash)
-                .gt("expires_at", nowIso)
-                .maybeSingle();
-            return (data?.insight_json as CloudElliottWaveAiInsight) ?? null;
-        },
-        async saveCache(params) {
-            const expiresAtIso = new Date(Date.now() + params.ttlMinutes * 60_000).toISOString();
-            await supabase
-                .from("elliott_ai_cache")
-                .upsert({
-                    input_hash: params.inputHash,
-                    symbol: params.symbol,
-                    timeframe_code: params.timeframe,
-                    model_used: params.modelUsed,
-                    insight_json: params.insight,
-                    prompt_tokens: params.promptTokens,
-                    output_tokens: params.outputTokens,
-                    expires_at: expiresAtIso
-                }, { onConflict: "input_hash" });
-        }
-    };
-}
+const AI_CALL_CUTOFF_MS = 31_000;
 
 function scheduleBackground(promise: Promise<unknown>) {
     const rt = (globalThis as any).EdgeRuntime;
@@ -109,6 +86,49 @@ async function processSymbol(
 
     const analysis = evaluateCloudSymbolWithCache(symbol, c15m, htfSources, fundingRate, nowMs, false);
     return { analysis, reusedHtfCount };
+}
+
+function deriveElliottInsightFromInstitutional(
+    analysis: CloudAnalysisResult,
+    review: InstitutionalAiReviewOutcome | null,
+    nowMs: number
+): CloudElliottWaveAiInsight | null {
+    if (!analysis.elliottWave?.primaryCount) return null;
+    const p = analysis.elliottWave.primaryCount;
+    const ai = review?.aiResult;
+    if (ai && review) {
+        return {
+            model_used: review.modelUsed ?? ai.model_used,
+            narrative_summary: ai.elliott_assessment.primary_count_assessment,
+            primary_vs_alt_reasoning: ai.elliott_assessment.alternative_count_assessment,
+            invalidation_explanation: ai.primary_scenario.invalidation,
+            risk_caution: ai.counter_argument.strongest_opposing_evidence[0] ?? ai.explanation,
+            ai_bias_note: `${ai.market_bias} · ${ai.trend_maturity} · ${ai.entry_assessment.timing}`,
+            cache_hit: review.cacheHit,
+            is_fallback: false,
+            prompt_tokens: review.promptTokens,
+            output_tokens: review.outputTokens,
+            generated_at_ms: nowMs
+        };
+    }
+
+    if (analysis.allGatesPassed && analysis.decision !== "NO_TRADE") {
+        return buildDeterministicElliottInsight(
+            {
+                symbol: analysis.symbol,
+                timeframe: analysis.timeframe,
+                decision: analysis.decision,
+                allGatesPassed: analysis.allGatesPassed,
+                confluenceScore: analysis.confluenceScore,
+                regime: analysis.regime,
+                signalReason: analysis.signalReason,
+                elliott: analysis.elliottWave
+            },
+            nowMs,
+            review ? `fallback-${review.aiExecutionStatus.toLowerCase()}` : "deterministic-math-fallback"
+        );
+    }
+    return null;
 }
 
 Deno.serve(async (req) => {
@@ -183,13 +203,14 @@ Deno.serve(async (req) => {
             "1d": expectedLatestClosedTimeMs("1d", nowMs)
         };
 
-        // 2. Bulk load funding rates, HTF cached payloads, and recent confirmed signals (30m cooldown)
+        // 2. Bulk load funding rates, HTF cached payloads (+ BTCUSDT 1h context), and recent confirmed signals
         const cooldownFloorMs = nowMs - COOLDOWN_MS;
+        const symbolsWithBtc = symbols.includes("BTCUSDT") ? symbols : [...symbols, "BTCUSDT"];
         const [{ data: symRows }, { data: tfRows }, { data: recentSignals }] = await Promise.all([
-            supabase.from("scanner_symbols").select("symbol, funding_rate").in("symbol", symbols),
+            supabase.from("scanner_symbols").select("symbol, funding_rate, unified_decision, unified_score").in("symbol", symbols),
             supabase.from("scanner_tf_state")
-                .select("symbol, timeframe_code, closed_candle_time, payload_json")
-                .in("symbol", symbols)
+                .select("symbol, timeframe_code, closed_candle_time, trend_bias, rsi14, payload_json")
+                .in("symbol", symbolsWithBtc)
                 .in("timeframe_code", ["1h", "4h", "1d"]),
             supabase.from("trading_signals")
                 .select("symbol, direction, entry_timeframe, candle_confirmation_time_ms")
@@ -205,9 +226,19 @@ Deno.serve(async (req) => {
         );
 
         const tfCacheBySymbol = new Map<string, Map<string, any>>();
+        let btcContext: { trendBias: string; regime: string; rsi14: number } | null = null;
         for (const r of (tfRows ?? [])) {
-            if (!tfCacheBySymbol.has(r.symbol)) tfCacheBySymbol.set(r.symbol, new Map());
-            tfCacheBySymbol.get(r.symbol)!.set(r.timeframe_code, r);
+            if (r.symbol === "BTCUSDT" && r.timeframe_code === "1h") {
+                btcContext = {
+                    trendBias: String(r.trend_bias ?? "NEUTRAL"),
+                    regime: String(r.payload_json?.snapshot?.marketStructure ?? "UNKNOWN"),
+                    rsi14: Number(r.rsi14 ?? 50)
+                };
+            }
+            if (symbols.includes(r.symbol)) {
+                if (!tfCacheBySymbol.has(r.symbol)) tfCacheBySymbol.set(r.symbol, new Map());
+                tfCacheBySymbol.get(r.symbol)!.set(r.timeframe_code, r);
+            }
         }
 
         const recentSignalMap = new Map<string, number>();
@@ -221,14 +252,21 @@ Deno.serve(async (req) => {
         let totalReusedHtf = 0;
         let cooldownSkippedCount = 0;
         let geminiCallsUsed = 0;
-        const aiCacheRepo = createSupabaseAiCacheRepo(supabase);
+        let aiCacheHits = 0;
+        let aiVetoedCount = 0;
+        const geminiConfig = getInstitutionalGeminiConfig();
+        const aiCacheRepo = createSupabaseInstitutionalCacheRepo(supabase);
+        const aiBudgetRepo = createSupabaseBudgetRepo(supabase);
+
         const tfUpserts: any[] = [];
         const waveUpserts: any[] = [];
         const waveEventUpserts: any[] = [];
+        const aiReviewUpserts: any[] = [];
         const insertedSignalIds: string[] = [];
         const symbolUpdates: any[] = [];
+        const analyzedBatch: Array<{ symbol: string; analysis: CloudAnalysisResult; reusedHtfCount: number }> = [];
 
-        // 3. Process symbols in bounded concurrency pairs of 2 with batch lease heartbeats
+        // 3. Evaluate deterministic 4-TF quantitative pipeline in bounded concurrency pairs of 2
         for (let i = 0; i < symbols.length; i += 2) {
             if (i > 0) {
                 await supabase.rpc("heartbeat_scanner_batch", {
@@ -281,191 +319,271 @@ Deno.serve(async (req) => {
 
                 const { analysis, reusedHtfCount } = res.value;
                 totalReusedHtf += reusedHtfCount;
-
-                for (const [tf, payload] of Object.entries(analysis.tfCachePayloads)) {
-                    const snap = payload.snapshot;
-                    tfUpserts.push({
-                        symbol: sym,
-                        timeframe_code: tf,
-                        closed_candle_time: snap.closedAtMillis,
-                        trend_bias: snap.trendBias,
-                        market_structure: snap.marketStructure,
-                        rsi14: snap.rsi14,
-                        macd_hist: snap.macdHist,
-                        atr14: snap.atr14,
-                        adx14: snap.adx14,
-                        bb_width_pct: snap.bbWidthPct,
-                        payload_json: payload,
-                        updated_at: nowIso
-                    });
-                }
-
-                const dataValid = analysis.gates[0]?.passed === true;
-                const symStatus = !dataValid ? "STALE" : reusedHtfCount > 0 ? "REUSED" : "FRESH";
-                symbolUpdates.push({
-                    symbol: sym,
-                    last_15m_closed_at: analysis.tfSnapshots["15m"]?.closedAtMillis ?? null,
-                    last_1h_closed_at: analysis.tfSnapshots["1h"]?.closedAtMillis ?? null,
-                    last_4h_closed_at: analysis.tfSnapshots["4h"]?.closedAtMillis ?? null,
-                    last_1d_closed_at: analysis.tfSnapshots["1d"]?.closedAtMillis ?? null,
-                    overall_status: symStatus,
-                    unified_decision: analysis.decision,
-                    unified_score: analysis.confluenceScore,
-                    last_scanned_at: nowIso,
-                    last_error: dataValid ? null : (analysis.rejectionReasons[0] ?? null),
-                    updated_at: nowIso
-                });
-
-                const primaryWave = analysis.elliottWave?.primaryCount ?? null;
-                if (analysis.elliottWave && primaryWave) {
-                    waveUpserts.push({
-                        symbol: sym,
-                        timeframe_code: analysis.timeframe,
-                        direction: primaryWave.direction,
-                        pattern_type: primaryWave.patternType,
-                        current_wave: primaryWave.currentWaveLabel,
-                        degree: primaryWave.degree,
-                        validity_state: analysis.elliottWave.validityState,
-                        wave_score: primaryWave.waveScore,
-                        invalidation_level: primaryWave.invalidationLevel,
-                        mtf_alignment: analysis.elliottWave.mtfAlignment.nestingSummary,
-                        reversal_state: analysis.elliottWave.reversalSignal.state,
-                        primary_count_json: {
-                            id: primaryWave.id,
-                            summary: primaryWave.summary,
-                            fib_extensions: primaryWave.fibExtensions.slice(0, 4),
-                            rule_checks: primaryWave.ruleChecks
-                        },
-                        alternatives_json: analysis.elliottWave.alternativeCounts.slice(0, 2).map((alt) => ({
-                            id: alt.id,
-                            pattern: alt.patternType,
-                            direction: alt.direction,
-                            current_wave: alt.currentWaveLabel,
-                            wave_score: alt.waveScore,
-                            invalidation_level: alt.invalidationLevel
-                        })),
-                        signal_impact_json: analysis.elliottWave.signalImpact,
-                        closed_candle_time_ms: analysis.candleConfirmationTime,
-                        updated_at: nowIso
-                    });
-
-                    const revState = analysis.elliottWave.reversalSignal.state;
-                    if (revState === "CONFIRMED" || revState === "POTENTIAL") {
-                        waveEventUpserts.push({
-                            symbol: sym,
-                            timeframe_code: analysis.timeframe,
-                            event_type: revState === "CONFIRMED" ? "REVERSAL_CONFIRMED" : "REVERSAL_POTENTIAL",
-                            new_count_id: primaryWave.id,
-                            wave_label: primaryWave.currentWaveLabel,
-                            trigger_price: analysis.elliottWave.reversalSignal.confirmationTriggerPrice ?? analysis.entryPrice,
-                            reason: analysis.elliottWave.reversalSignal.reason,
-                            closed_candle_time_ms: analysis.candleConfirmationTime
-                        });
-                    }
-                    if (primaryWave.isAutoInvalidated || analysis.elliottWave.validityState === "INVALID") {
-                        waveEventUpserts.push({
-                            symbol: sym,
-                            timeframe_code: analysis.timeframe,
-                            event_type: "INVALIDATED",
-                            previous_count_id: primaryWave.id,
-                            wave_label: primaryWave.currentWaveLabel,
-                            trigger_price: primaryWave.invalidationLevel,
-                            reason: primaryWave.invalidationReason,
-                            closed_candle_time_ms: analysis.candleConfirmationTime
-                        });
-                    }
-                }
-
-                // Persist confirmed 10-gate signals idempotently, enforcing 30m SignalStability cooldown
-                if (analysis.allGatesPassed && analysis.decision !== "NO_TRADE") {
-                    const cooldownKey = `${sym}_${analysis.timeframe}_${analysis.decision}`;
-                    const lastConfirmMs = recentSignalMap.get(cooldownKey) ?? 0;
-                    const inCooldown = lastConfirmMs > 0 &&
-                        (analysis.candleConfirmationTime - lastConfirmMs) < COOLDOWN_MS;
-
-                    if (inCooldown) {
-                        cooldownSkippedCount++;
-                    } else {
-                        let elliottAiInsight: CloudElliottWaveAiInsight | null = null;
-                        if (analysis.elliottWave && shouldRunGeminiOnCandidate({
-                            symbol: sym,
-                            timeframe: analysis.timeframe,
-                            decision: analysis.decision,
-                            allGatesPassed: analysis.allGatesPassed,
-                            confluenceScore: analysis.confluenceScore,
-                            regime: analysis.regime,
-                            signalReason: analysis.signalReason,
-                            elliott: analysis.elliottWave
-                        })) {
-                            const budgetAllowsLiveCall = geminiCallsUsed < MAX_GEMINI_CALLS_PER_BATCH;
-                            if (budgetAllowsLiveCall) geminiCallsUsed++;
-                            elliottAiInsight = await analyzeElliottCandidateWithGemini({
-                                symbol: sym,
-                                timeframe: analysis.timeframe,
-                                decision: analysis.decision,
-                                allGatesPassed: analysis.allGatesPassed,
-                                confluenceScore: analysis.confluenceScore,
-                                regime: analysis.regime,
-                                signalReason: analysis.signalReason,
-                                elliott: analysis.elliottWave
-                            }, {
-                                apiKey: budgetAllowsLiveCall ? undefined : null,
-                                nowMs,
-                                cacheRepo: aiCacheRepo
-                            });
-                        }
-
-                        const dedupeKey = `${sym}_${analysis.timeframe}_${analysis.decision}_${analysis.candleConfirmationTime}`;
-                        const { data: insertedRows, error: sigErr } = await supabase
-                            .from("trading_signals")
-                            .upsert({
-                                symbol: sym,
-                                direction: analysis.decision,
-                                entry_timeframe: analysis.timeframe,
-                                entry_price: analysis.entryPrice,
-                                entry_zone_low: analysis.entryZoneLow,
-                                entry_zone_high: analysis.entryZoneHigh,
-                                stop_loss: analysis.stopLoss,
-                                tp1: analysis.tp1,
-                                tp2: analysis.tp2,
-                                tp3: analysis.tp3,
-                                net_rr_tp1: analysis.netRrTp1,
-                                net_rr_tp2: analysis.netRrTp2,
-                                confidence_score: analysis.confluenceScore,
-                                signal_quality: analysis.signalQuality,
-                                regime: analysis.regime,
-                                engine_version: "v2-parity",
-                                signal_reason: analysis.signalReason,
-                                invalidation_condition: analysis.invalidationCondition,
-                                score_summary: analysis.scoreSummary,
-                                timeframe_summary: {
-                                    summary: analysis.timeframeSummary,
-                                    snapshots: analysis.tfSnapshots
-                                },
-                                elliott_wave_summary: analysis.elliottWaveSummary ?? null,
-                                elliott_ai_insight: elliottAiInsight,
-                                candle_confirmation_time_ms: analysis.candleConfirmationTime,
-                                expires_at_ms: analysis.candleConfirmationTime + 4 * 15 * 60 * 1000,
-                                dedupe_key: dedupeKey
-                            }, { onConflict: "dedupe_key", ignoreDuplicates: true })
-                            .select("signal_id");
-
-                        if (sigErr) {
-                            lastError = `trading_signals upsert error (${sym}): ${sigErr.message}`;
-                        } else if (Array.isArray(insertedRows)) {
-                            for (const row of insertedRows) {
-                                if (row?.signal_id) insertedSignalIds.push(row.signal_id);
-                            }
-                            recentSignalMap.set(cooldownKey, analysis.candleConfirmationTime);
-                        }
-                    }
-                }
-
+                analyzedBatch.push({ symbol: sym, analysis, reusedHtfCount });
                 successCount++;
             }
         }
 
-        // 4. Persist symbol statuses, HTF cache payloads, and Elliott Wave telemetry
+        // 4. Refresh worker lease heartbeat before AI review stage
+        await supabase.rpc("heartbeat_scanner_batch", {
+            p_batch_id: claimedBatchId,
+            p_worker_id: workerId,
+            p_lease_seconds: BATCH_LEASE_SECONDS
+        });
+
+        // 5. Prioritize Institutional AI shortlist (1. High Accuracy candidates, 2. Reversals, 3. Late-entry risk, 4. Structure changes)
+        const rankedCandidates = analyzedBatch
+            .map((item) => ({
+                ...item,
+                shortlist: classifyAiReviewCandidate(item.analysis)
+            }))
+            .sort((a, b) => b.shortlist.priorityScore - a.shortlist.priorityScore);
+
+        const aiReviewsBySymbol = new Map<string, InstitutionalAiReviewOutcome>();
+
+        for (const item of rankedCandidates) {
+            const { symbol: sym, analysis, shortlist } = item;
+            if (!shortlist.shouldReview) continue;
+
+            // Never risk lease expiry for optional AI calls if approaching soft budget
+            const remainingBudgetMs = AI_CALL_CUTOFF_MS - (Date.now() - startedMs);
+            const effectiveBatchCallsUsed = remainingBudgetMs < 3500
+                ? geminiConfig.maxCallsPerBatch
+                : geminiCallsUsed;
+
+            const review = await analyzeCandidateWithInstitutionalGemini({
+                analysis,
+                scanCycleId: cycleId ?? "unknown_cycle",
+                batchCallsUsedSoFar: effectiveBatchCallsUsed,
+                nowMs,
+                btcContext,
+                cacheRepo: aiCacheRepo,
+                budgetRepo: aiBudgetRepo
+            });
+
+            if (review.consumedLiveBudgetCall) geminiCallsUsed++;
+            if (review.cacheHit) aiCacheHits++;
+            aiReviewsBySymbol.set(sym, review);
+
+            aiReviewUpserts.push({
+                symbol: sym,
+                scan_cycle_id: cycleId ?? "unknown_cycle",
+                candle_confirmation_time_ms: analysis.candleConfirmationTime,
+                quantitative_decision: analysis.decision,
+                quantitative_score: analysis.confluenceScore,
+                quantitative_status: review.quantitativeStatus,
+                gemini_decision: review.aiResult?.final_decision ?? "NONE",
+                final_decision: review.decisionValidation.finalDecision,
+                ai_display_status: review.decisionValidation.aiDisplayStatus,
+                market_bias: review.summary.market_bias,
+                trend_maturity: review.summary.trend_maturity,
+                mtf_assessment_json: review.aiResult?.mtf_assessment ?? {},
+                reversal_risk: review.summary.reversal_risk,
+                entry_timing: review.summary.entry_timing,
+                primary_scenario_json: review.aiResult?.primary_scenario ?? {},
+                alternative_scenario_json: review.aiResult?.alternative_scenario ?? {},
+                counter_argument_json: review.aiResult?.counter_argument ?? {},
+                reason_codes: review.summary.reason_codes,
+                explanation: review.summary.reasoning ?? "",
+                model_name: review.modelUsed,
+                prompt_version: review.summary.prompt_version,
+                feature_hash: review.featureHash,
+                prompt_tokens: review.promptTokens,
+                output_tokens: review.outputTokens,
+                cache_hit: review.cacheHit,
+                ai_execution_status: review.aiExecutionStatus,
+                analysis_payload_json: review.summary,
+                updated_at: nowIso
+            });
+
+            await supabase.rpc("heartbeat_scanner_batch", {
+                p_batch_id: claimedBatchId,
+                p_worker_id: workerId,
+                p_lease_seconds: BATCH_LEASE_SECONDS
+            });
+        }
+
+        // 6. Prepare DB updates & persist confirmed signals gated by InstitutionalDecisionValidator
+        for (const item of analyzedBatch) {
+            const { symbol: sym, analysis, reusedHtfCount } = item;
+            const review = aiReviewsBySymbol.get(sym) ?? null;
+
+            for (const [tf, payload] of Object.entries(analysis.tfCachePayloads)) {
+                const snap = payload.snapshot;
+                tfUpserts.push({
+                    symbol: sym,
+                    timeframe_code: tf,
+                    closed_candle_time: snap.closedAtMillis,
+                    trend_bias: snap.trendBias,
+                    market_structure: snap.marketStructure,
+                    rsi14: snap.rsi14,
+                    macd_hist: snap.macdHist,
+                    atr14: snap.atr14,
+                    adx14: snap.adx14,
+                    bb_width_pct: snap.bbWidthPct,
+                    payload_json: payload,
+                    updated_at: nowIso
+                });
+            }
+
+            const dataValid = analysis.gates[0]?.passed === true;
+            const symStatus = !dataValid ? "STALE" : reusedHtfCount > 0 ? "REUSED" : "FRESH";
+
+            // Determine effective operational decision cleanly while keeping quantitative status separate from AI status
+            const aiRanCleanly = review !== null &&
+                (review.aiExecutionStatus === "GEMINI_COMPLETED" || review.aiExecutionStatus === "CACHE_HIT");
+            const effectiveDecision =
+                analysis.allGatesPassed && analysis.decision !== "NO_TRADE"
+                    ? (aiRanCleanly
+                        ? (review!.decisionValidation.finalDecision === "TRADE" ? analysis.decision : "NO_TRADE")
+                        : analysis.decision)
+                    : "NO_TRADE";
+
+            symbolUpdates.push({
+                symbol: sym,
+                last_15m_closed_at: analysis.tfSnapshots["15m"]?.closedAtMillis ?? null,
+                last_1h_closed_at: analysis.tfSnapshots["1h"]?.closedAtMillis ?? null,
+                last_4h_closed_at: analysis.tfSnapshots["4h"]?.closedAtMillis ?? null,
+                last_1d_closed_at: analysis.tfSnapshots["1d"]?.closedAtMillis ?? null,
+                overall_status: symStatus,
+                unified_decision: effectiveDecision,
+                unified_score: analysis.confluenceScore,
+                last_scanned_at: nowIso,
+                last_error: dataValid ? null : (analysis.rejectionReasons[0] ?? null),
+                updated_at: nowIso
+            });
+
+            const primaryWave = analysis.elliottWave?.primaryCount ?? null;
+            if (analysis.elliottWave && primaryWave) {
+                waveUpserts.push({
+                    symbol: sym,
+                    timeframe_code: analysis.timeframe,
+                    direction: primaryWave.direction,
+                    pattern_type: primaryWave.patternType,
+                    current_wave: primaryWave.currentWaveLabel,
+                    degree: primaryWave.degree,
+                    validity_state: analysis.elliottWave.validityState,
+                    wave_score: primaryWave.waveScore,
+                    invalidation_level: primaryWave.invalidationLevel,
+                    mtf_alignment: analysis.elliottWave.mtfAlignment.nestingSummary,
+                    reversal_state: analysis.elliottWave.reversalSignal.state,
+                    primary_count_json: {
+                        id: primaryWave.id,
+                        summary: primaryWave.summary,
+                        fib_extensions: primaryWave.fibExtensions.slice(0, 4),
+                        rule_checks: primaryWave.ruleChecks
+                    },
+                    alternatives_json: analysis.elliottWave.alternativeCounts.slice(0, 2).map((alt) => ({
+                        id: alt.id,
+                        pattern: alt.patternType,
+                        direction: alt.direction,
+                        current_wave: alt.currentWaveLabel,
+                        wave_score: alt.waveScore,
+                        invalidation_level: alt.invalidationLevel
+                    })),
+                    signal_impact_json: analysis.elliottWave.signalImpact,
+                    closed_candle_time_ms: analysis.candleConfirmationTime,
+                    updated_at: nowIso
+                });
+
+                const revState = analysis.elliottWave.reversalSignal.state;
+                if (revState === "CONFIRMED" || revState === "POTENTIAL") {
+                    waveEventUpserts.push({
+                        symbol: sym,
+                        timeframe_code: analysis.timeframe,
+                        event_type: revState === "CONFIRMED" ? "REVERSAL_CONFIRMED" : "REVERSAL_POTENTIAL",
+                        new_count_id: primaryWave.id,
+                        wave_label: primaryWave.currentWaveLabel,
+                        trigger_price: analysis.elliottWave.reversalSignal.confirmationTriggerPrice ?? analysis.entryPrice,
+                        reason: analysis.elliottWave.reversalSignal.reason,
+                        closed_candle_time_ms: analysis.candleConfirmationTime
+                    });
+                }
+                if (primaryWave.isAutoInvalidated || analysis.elliottWave.validityState === "INVALID") {
+                    waveEventUpserts.push({
+                        symbol: sym,
+                        timeframe_code: analysis.timeframe,
+                        event_type: "INVALIDATED",
+                        previous_count_id: primaryWave.id,
+                        wave_label: primaryWave.currentWaveLabel,
+                        trigger_price: primaryWave.invalidationLevel,
+                        reason: primaryWave.invalidationReason,
+                        closed_candle_time_ms: analysis.candleConfirmationTime
+                    });
+                }
+            }
+
+            // Persist confirmed signals ONLY if deterministic 10-gate checks pass AND Gemini (when active) did not WAIT/REJECT
+            if (analysis.allGatesPassed && analysis.decision !== "NO_TRADE") {
+                if (aiRanCleanly && review && review.decisionValidation.finalDecision !== "TRADE") {
+                    aiVetoedCount++;
+                    continue; // WAIT / REJECT / INSUFFICIENT_DATA must not persist as trade signal or send trade notification
+                }
+
+                const cooldownKey = `${sym}_${analysis.timeframe}_${analysis.decision}`;
+                const lastConfirmMs = recentSignalMap.get(cooldownKey) ?? 0;
+                const inCooldown = lastConfirmMs > 0 &&
+                    (analysis.candleConfirmationTime - lastConfirmMs) < COOLDOWN_MS;
+
+                if (inCooldown) {
+                    cooldownSkippedCount++;
+                    continue;
+                }
+
+                const elliottAiInsight = deriveElliottInsightFromInstitutional(analysis, review, nowMs);
+                const aiDisplayStatus = review?.decisionValidation.aiDisplayStatus ?? "AI NOT REVIEWED";
+                const aiFinalDecision = review?.decisionValidation.finalDecision ?? "WAIT";
+                const dedupeKey = `${sym}_${analysis.timeframe}_${analysis.decision}_${analysis.candleConfirmationTime}`;
+
+                const { data: insertedRows, error: sigErr } = await supabase
+                    .from("trading_signals")
+                    .upsert({
+                        symbol: sym,
+                        direction: analysis.decision,
+                        entry_timeframe: analysis.timeframe,
+                        entry_price: analysis.entryPrice,
+                        entry_zone_low: analysis.entryZoneLow,
+                        entry_zone_high: analysis.entryZoneHigh,
+                        stop_loss: analysis.stopLoss,
+                        tp1: analysis.tp1,
+                        tp2: analysis.tp2,
+                        tp3: analysis.tp3,
+                        net_rr_tp1: analysis.netRrTp1,
+                        net_rr_tp2: analysis.netRrTp2,
+                        confidence_score: analysis.confluenceScore,
+                        signal_quality: analysis.signalQuality,
+                        regime: analysis.regime,
+                        engine_version: "v3-institutional-ai",
+                        signal_reason: analysis.signalReason,
+                        invalidation_condition: analysis.invalidationCondition,
+                        score_summary: analysis.scoreSummary,
+                        timeframe_summary: {
+                            summary: analysis.timeframeSummary,
+                            snapshots: analysis.tfSnapshots
+                        },
+                        elliott_wave_summary: analysis.elliottWaveSummary ?? null,
+                        elliott_ai_insight: elliottAiInsight,
+                        institutional_ai_summary: review?.summary ?? null,
+                        ai_decision_status: aiDisplayStatus,
+                        ai_final_decision: aiFinalDecision,
+                        candle_confirmation_time_ms: analysis.candleConfirmationTime,
+                        expires_at_ms: analysis.candleConfirmationTime + 4 * 15 * 60 * 1000,
+                        dedupe_key: dedupeKey
+                    }, { onConflict: "dedupe_key", ignoreDuplicates: true })
+                    .select("signal_id");
+
+                if (sigErr) {
+                    lastError = `trading_signals upsert error (${sym}): ${sigErr.message}`;
+                } else if (Array.isArray(insertedRows)) {
+                    for (const row of insertedRows) {
+                        if (row?.signal_id) insertedSignalIds.push(row.signal_id);
+                    }
+                    recentSignalMap.set(cooldownKey, analysis.candleConfirmationTime);
+                }
+            }
+        }
+
+        // 7. Persist symbol statuses, HTF cache payloads, Elliott Wave telemetry, and Institutional AI reviews
         for (const symUpd of symbolUpdates) {
             const { symbol, ...fields } = symUpd;
             await supabase.from("scanner_symbols").update(fields).eq("symbol", symbol);
@@ -494,7 +612,14 @@ Deno.serve(async (req) => {
                 .then(() => null, () => null);
         }
 
-        // 5. Complete the batch atomically via v2 5-arg RPC
+        if (aiReviewUpserts.length > 0) {
+            await supabase
+                .from("institutional_ai_reviews")
+                .upsert(aiReviewUpserts, { onConflict: "symbol,candle_confirmation_time_ms,prompt_version" })
+                .then(() => null, () => null);
+        }
+
+        // 8. Complete the batch atomically via v2 5-arg RPC
         const { error: completeErr } = await supabase.rpc("complete_scanner_batch", {
             p_batch_id: claimedBatchId,
             p_success_count: successCount,
@@ -507,7 +632,7 @@ Deno.serve(async (req) => {
         }
         batchCompleted = true;
 
-        // 6. Persist durable notification_outbox rows BEFORE triggering fcm-notifier
+        // 9. Persist durable notification_outbox rows BEFORE triggering fcm-notifier
         const backgroundTasks: Promise<unknown>[] = [];
         let outboxEnqueued = 0;
         if (insertedSignalIds.length > 0) {
@@ -539,7 +664,7 @@ Deno.serve(async (req) => {
             );
         }
 
-        // 7. Self-chain to next QUEUED or due RETRY batch within this cycle
+        // 10. Self-chain to next QUEUED or due RETRY batch within this cycle
         let chained = false;
         if (chainDepth < 150) {
             const checkNowIso = new Date().toISOString();
@@ -590,6 +715,9 @@ Deno.serve(async (req) => {
             failCount,
             reusedHtfCount: totalReusedHtf,
             cooldownSkippedCount,
+            geminiCallsUsed,
+            aiCacheHits,
+            aiVetoedCount,
             signalsInserted: insertedSignalIds.length,
             outboxEnqueued,
             chainedNextWorker: chained,

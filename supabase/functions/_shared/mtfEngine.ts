@@ -66,6 +66,7 @@ import {
     type ElliottWaveAnalysis,
     type MtfWaveSnapshot
 } from "./elliottWave.ts";
+import type { InstitutionalContextMetrics } from "./institutionalGeminiSchemas.ts";
 
 export interface SignalGateResult {
     gateNumber: number;
@@ -126,6 +127,7 @@ export interface CloudAnalysisResult {
     trendReversal?: TrendReversalAnalysis;
     elliottWave?: ElliottWaveAnalysis;
     elliottWaveSummary?: CloudElliottWaveSummary;
+    institutionalContext?: InstitutionalContextMetrics;
     entryZoneLow: number | null;
     entryZoneHigh: number | null;
     signalReason: string;
@@ -1156,6 +1158,83 @@ export function evaluateCloudSymbolWithCache(
         .map(tf => `${tf}:${tfSnapshots[tf]!.trendBias}/${tfSnapshots[tf]!.marketStructure}`)
         .join(" | ");
 
+    const institutionalContext: InstitutionalContextMetrics = {
+        closedCandleTimesMs: {
+            ...(tfSnapshots["1d"] ? { "1d": tfSnapshots["1d"]!.closedAtMillis } : {}),
+            ...(tfSnapshots["4h"] ? { "4h": tfSnapshots["4h"]!.closedAtMillis } : {}),
+            ...(tfSnapshots["1h"] ? { "1h": tfSnapshots["1h"]!.closedAtMillis } : {}),
+            "15m": a15m.snapshot.closedAtMillis
+        },
+        emaAlignmentByTf: {
+            "15m": {
+                ema9: a15m.ema9Val,
+                ema20: a15m.ema20Val,
+                ema21: a15m.ema21Val,
+                ema50: a15m.ema50Val,
+                ema200: a15m.ema200Val
+            }
+        },
+        rsiDivergence15m: String(a15m.rsiDivergence),
+        mtfStructure: {
+            overallBias: mtfReport.overallStructuralBias,
+            alignmentScore: mtfReport.alignmentScore,
+            hasMajorConflict: mtfReport.hasMajorConflict,
+            hasModerateConflict: mtfReport.hasModerateConflict,
+            conflicts: mtfReport.conflicts.slice(0, 3).map(c => c.description)
+        },
+        liquidity: {
+            buySidePools: a15m.liquidity.buySidePools.slice(0, 3).map(p => p.price),
+            sellSidePools: a15m.liquidity.sellSidePools.slice(0, 3).map(p => p.price),
+            equalHighsCount: a15m.liquidity.equalHighs.length,
+            equalLowsCount: a15m.liquidity.equalLows.length,
+            latestSweep: a15m.liquidity.latestSweep
+                ? {
+                    poolType: String(a15m.liquidity.latestSweep.poolType),
+                    isBullishReclaim: a15m.liquidity.latestSweep.isBullishReclaim,
+                    confirmedByClose: a15m.liquidity.latestSweep.confirmedByClose,
+                    barAge: a15m.liquidity.latestSweep.sweepBarAge
+                }
+                : null
+        },
+        smc: {
+            orderBlocksSummary: a15m.smc.activeOrderBlocks.slice(0, 3).map(ob => `${ob.direction} OB [${ob.lowPrice.toFixed(4)}..${ob.highPrice.toFixed(4)}]`),
+            fvgSummary: a15m.smc.activeFvgs.slice(0, 3).map(f => `${f.direction} FVG [${f.lowPrice.toFixed(4)}..${f.highPrice.toFixed(4)}]`),
+            supplyDemandSummary: [
+                ...a15m.smc.demandZones.slice(0, 2).map(z => `DEMAND [${z.lowPrice.toFixed(4)}..${z.highPrice.toFixed(4)}]`),
+                ...a15m.smc.supplyZones.slice(0, 2).map(z => `SUPPLY [${z.lowPrice.toFixed(4)}..${z.highPrice.toFixed(4)}]`)
+            ]
+        },
+        vwap: {
+            priceVsVwapPct: vwap.valid ? vwap.priceDistancePct : null,
+            reaction: vwap.valid ? vwap.explanation : null
+        },
+        orderFlow: {
+            direction: orderFlowAnalysis.direction,
+            dataQuality: orderFlowAnalysis.dataQuality,
+            summary: orderFlowAnalysis.explanation
+        },
+        openInterest: {
+            latestOi: openInterestAnalysis.latestOpenInterest,
+            fundingRate,
+            trend: openInterestAnalysis.regime
+        },
+        failedBreakout: {
+            detected: failedBreakout.latestEvent !== null,
+            type: failedBreakout.latestEvent?.type ?? null,
+            barAge: failedBreakout.latestEvent?.ageBars ?? null
+        },
+        structure15m: {
+            state: a15m.structure.state,
+            latestBos: a15m.structure.latestBos?.type ?? null,
+            latestChoch: a15m.structure.latestChoch?.type ?? null,
+            lastSwingHigh: a15m.structure.lastSwingHigh,
+            lastSwingLow: a15m.structure.lastSwingLow,
+            supports: supports.slice(0, 4),
+            resistances: resistances.slice(0, 4)
+        },
+        btcContext: null
+    };
+
     return {
         symbol: cleanSymbol,
         timeframe: "15m",
@@ -1183,6 +1262,7 @@ export function evaluateCloudSymbolWithCache(
         trendReversal,
         elliottWave,
         elliottWaveSummary,
+        institutionalContext,
         entryZoneLow: candidatePlan?.entryZoneLow ?? null,
         entryZoneHigh: candidatePlan?.entryZoneHigh ?? null,
         signalReason,

@@ -52,7 +52,11 @@ async function detectPreexistingLiveState() {
             (to_regclass('public.elliott_wave_analyses') IS NOT NULL AND EXISTS (
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'elliott_wave_summary'
-            )) AS has_elliott;
+            )) AS has_elliott,
+            (to_regclass('public.institutional_ai_reviews') IS NOT NULL AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'institutional_ai_summary'
+            )) AS has_institutional_ai;
     `);
     return Array.isArray(rows) && rows.length > 0 ? rows[0] : {};
 }
@@ -71,6 +75,8 @@ function isAlreadyPresentInLiveDb(version, liveState) {
             return Boolean(liveState.has_fcm_rls);
         case "20261203000000":
             return Boolean(liveState.has_elliott);
+        case "20261204000000":
+            return Boolean(liveState.has_institutional_ai);
         default:
             return false;
     }

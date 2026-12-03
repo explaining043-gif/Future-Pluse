@@ -78,6 +78,51 @@ data class CloudElliottWaveAiInsightDto(
     @Json(name = "generated_at_ms") val generatedAtMs: Long? = null
 )
 
+data class CloudInstitutionalMtfAssessmentDto(
+    @Json(name = "daily") val daily: String? = null,
+    @Json(name = "four_hour") val fourHour: String? = null,
+    @Json(name = "one_hour") val oneHour: String? = null,
+    @Json(name = "fifteen_minute") val fifteenMinute: String? = null
+)
+
+data class CloudInstitutionalScenarioDto(
+    @Json(name = "direction") val direction: String? = null,
+    @Json(name = "confirmation") val confirmation: String? = null,
+    @Json(name = "invalidation") val invalidation: String? = null
+)
+
+data class CloudInstitutionalAiSummaryDto(
+    @Json(name = "symbol") val symbol: String? = null,
+    @Json(name = "ai_execution_status") val aiExecutionStatus: String? = null,
+    @Json(name = "quantitative_status") val quantitativeStatus: String? = null,
+    @Json(name = "ai_display_status") val aiDisplayStatus: String? = null,
+    @Json(name = "final_decision") val finalDecision: String? = null,
+    @Json(name = "gemini_decision") val geminiDecision: String? = null,
+    @Json(name = "market_bias") val marketBias: String? = null,
+    @Json(name = "trend_maturity") val trendMaturity: String? = null,
+    @Json(name = "market_regime") val marketRegime: String? = null,
+    @Json(name = "mtf_alignment") val mtfAlignment: String? = null,
+    @Json(name = "mtf_assessment") val mtfAssessment: CloudInstitutionalMtfAssessmentDto? = null,
+    @Json(name = "entry_timing") val entryTiming: String? = null,
+    @Json(name = "entry_quality") val entryQuality: String? = null,
+    @Json(name = "preferred_action") val preferredAction: String? = null,
+    @Json(name = "reversal_risk") val reversalRisk: String? = null,
+    @Json(name = "reversal_direction") val reversalDirection: String? = null,
+    @Json(name = "trend_exhaustion_detected") val trendExhaustionDetected: Boolean? = null,
+    @Json(name = "bullish_scenario") val bullishScenario: String? = null,
+    @Json(name = "bearish_scenario") val bearishScenario: String? = null,
+    @Json(name = "primary_scenario") val primaryScenario: CloudInstitutionalScenarioDto? = null,
+    @Json(name = "alternative_scenario") val alternativeScenario: CloudInstitutionalScenarioDto? = null,
+    @Json(name = "counter_argument") val counterArgument: String? = null,
+    @Json(name = "reasoning") val reasoning: String? = null,
+    @Json(name = "reason_codes") val reasonCodes: List<String>? = null,
+    @Json(name = "model_used") val modelUsed: String? = null,
+    @Json(name = "prompt_version") val promptVersion: String? = null,
+    @Json(name = "feature_hash") val featureHash: String? = null,
+    @Json(name = "cache_hit") val cacheHit: Boolean? = null,
+    @Json(name = "analyzed_at_ms") val analyzedAtMs: Long? = null
+)
+
 data class CloudTradingSignalDto(
     @Json(name = "signal_id") val signalId: String,
     @Json(name = "symbol") val symbol: String,
@@ -102,6 +147,9 @@ data class CloudTradingSignalDto(
     @Json(name = "timeframe_summary") val timeframeSummary: CloudTimeframeSummaryDto? = null,
     @Json(name = "elliott_wave_summary") val elliottWaveSummary: CloudElliottWaveSummaryDto? = null,
     @Json(name = "elliott_ai_insight") val elliottAiInsight: CloudElliottWaveAiInsightDto? = null,
+    @Json(name = "institutional_ai_summary") val institutionalAiSummary: CloudInstitutionalAiSummaryDto? = null,
+    @Json(name = "ai_decision_status") val aiDecisionStatus: String? = null,
+    @Json(name = "ai_final_decision") val aiFinalDecision: String? = null,
     @Json(name = "candle_confirmation_time_ms") val candleConfirmationTimeMs: Long = 0L,
     @Json(name = "expires_at_ms") val expiresAtMs: Long = 0L,
     @Json(name = "created_at") val createdAt: String,
@@ -110,6 +158,25 @@ data class CloudTradingSignalDto(
 ) {
     fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
         expiresAtMs > 0L && nowMillis >= expiresAtMs
+
+    fun resolvedAiDisplayStatus(): String =
+        institutionalAiSummary?.aiDisplayStatus
+            ?: aiDecisionStatus
+            ?: "AI NOT REVIEWED"
+
+    fun isTradeNotificationEligible(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (isExpired(nowMillis)) return false
+        val dir = resolvedDirection()
+        if (dir == SignalDirection.NEUTRAL) return false
+        val aiDecision = (aiFinalDecision ?: institutionalAiSummary?.finalDecision).orEmpty().trim().uppercase()
+        val aiStatus = resolvedAiDisplayStatus().trim().uppercase()
+        if (aiDecision in setOf("WAIT", "REJECT", "INSUFFICIENT_DATA") &&
+            aiStatus !in setOf("AI UNAVAILABLE", "AI NOT REVIEWED")
+        ) {
+            return false
+        }
+        return true
+    }
 
     fun resolvedDirection(): SignalDirection = when {
         direction.equals("CONFIRMED_LONG", ignoreCase = true) ||

@@ -11,3 +11,6 @@ verify_jwt = false
 
 [functions.elliott-ai-analyzer]
 verify_jwt = false
+
+[functions.institutional-ai-analyst]
+verify_jwt = false

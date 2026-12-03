@@ -107,6 +107,18 @@ Deno.serve(async (req) => {
             if (workersToWake > 0) {
                 await triggerWorkers(supabaseUrl, supabaseServiceKey, workersToWake, lockDecision.active_cycle_id);
             }
+            scheduleBackground(
+                fetch(`${supabaseUrl}/functions/v1/fcm-notifier`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Authorization": `Bearer ${supabaseServiceKey}`,
+                        "apikey": supabaseServiceKey
+                    },
+                    body: JSON.stringify({ mode: "retry_flush" }),
+                    signal: AbortSignal.timeout(8000)
+                }).catch(() => null)
+            );
             if ((lockDecision.expired_leases ?? 0) > 0) {
                 await supabase.from("scanner_execution_logs").insert({
                     cycle_id: lockDecision.active_cycle_id,

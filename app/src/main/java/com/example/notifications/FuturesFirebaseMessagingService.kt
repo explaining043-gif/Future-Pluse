@@ -3,8 +3,10 @@ package com.example.notifications
 import android.util.Log
 import com.example.data.BotPreferencesStore
 import com.example.data.CloudScannerRepository
+import com.example.data.CloudSignalSyncWorker
 import com.example.data.FcmTokenRepository
 import com.example.data.SupabaseAuthRepository
+import com.example.model.CloudInstitutionalAiSummaryDto
 import com.example.model.CloudTradingSignalDto
 import com.example.model.TriggeredAlertEvent
 import com.google.firebase.messaging.FirebaseMessagingService
@@ -15,6 +17,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 class FuturesFirebaseMessagingService : FirebaseMessagingService() {
@@ -52,74 +56,122 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
             notificationBody = message.notification?.body
         )
 
-        SignalNotificationHelper.postFcmPushNotification(applicationContext, payload)
+        val nowMs = if (message.sentTime > 0L) message.sentTime else System.currentTimeMillis()
+        val hasSignalIdentity = !payload.signalId.isNullOrBlank()
+        val tradeEligible = !hasSignalIdentity || payload.isTradeEligible(System.currentTimeMillis())
 
-        // Persist canonical snapshot + TriggeredAlertEvent + report DELIVERED outbox receipt
-        if (payload.symbol != null || message.data.isNotEmpty() || message.notification != null) {
-            val prefsStore = BotPreferencesStore(applicationContext)
-            val cloudRepo = CloudScannerRepository(applicationContext)
-            val direction = SignalNotificationHelper.resolveSignalDirection(payload.directionName)
-            val nowMs = if (message.sentTime > 0L) message.sentTime else System.currentTimeMillis()
-            val event = TriggeredAlertEvent(
-                id = payload.signalId?.let { "cloud_$it" } ?: message.messageId ?: UUID.randomUUID().toString(),
-                symbol = payload.symbol ?: "MARKET",
-                timeframeCode = payload.timeframeCode ?: "15m",
-                title = payload.title,
-                message = payload.body,
-                directionName = direction.name,
-                triggerPrice = payload.triggerPrice ?: 0.0,
-                stopLoss = payload.stopLoss ?: 0.0,
-                takeProfit1 = payload.tp1 ?: 0.0,
-                confidencePct = payload.confidencePct ?: 100,
-                triggeredAtMillis = payload.candleConfirmationTimeMs ?: nowMs,
-                signalId = payload.signalId,
-                outboxEventId = payload.outboxEventId,
-                entryZoneLow = payload.entryZoneLow,
-                entryZoneHigh = payload.entryZoneHigh,
-                takeProfit2 = payload.tp2,
-                takeProfit3 = payload.tp3,
-                signalReason = payload.signalReason,
-                invalidationCondition = payload.invalidationCondition,
-                scoreSummary = payload.scoreSummary,
-                expiresAtMillis = payload.expiresAtMs
-            )
-
-            serviceScope.launch {
-                runCatching { prefsStore.appendTriggeredAlerts(listOf(event)) }
-
+        // Execute persistence, deduplication, notification posting, and DELIVERED ack
+        // synchronously within a bounded window so Android does not kill the service before completion.
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(9_000L) {
+                val prefsStore = BotPreferencesStore(applicationContext)
+                val cloudRepo = CloudScannerRepository(applicationContext)
                 val sigId = payload.signalId
-                val sym = payload.symbol
-                if (!sigId.isNullOrBlank() && !sym.isNullOrBlank()) {
-                    val canonicalDto = CloudTradingSignalDto(
+
+                val notifiedIds = runCatching {
+                    prefsStore.getNotifiedSignalIdsSnapshot()
+                }.getOrDefault(emptySet())
+                val alreadyNotified = !sigId.isNullOrBlank() && sigId in notifiedIds
+
+                if (tradeEligible && !alreadyNotified) {
+                    val posted = SignalNotificationHelper.postFcmPushNotification(applicationContext, payload)
+                    if (posted && !sigId.isNullOrBlank()) {
+                        runCatching { prefsStore.markSignalsNotified(listOf(sigId)) }
+                    }
+                } else {
+                    Log.d(
+                        TAG,
+                        "Skipped FCM notification for signalId=$sigId eligible=$tradeEligible alreadyNotified=$alreadyNotified"
+                    )
+                }
+
+                if ((payload.symbol != null || message.data.isNotEmpty() || message.notification != null) && tradeEligible) {
+                    val direction = SignalNotificationHelper.resolveSignalDirection(payload.directionName)
+                    val event = TriggeredAlertEvent(
+                        id = sigId?.let { "cloud_$it" } ?: message.messageId ?: UUID.randomUUID().toString(),
+                        symbol = payload.symbol ?: "MARKET",
+                        timeframeCode = payload.timeframeCode ?: "15m",
+                        title = payload.title,
+                        message = payload.body,
+                        directionName = direction.name,
+                        triggerPrice = payload.triggerPrice ?: 0.0,
+                        stopLoss = payload.stopLoss ?: 0.0,
+                        takeProfit1 = payload.tp1 ?: 0.0,
+                        confidencePct = payload.confidencePct ?: 100,
+                        triggeredAtMillis = payload.candleConfirmationTimeMs ?: nowMs,
                         signalId = sigId,
-                        symbol = sym,
-                        direction = payload.directionName ?: direction.name,
-                        entryTimeframe = payload.timeframeCode ?: "15m",
-                        entryPrice = payload.triggerPrice ?: 0.0,
+                        outboxEventId = payload.outboxEventId,
                         entryZoneLow = payload.entryZoneLow,
                         entryZoneHigh = payload.entryZoneHigh,
-                        stopLoss = payload.stopLoss ?: 0.0,
-                        tp1 = payload.tp1 ?: 0.0,
-                        tp2 = payload.tp2 ?: 0.0,
-                        tp3 = payload.tp3 ?: 0.0,
-                        confidenceScore = payload.confidencePct ?: 100,
-                        signalQuality = payload.signalQuality ?: "HIGH",
-                        regime = payload.regime,
-                        engineVersion = "v2-parity",
+                        takeProfit2 = payload.tp2,
+                        takeProfit3 = payload.tp3,
                         signalReason = payload.signalReason,
                         invalidationCondition = payload.invalidationCondition,
                         scoreSummary = payload.scoreSummary,
-                        candleConfirmationTimeMs = payload.candleConfirmationTimeMs ?: nowMs,
-                        expiresAtMs = payload.expiresAtMs ?: (nowMs + 3_600_000L),
-                        createdAt = FcmTokenRepository.formatIso8601Utc(nowMs),
-                        outboxEventId = payload.outboxEventId,
-                        outboxStatus = "DELIVERED"
+                        expiresAtMillis = payload.expiresAtMs
                     )
-                    runCatching { prefsStore.mergeAndSaveCloudSignalsCache(listOf(canonicalDto)) }
+                    runCatching { prefsStore.appendTriggeredAlerts(listOf(event)) }
+
+                    val sym = payload.symbol
+                    if (!sigId.isNullOrBlank() && !sym.isNullOrBlank()) {
+                        val hasAiFields = listOf(
+                            payload.aiStatus,
+                            payload.aiDecision,
+                            payload.aiEntryTiming,
+                            payload.aiTrendMaturity,
+                            payload.aiReversalRisk
+                        ).any { !it.isNullOrBlank() }
+
+                        val aiSummaryDto = if (hasAiFields) {
+                            CloudInstitutionalAiSummaryDto(
+                                symbol = sym,
+                                aiDisplayStatus = payload.aiStatus,
+                                finalDecision = payload.aiDecision,
+                                entryTiming = payload.aiEntryTiming,
+                                trendMaturity = payload.aiTrendMaturity,
+                                reversalRisk = payload.aiReversalRisk
+                            )
+                        } else null
+
+                        val canonicalDto = CloudTradingSignalDto(
+                            signalId = sigId,
+                            symbol = sym,
+                            direction = payload.directionName ?: direction.name,
+                            entryTimeframe = payload.timeframeCode ?: "15m",
+                            entryPrice = payload.triggerPrice ?: 0.0,
+                            entryZoneLow = payload.entryZoneLow,
+                            entryZoneHigh = payload.entryZoneHigh,
+                            stopLoss = payload.stopLoss ?: 0.0,
+                            tp1 = payload.tp1 ?: 0.0,
+                            tp2 = payload.tp2 ?: 0.0,
+                            tp3 = payload.tp3 ?: 0.0,
+                            confidenceScore = payload.confidencePct ?: 100,
+                            signalQuality = payload.signalQuality ?: "HIGH",
+                            regime = payload.regime,
+                            engineVersion = "v2-parity",
+                            signalReason = payload.signalReason,
+                            invalidationCondition = payload.invalidationCondition,
+                            scoreSummary = payload.scoreSummary,
+                            institutionalAiSummary = aiSummaryDto,
+                            aiDecisionStatus = payload.aiStatus,
+                            aiFinalDecision = payload.aiDecision,
+                            candleConfirmationTimeMs = payload.candleConfirmationTimeMs ?: nowMs,
+                            expiresAtMs = payload.expiresAtMs ?: (nowMs + 3_600_000L),
+                            createdAt = FcmTokenRepository.formatIso8601Utc(nowMs),
+                            outboxEventId = payload.outboxEventId,
+                            outboxStatus = "DELIVERED"
+                        )
+                        runCatching { prefsStore.mergeAndSaveCloudSignalsCache(listOf(canonicalDto)) }
+                    }
                 }
 
                 if (!payload.outboxEventId.isNullOrBlank()) {
-                    runCatching { cloudRepo.ackOutboxEvent(payload.outboxEventId, "DELIVERED") }
+                    val acked = runCatching {
+                        cloudRepo.ackOutboxEvent(payload.outboxEventId, "DELIVERED")
+                    }.getOrDefault(0)
+                    if (acked == 0) {
+                        CloudSignalSyncWorker.enqueueReconnectSync(applicationContext, "fcm_ack_retry")
+                    }
                 }
             }
         }

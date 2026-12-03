@@ -83,8 +83,30 @@ object SignalNotificationHelper {
         val invalidationCondition: String? = null,
         val scoreSummary: String? = null,
         val candleConfirmationTimeMs: Long? = null,
-        val expiresAtMs: Long? = null
-    )
+        val expiresAtMs: Long? = null,
+        val aiDecision: String? = null,
+        val aiStatus: String? = null,
+        val aiEntryTiming: String? = null,
+        val aiTrendMaturity: String? = null,
+        val aiReversalRisk: String? = null
+    ) {
+        fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
+            expiresAtMs != null && expiresAtMs > 0L && nowMillis >= expiresAtMs
+
+        fun isTradeEligible(nowMillis: Long = System.currentTimeMillis()): Boolean {
+            if (isExpired(nowMillis)) return false
+            val dir = resolveSignalDirection(directionName)
+            if (dir == SignalDirection.NEUTRAL) return false
+            val decisionUpper = aiDecision?.trim()?.uppercase().orEmpty()
+            val statusUpper = aiStatus?.trim()?.uppercase().orEmpty()
+            if (decisionUpper in setOf("WAIT", "REJECT", "INSUFFICIENT_DATA") &&
+                statusUpper !in setOf("AI UNAVAILABLE", "AI NOT REVIEWED")
+            ) {
+                return false
+            }
+            return true
+        }
+    }
 
     fun resolveSignalDirection(rawDirection: String?): SignalDirection {
         val norm = rawDirection?.trim()?.uppercase().orEmpty()
@@ -287,10 +309,65 @@ object SignalNotificationHelper {
                 else -> "ALERTS"
             }
 
+        val triggerPrice = data["entry_price"]?.toDoubleOrNull()
+            ?: data["price"]?.toDoubleOrNull()
+            ?: data["triggerPrice"]?.toDoubleOrNull()
+        val stopLoss = data["stop_loss"]?.toDoubleOrNull()
+            ?: data["sl"]?.toDoubleOrNull()
+            ?: data["stopLoss"]?.toDoubleOrNull()
+        val tp1 = data["tp1"]?.toDoubleOrNull() ?: data["takeProfit1"]?.toDoubleOrNull()
+        val tp2 = data["tp2"]?.toDoubleOrNull() ?: data["takeProfit2"]?.toDoubleOrNull()
+        val tp3 = data["tp3"]?.toDoubleOrNull() ?: data["takeProfit3"]?.toDoubleOrNull()
+        val confidencePct = data["confidence"]?.toIntOrNull()
+        val signalReason = data["signal_reason"]?.trim()?.takeIf { it.isNotBlank() }
+        val aiDecision = data["ai_decision"]?.trim()?.takeIf { it.isNotBlank() }
+        val aiStatus = data["ai_status"]?.trim()?.takeIf { it.isNotBlank() }
+        val aiEntryTiming = data["ai_entry_timing"]?.trim()?.takeIf { it.isNotBlank() }
+        val aiTrendMaturity = data["ai_trend_maturity"]?.trim()?.takeIf { it.isNotBlank() }
+        val aiReversalRisk = data["ai_reversal_risk"]?.trim()?.takeIf { it.isNotBlank() }
+
+        val resolvedDir = resolveSignalDirection(directionName)
+        val dirShort = when (resolvedDir) {
+            SignalDirection.LONG, SignalDirection.STRONG_LONG -> "LONG"
+            SignalDirection.SHORT, SignalDirection.STRONG_SHORT -> "SHORT"
+            SignalDirection.NEUTRAL -> null
+        }
+
         val title = (data["title"] ?: notificationTitle)?.takeIf { it.isNotBlank() }
-            ?: if (symbol != null) "FuturesPulse • $symbol" else "FuturesPulse Alert"
+            ?: if (symbol != null) {
+                buildString {
+                    append("FuturesPulse: ")
+                    if (dirShort != null) append("$dirShort ")
+                    append(symbol)
+                    if (!timeframeCode.isNullOrBlank()) append(" ($timeframeCode)")
+                    if (!aiStatus.isNullOrBlank() && aiStatus.equals("AI APPROVED", ignoreCase = true)) {
+                        append(" • AI")
+                    }
+                }
+            } else {
+                "FuturesPulse Alert"
+            }
+
         val body = (data["body"] ?: data["message"] ?: notificationBody)?.takeIf { it.isNotBlank() }
-            ?: "Open FuturesPulse to inspect the latest market alert."
+            ?: buildString {
+                val metrics = buildList {
+                    triggerPrice?.let { add("Entry ${formatPrice(it)}") }
+                    confidencePct?.let { add("Score $it/100") }
+                    tp1?.let { add("TP1 ${formatPrice(it)}") }
+                    stopLoss?.let { add("SL ${formatPrice(it)}") }
+                    if (!aiEntryTiming.isNullOrBlank()) add("Timing $aiEntryTiming")
+                    if (!aiReversalRisk.isNullOrBlank()) add("RevRisk $aiReversalRisk")
+                }
+                if (metrics.isNotEmpty()) {
+                    append(metrics.joinToString(" • "))
+                    if (!signalReason.isNullOrBlank()) {
+                        append(" | ")
+                        append(signalReason.take(90))
+                    }
+                } else {
+                    append("Open FuturesPulse to inspect the latest market alert.")
+                }
+            }
 
         return FcmPushPayload(
             title = title,
@@ -301,32 +378,34 @@ object SignalNotificationHelper {
             destinationTab = destinationTab,
             tradeId = tradeId,
             directionName = directionName,
-            triggerPrice = data["entry_price"]?.toDoubleOrNull()
-                ?: data["price"]?.toDoubleOrNull()
-                ?: data["triggerPrice"]?.toDoubleOrNull(),
-            stopLoss = data["stop_loss"]?.toDoubleOrNull()
-                ?: data["sl"]?.toDoubleOrNull()
-                ?: data["stopLoss"]?.toDoubleOrNull(),
-            tp1 = data["tp1"]?.toDoubleOrNull() ?: data["takeProfit1"]?.toDoubleOrNull(),
+            triggerPrice = triggerPrice,
+            stopLoss = stopLoss,
+            tp1 = tp1,
             signalId = data["signal_id"]?.trim()?.takeIf { it.isNotBlank() },
             outboxEventId = data["event_id"]?.trim()?.takeIf { it.isNotBlank() },
             entryZoneLow = data["entry_zone_low"]?.toDoubleOrNull(),
             entryZoneHigh = data["entry_zone_high"]?.toDoubleOrNull(),
-            tp2 = data["tp2"]?.toDoubleOrNull() ?: data["takeProfit2"]?.toDoubleOrNull(),
-            tp3 = data["tp3"]?.toDoubleOrNull() ?: data["takeProfit3"]?.toDoubleOrNull(),
-            confidencePct = data["confidence"]?.toIntOrNull(),
+            tp2 = tp2,
+            tp3 = tp3,
+            confidencePct = confidencePct,
             signalQuality = data["signal_quality"]?.trim()?.takeIf { it.isNotBlank() },
             regime = data["regime"]?.trim()?.takeIf { it.isNotBlank() },
-            signalReason = data["signal_reason"]?.trim()?.takeIf { it.isNotBlank() },
+            signalReason = signalReason,
             invalidationCondition = data["invalidation_condition"]?.trim()?.takeIf { it.isNotBlank() },
             scoreSummary = data["score_summary"]?.trim()?.takeIf { it.isNotBlank() },
             candleConfirmationTimeMs = data["candle_confirmation_time_ms"]?.toLongOrNull(),
-            expiresAtMs = data["expires_at_ms"]?.toLongOrNull()
+            expiresAtMs = data["expires_at_ms"]?.toLongOrNull(),
+            aiDecision = aiDecision,
+            aiStatus = aiStatus,
+            aiEntryTiming = aiEntryTiming,
+            aiTrendMaturity = aiTrendMaturity,
+            aiReversalRisk = aiReversalRisk
         )
     }
 
     fun postFcmPushNotification(context: Context, payload: FcmPushPayload): Boolean {
         if (!areNotificationsAllowed(context)) return false
+        if (payload.signalId != null && !payload.isTradeEligible()) return false
         ensureChannels(context)
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {

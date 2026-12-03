@@ -1225,6 +1225,33 @@ private fun CanonicalCloudSignalCard(
                 }
             }
 
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                com.example.ui.components.InstitutionalAiStatusBadge(signal = signal)
+                signal.institutionalAiSummary?.entryTiming?.takeIf { it.isNotBlank() }?.let { timing ->
+                    V2Badge(
+                        text = timing,
+                        fgColor = InfoCyan,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                }
+                signal.institutionalAiSummary?.trendMaturity?.takeIf { it.isNotBlank() }?.let { maturity ->
+                    V2Badge(
+                        text = maturity,
+                        fgColor = TextSecondary,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1300,6 +1327,12 @@ private fun CanonicalCloudSignalCard(
                         TextSecondary
                     )
                 )
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            com.example.ui.components.InstitutionalAiReviewPanel(
+                signal = signal,
+                initiallyExpanded = signal.institutionalAiSummary != null
             )
 
             signal.signalReason?.takeIf { it.isNotBlank() }?.let { reason ->

@@ -45,16 +45,27 @@ class CloudSignalSyncWorker(
             return if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
 
-        if (outcome.newlySyncedSignals.isNotEmpty() && SignalNotificationHelper.areNotificationsAllowed(applicationContext)) {
-            SignalNotificationHelper.postMissedSignalsRecoveryNotification(
+        val nowMs = System.currentTimeMillis()
+        val prefsStore = BotPreferencesStore(applicationContext)
+        val alreadyNotified = prefsStore.getNotifiedSignalIdsSnapshot(nowMs)
+        val eligibleToNotify = outcome.newlySyncedSignals.filter { sig ->
+            sig.isTradeNotificationEligible(nowMs) && sig.signalId !in alreadyNotified
+        }
+
+        if (eligibleToNotify.isNotEmpty() && SignalNotificationHelper.areNotificationsAllowed(applicationContext)) {
+            val posted = SignalNotificationHelper.postMissedSignalsRecoveryNotification(
                 context = applicationContext,
-                signals = outcome.newlySyncedSignals
+                signals = eligibleToNotify
             )
+            if (posted) {
+                prefsStore.markSignalsNotified(eligibleToNotify.map { it.signalId }, nowMs)
+            }
         }
 
         return Result.success(
             workDataOf(
                 "synced_count" to outcome.newlySyncedSignals.size,
+                "notified_count" to eligibleToNotify.size,
                 "acked_count" to outcome.ackedOutboxCount
             )
         )

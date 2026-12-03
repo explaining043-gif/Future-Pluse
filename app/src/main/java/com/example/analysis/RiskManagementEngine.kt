@@ -2,6 +2,7 @@ package com.example.analysis
 
 import com.example.model.BotConfig
 import com.example.model.DetectedChartPattern
+import com.example.model.ElliottWaveAnalysis
 import com.example.model.FibonacciAnalysis
 import com.example.model.HighAccuracyDecision
 import com.example.model.MarketRegime8
@@ -490,7 +491,8 @@ object RiskManagementEngine {
         primaryPattern: DetectedChartPattern? = null,
         structuralInvalidationLevel: Double? = null,
         regime: MarketRegime8 = MarketRegime8.WEAK_TREND,
-        idealEntryZone: Pair<Double, Double>? = null
+        idealEntryZone: Pair<Double, Double>? = null,
+        elliottWave: ElliottWaveAnalysis? = null
     ): NetTradePlan? {
         if (decision == HighAccuracyDecision.NO_TRADE || !entryPrice.isFinite() || entryPrice <= 0.0) {
             return null
@@ -595,6 +597,15 @@ object RiskManagementEngine {
                 else ext.price > 0.0 && ext.price <= entryPrice - grossRisk * minExtRr
                 if (validExt) {
                     candidates += RawTarget(ext.price, 5, "Fib ${ext.label} extension")
+                }
+            }
+        }
+        if (elliottWave != null && elliottWave.signalImpact.waveAlignedWithSignal) {
+            elliottWave.signalImpact.alignedTargets.forEach { wt ->
+                val validWaveTarget = if (!isShort) wt.price >= entryPrice + grossRisk * minExtRr
+                else wt.price > 0.0 && wt.price <= entryPrice - grossRisk * minExtRr
+                if (validWaveTarget) {
+                    candidates += RawTarget(wt.price, 4, "Elliott ${wt.label} (${wt.sourceWave})")
                 }
             }
         }

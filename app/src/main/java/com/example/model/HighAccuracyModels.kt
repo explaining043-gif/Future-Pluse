@@ -231,7 +231,8 @@ data class HighAccuracyEvaluation(
         HighAccuracyDecision.NO_TRADE -> FinalSignalOutcome.NO_TRADE
     },
     val waitCondition: String? = null,
-    val explainableReport: ExplainableAnalysisReport? = null
+    val explainableReport: ExplainableAnalysisReport? = null,
+    val elliottWave: ElliottWaveAnalysis? = null
 )
 
 enum class BacktestRegime(val label: String) {

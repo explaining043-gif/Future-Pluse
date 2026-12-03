@@ -91,6 +91,7 @@ import com.example.ui.components.ActiveTradesSection
 import com.example.ui.components.BacktestResultSheet
 import com.example.ui.components.ConfluenceMeter
 import com.example.ui.components.CoinLogo
+import com.example.ui.components.ElliottWaveIntelligenceCard
 import com.example.ui.components.ExplainableAnalysisCard
 import com.example.ui.components.HighAccuracyChecklistCard
 import com.example.ui.components.HighAccuracyModeBadge
@@ -173,6 +174,7 @@ fun ChartAnalysisScreen(
     onTogglePauseTrackedTrade: (String) -> Unit = {},
     onCloseTrackedTradeManually: (String, Double?) -> Unit = { _, _ -> },
     onDeleteTrackedTrade: (String) -> Unit = {},
+    onToggleElliottWave: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showPairPicker by remember { mutableStateOf(false) }
@@ -494,8 +496,16 @@ fun ChartAnalysisScreen(
                 is ChartUiState.Success -> {
                     val analysis = uiState.analysis
                     val haEval = analysis.highAccuracy
+                    val ewAnalysis = haEval?.elliottWave ?: analysis.elliottWave
                     var selectedCandleIndex by remember(analysis.symbol, analysis.timeframe) {
                         mutableStateOf<Int?>(null)
+                    }
+                    var selectedWaveCountId by rememberSaveable(
+                        analysis.symbol,
+                        analysis.timeframe,
+                        ewAnalysis?.overlay?.activeCountId
+                    ) {
+                        mutableStateOf(ewAnalysis?.overlay?.activeCountId)
                     }
 
                     LazyColumn(
@@ -552,7 +562,10 @@ fun ChartAnalysisScreen(
                                 visibleCount = visibleCandlesCount,
                                 selectedLocalIndex = selectedCandleIndex,
                                 onSelectLocalIndex = { selectedCandleIndex = it },
-                                onCycleZoom = onCycleZoom
+                                onCycleZoom = onCycleZoom,
+                                selectedWaveCountId = selectedWaveCountId,
+                                onSelectWaveCount = { selectedWaveCountId = it },
+                                onToggleElliottWave = onToggleElliottWave
                             )
                         }
 
@@ -582,6 +595,16 @@ fun ChartAnalysisScreen(
                                 )
                             }
 
+                            item(key = "elliott_wave_card", contentType = "elliott_wave_intelligence") {
+                                ElliottWaveIntelligenceCard(
+                                    analysis = ewAnalysis,
+                                    selectedCountId = selectedWaveCountId,
+                                    onSelectCount = { selectedWaveCountId = it },
+                                    cloudWaveSummary = matchingCloudSignal?.elliottWaveSummary,
+                                    cloudAiInsight = matchingCloudSignal?.elliottAiInsight
+                                )
+                            }
+
                             item(key = "high_acc_checklist", contentType = "ha_checklist") {
                                 HighAccuracyChecklistCard(eval = haEval)
                             }
@@ -597,6 +620,16 @@ fun ChartAnalysisScreen(
                                     analysis = analysis,
                                     config = config,
                                     onTrackTrade = { onTrackStandardTrade(analysis) }
+                                )
+                            }
+
+                            item(key = "elliott_wave_card_std", contentType = "elliott_wave_intelligence") {
+                                ElliottWaveIntelligenceCard(
+                                    analysis = ewAnalysis,
+                                    selectedCountId = selectedWaveCountId,
+                                    onSelectCount = { selectedWaveCountId = it },
+                                    cloudWaveSummary = matchingCloudSignal?.elliottWaveSummary,
+                                    cloudAiInsight = matchingCloudSignal?.elliottAiInsight
                                 )
                             }
                         }

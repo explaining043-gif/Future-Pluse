@@ -36,4 +36,10 @@
     <string name="cloud_signals_empty">No active 10-gate cloud signals at the moment.</string>
     <string name="canonical_cloud_signal_title">Canonical Cloud Signal</string>
     <string name="cloud_health_title">Live Cloud Health</string>
+
+    <string name="elliott_wave_title">Elliott Wave Intelligence</string>
+    <string name="elliott_wave_score_label">Wave Quality Score</string>
+    <string name="elliott_wave_toggle_desc">Toggle Elliott Wave overlay on candlestick chart</string>
+    <string name="elliott_wave_ai_title">Gemini AI Wave Assistant</string>
+    <string name="elliott_wave_unavailable_msg">Insufficient closed bars or wave structure unavailable.</string>
 </resources>

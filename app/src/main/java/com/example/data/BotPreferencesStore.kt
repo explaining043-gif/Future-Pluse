@@ -81,6 +81,7 @@ class BotPreferencesStore(private val context: Context) {
         val SHOW_SR = booleanPreferencesKey("show_sr")
         val SHOW_TRADE_PLAN = booleanPreferencesKey("show_trade_plan")
         val SHOW_VOLUME = booleanPreferencesKey("show_volume")
+        val SHOW_ELLIOTT_WAVE = booleanPreferencesKey("show_elliott_wave")
         val WATCHLIST = stringPreferencesKey("watchlist")
         val MTF_PROFILE = stringPreferencesKey("mtf_profile")
         val MTF_MAIN_TREND_TF = stringPreferencesKey("mtf_main_trend_tf")
@@ -190,6 +191,7 @@ class BotPreferencesStore(private val context: Context) {
             showSupportResistance = prefs[Keys.SHOW_SR] ?: true,
             showTradePlan = prefs[Keys.SHOW_TRADE_PLAN] ?: true,
             showVolume = prefs[Keys.SHOW_VOLUME] ?: true,
+            showElliottWave = prefs[Keys.SHOW_ELLIOTT_WAVE] ?: true,
             watchlist = parsedWatchlist.ifEmpty { BotConfig.DEFAULT_WATCHLIST },
             mtfProfile = MtfProfile.fromName(prefs[Keys.MTF_PROFILE]),
             mtfMainTrendTimeframe = Timeframe.fromCode(prefs[Keys.MTF_MAIN_TREND_TF] ?: Timeframe.H1.code),
@@ -249,6 +251,7 @@ class BotPreferencesStore(private val context: Context) {
             prefs[Keys.SHOW_SR] = updated.showSupportResistance
             prefs[Keys.SHOW_TRADE_PLAN] = updated.showTradePlan
             prefs[Keys.SHOW_VOLUME] = updated.showVolume
+            prefs[Keys.SHOW_ELLIOTT_WAVE] = updated.showElliottWave
             prefs[Keys.WATCHLIST] = updated.watchlist.joinToString(",")
             prefs[Keys.MTF_PROFILE] = updated.mtfProfile.name
             prefs[Keys.MTF_MAIN_TREND_TF] = updated.mtfMainTrendTimeframe.code
@@ -483,6 +486,7 @@ class BotPreferencesStore(private val context: Context) {
             prefs[Keys.SHOW_SR] = config.showSupportResistance
             prefs[Keys.SHOW_TRADE_PLAN] = config.showTradePlan
             prefs[Keys.SHOW_VOLUME] = config.showVolume
+            prefs[Keys.SHOW_ELLIOTT_WAVE] = config.showElliottWave
             prefs[Keys.WATCHLIST] = config.watchlist.joinToString(",")
             prefs[Keys.MTF_PROFILE] = config.mtfProfile.name
             prefs[Keys.MTF_MAIN_TREND_TF] = config.mtfMainTrendTimeframe.code

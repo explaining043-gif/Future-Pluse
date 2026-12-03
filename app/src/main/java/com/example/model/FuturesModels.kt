@@ -210,7 +210,8 @@ data class ChartAnalysis(
     val calibrationStatus: String = "Uncalibrated (insufficient sample)",
     val confirmedClosedCandleTimeMillis: Long = candles.lastOrNull()?.closeTime ?: analyzedAtMillis,
     val droppedUnclosedCandle: Boolean = false,
-    val feedWarning: String? = null
+    val feedWarning: String? = null,
+    val elliottWave: ElliottWaveAnalysis? = null
 )
 
 data class BotConfig(
@@ -238,6 +239,7 @@ data class BotConfig(
     val showSupportResistance: Boolean = true,
     val showTradePlan: Boolean = true,
     val showVolume: Boolean = true,
+    val showElliottWave: Boolean = true,
     val watchlist: List<String> = DEFAULT_WATCHLIST,
     val mtfProfile: MtfProfile = MtfProfile.AUTO,
     val mtfMainTrendTimeframe: Timeframe = Timeframe.H1,

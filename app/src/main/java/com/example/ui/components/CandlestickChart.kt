@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +60,10 @@ import com.example.model.ChartAnalysis
 import com.example.model.HighAccuracyDecision
 import com.example.model.OscillatorType
 import com.example.model.SignalDirection
+import com.example.model.WaveCountCandidate
+import com.example.model.WaveDirection
+import com.example.model.WavePivot
+import com.example.model.WaveValidityState
 import com.example.ui.theme.BearCrimson
 import com.example.ui.theme.BinanceGold
 import com.example.ui.theme.BullEmerald
@@ -66,6 +73,7 @@ import com.example.ui.theme.InfoCyan
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.MonoCaption
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.OrangeEma
 import com.example.ui.theme.PillShape
 import com.example.ui.theme.TerminalBorder
 import com.example.ui.theme.TerminalSurface
@@ -109,6 +117,39 @@ private val RSI_LABEL_STYLE = TextStyle(
     color = TextMuted
 )
 
+private val WAVE_BADGE_STYLE = TextStyle(
+    fontFamily = JetBrainsMonoFamily,
+    fontSize = 8.5.sp,
+    fontWeight = FontWeight.ExtraBold,
+    color = TextPrimary
+)
+
+private val WAVE_FIB_STYLE = TextStyle(
+    fontFamily = JetBrainsMonoFamily,
+    fontSize = 7.8.sp,
+    fontWeight = FontWeight.Bold,
+    color = InfoCyan
+)
+
+@Immutable
+private data class WavePivotRenderNode(
+    val globalIndex: Int,
+    val price: Double,
+    val isHigh: Boolean,
+    val isConfirmed: Boolean,
+    val labelLayout: TextLayoutResult
+)
+
+@Immutable
+private data class WaveRenderBundle(
+    val candidate: WaveCountCandidate,
+    val baseColor: Color,
+    val pivotGlobalIndexByKey: Map<String, Int>,
+    val pivotNodes: List<WavePivotRenderNode>,
+    val fibTargets: List<Pair<Double, TextLayoutResult>>,
+    val invLabelLayout: TextLayoutResult?
+)
+
 @Immutable
 private data class ChartScaleCache(
     val minPrice: Double,
@@ -127,6 +168,9 @@ fun InteractiveFuturesChart(
     selectedLocalIndex: Int?,
     onSelectLocalIndex: (Int?) -> Unit,
     onCycleZoom: () -> Unit,
+    selectedWaveCountId: String? = null,
+    onSelectWaveCount: ((String) -> Unit)? = null,
+    onToggleElliottWave: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val total = analysis.candles.size
@@ -137,6 +181,18 @@ fun InteractiveFuturesChart(
         analysis.candles.subList(startIndex, endIndex)
     }
 
+    val ewAnalysis = analysis.highAccuracy?.elliottWave ?: analysis.elliottWave
+    val ewCounts = ewAnalysis?.overlay?.counts.orEmpty()
+    val activeWaveCount = remember(ewCounts, selectedWaveCountId, ewAnalysis?.primaryCount) {
+        ewCounts.firstOrNull { it.id == selectedWaveCountId } ?: ewAnalysis?.primaryCount
+    }
+
+    val candleIndexByOpenTime = remember(analysis.candles) {
+        HashMap<Long, Int>(analysis.candles.size).apply {
+            analysis.candles.forEachIndexed { idx, c -> put(c.openTime, idx) }
+        }
+    }
+
     val activeIdx = selectedLocalIndex?.coerceIn(0, visibleCandles.lastIndex.coerceAtLeast(0))
         ?: visibleCandles.lastIndex.coerceAtLeast(0)
     val activeCandle = visibleCandles.getOrNull(activeIdx)
@@ -145,7 +201,7 @@ fun InteractiveFuturesChart(
     val activeEma21 = analysis.indicators.ema21.getOrNull(activeGlobalIdx)
     val pairParts = remember(analysis.symbol) { splitPerpSymbol(analysis.symbol) }
 
-    val scaleCache = remember(analysis, config.showBollinger, config.showTradePlan, startIndex, sliceCount) {
+    val scaleCache = remember(analysis, config.showBollinger, config.showTradePlan, config.showElliottWave, activeWaveCount, startIndex, sliceCount) {
         var minP = if (visibleCandles.isEmpty()) 0.0 else visibleCandles.minOf { it.low }
         var maxP = if (visibleCandles.isEmpty()) 1.0 else visibleCandles.maxOf { it.high }
 
@@ -153,6 +209,15 @@ fun InteractiveFuturesChart(
             for (g in startIndex until endIndex) {
                 analysis.indicators.bbUpper.getOrNull(g)?.let { maxP = max(maxP, it) }
                 analysis.indicators.bbLower.getOrNull(g)?.let { minP = min(minP, it) }
+            }
+        }
+        if (config.showElliottWave && activeWaveCount != null) {
+            activeWaveCount.pivots.forEach { p ->
+                val gIdx = candleIndexByOpenTime[p.timestampMillis] ?: p.index
+                if (gIdx in startIndex until endIndex) {
+                    maxP = max(maxP, p.price)
+                    minP = min(minP, p.price)
+                }
             }
         }
 
@@ -241,6 +306,71 @@ fun InteractiveFuturesChart(
         }
     }
 
+    val waveRenderBundle = remember(config.showElliottWave, activeWaveCount, candleIndexByOpenTime, total) {
+        if (!config.showElliottWave || activeWaveCount == null) null
+        else {
+            val baseColor = when {
+                activeWaveCount.validityState == WaveValidityState.INVALID -> BearCrimson
+                activeWaveCount.patternType.isCorrective -> VioletSignal
+                activeWaveCount.direction == WaveDirection.BULLISH -> InfoCyan
+                activeWaveCount.direction == WaveDirection.BEARISH -> OrangeEma
+                else -> BinanceGold
+            }
+            val idxMap = LinkedHashMap<String, Int>()
+            val nodes = mutableListOf<WavePivotRenderNode>()
+            fun pivotKey(p: WavePivot) = "${p.timestampMillis}:${p.index}"
+            fun resolveGlobalIdx(p: WavePivot): Int =
+                candleIndexByOpenTime[p.timestampMillis] ?: p.index.coerceIn(0, (total - 1).coerceAtLeast(0))
+
+            val firstLeg = activeWaveCount.legs.firstOrNull()
+            if (firstLeg != null) {
+                val p0 = firstLeg.startPivot
+                val g0 = resolveGlobalIdx(p0)
+                idxMap[pivotKey(p0)] = g0
+                nodes += WavePivotRenderNode(
+                    globalIndex = g0,
+                    price = p0.price,
+                    isHigh = p0.isHigh,
+                    isConfirmed = p0.isConfirmed,
+                    labelLayout = textMeasurer.measure("0", style = WAVE_BADGE_STYLE)
+                )
+            }
+            activeWaveCount.legs.forEach { leg ->
+                val ps = leg.startPivot
+                val pe = leg.endPivot
+                idxMap.putIfAbsent(pivotKey(ps), resolveGlobalIdx(ps))
+                val gEnd = resolveGlobalIdx(pe)
+                idxMap[pivotKey(pe)] = gEnd
+                val concise = conciseWaveLabel(leg.label)
+                nodes += WavePivotRenderNode(
+                    globalIndex = gEnd,
+                    price = pe.price,
+                    isHigh = pe.isHigh,
+                    isConfirmed = !leg.isProvisional && pe.isConfirmed,
+                    labelLayout = textMeasurer.measure(concise, style = WAVE_BADGE_STYLE)
+                )
+            }
+            val fibs = activeWaveCount.fibExtensions.take(2).map { fib ->
+                fib.price to textMeasurer.measure(fib.label, style = WAVE_FIB_STYLE)
+            }
+            val invLabel = if (activeWaveCount.invalidationLevel > 0.0) {
+                textMeasurer.measure(
+                    "Wave INV",
+                    style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 7.8.sp, fontWeight = FontWeight.Bold, color = BearCrimson)
+                )
+            } else null
+
+            WaveRenderBundle(
+                candidate = activeWaveCount,
+                baseColor = baseColor,
+                pivotGlobalIndexByKey = idxMap,
+                pivotNodes = nodes,
+                fibTargets = fibs,
+                invLabelLayout = invLabel
+            )
+        }
+    }
+
     val sharedPath = remember { Path() }
     val fillPath = remember { Path() }
 
@@ -288,6 +418,35 @@ fun InteractiveFuturesChart(
                     if (config.showBollinger) {
                         Text("▨ BB", style = MonoCaption.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold), color = TextSecondary)
                     }
+                    if (onToggleElliottWave != null) {
+                        Surface(
+                            color = if (config.showElliottWave) InfoCyan.copy(alpha = 0.16f) else TerminalSurfaceHigh,
+                            shape = PillShape,
+                            border = BorderStroke(1.dp, if (config.showElliottWave) InfoCyan else TerminalBorder),
+                            modifier = Modifier
+                                .clip(PillShape)
+                                .clickable { onToggleElliottWave() }
+                                .testTag("chart_wave_toggle")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Timeline,
+                                    contentDescription = "Toggle Elliott Wave overlay",
+                                    tint = if (config.showElliottWave) InfoCyan else TextMuted,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Wave",
+                                    style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                    color = if (config.showElliottWave) InfoCyan else TextSecondary
+                                )
+                            }
+                        }
+                    }
                     Surface(
                         color = TerminalSurfaceHigh,
                         shape = PillShape,
@@ -315,6 +474,55 @@ fun InteractiveFuturesChart(
                             )
                         }
                     }
+                }
+            }
+
+            if (config.showElliottWave && activeWaveCount != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (ewCounts.size > 1 && onSelectWaveCount != null) {
+                        ewCounts.forEachIndexed { idx, cand ->
+                            val isSelected = cand.id == activeWaveCount.id
+                            val tag = when (cand.rank) {
+                                1 -> "P"
+                                2 -> "A1"
+                                else -> "A${cand.rank - 1}"
+                            }
+                            Surface(
+                                color = if (isSelected) InfoCyan.copy(alpha = 0.16f) else TerminalSurfaceHigh,
+                                border = BorderStroke(1.dp, if (isSelected) InfoCyan else TerminalBorder),
+                                shape = PillShape,
+                                modifier = Modifier
+                                    .clip(PillShape)
+                                    .clickable { onSelectWaveCount(cand.id) }
+                                    .testTag("chart_wave_count_pill_$idx")
+                            ) {
+                                Text(
+                                    text = "$tag·${cand.currentWaveLabel}",
+                                    style = MonoCaption.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                    color = if (isSelected) InfoCyan else TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    val vColor = when (activeWaveCount.validityState) {
+                        WaveValidityState.VALID -> BullEmerald
+                        WaveValidityState.PROVISIONAL -> BinanceGold
+                        WaveValidityState.INVALID -> BearCrimson
+                        WaveValidityState.UNAVAILABLE -> TextMuted
+                    }
+                    Text(
+                        text = "${activeWaveCount.patternType.label} • ${activeWaveCount.validityState.label} • Q:${activeWaveCount.waveScore}",
+                        style = MonoCaption.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = vColor
+                    )
                 }
             }
 
@@ -395,6 +603,7 @@ fun InteractiveFuturesChart(
                         gridLayouts = gridLayouts,
                         lastPriceTagLayout = lastPriceTagLayout,
                         planTagLayouts = planTagLayouts,
+                        waveRenderBundle = waveRenderBundle,
                         reusablePath = sharedPath,
                         fillPath = fillPath
                     )
@@ -601,6 +810,7 @@ private fun DrawScope.drawMainCandlestickStaticLayer(
     gridLayouts: List<TextLayoutResult>,
     lastPriceTagLayout: TextLayoutResult,
     planTagLayouts: List<TextLayoutResult>,
+    waveRenderBundle: WaveRenderBundle?,
     reusablePath: Path,
     fillPath: Path
 ) {
@@ -806,6 +1016,162 @@ private fun DrawScope.drawMainCandlestickStaticLayer(
                 topLeft = Offset(13f, tagY - layout.size.height / 2f)
             )
         }
+    }
+
+    // Elliott Wave Structure Overlay (causal zigzag legs, confirmed solid vs provisional dashed, badges, Fibs, invalidation)
+    if (waveRenderBundle != null && sliceCount > 0) {
+        drawElliottWaveOverlay(
+            bundle = waveRenderBundle,
+            scaleCache = scaleCache,
+            startIndex = startIndex,
+            endIndex = endIndex,
+            stepX = stepX,
+            plotWidth = plotWidth,
+            topPad = topPad,
+            pricePaneHeight = pricePaneHeight,
+            yForPrice = ::yForPrice
+        )
+    }
+}
+
+private fun conciseWaveLabel(raw: String): String {
+    val clean = raw.trim()
+    return when {
+        clean.startsWith("W", ignoreCase = true) && clean.length in 2..3 && clean[1].isDigit() ->
+            clean.drop(1)
+        clean.length > 3 -> clean.take(2)
+        else -> clean
+    }
+}
+
+private fun DrawScope.drawElliottWaveOverlay(
+    bundle: WaveRenderBundle,
+    scaleCache: ChartScaleCache,
+    startIndex: Int,
+    endIndex: Int,
+    stepX: Float,
+    plotWidth: Float,
+    topPad: Float,
+    pricePaneHeight: Float,
+    yForPrice: (Double) -> Float
+) {
+    fun keyForPivot(p: WavePivot) = "${p.timestampMillis}:${p.index}"
+    fun xForGlobal(g: Int): Float = (g - startIndex) * stepX + stepX / 2f
+
+    // 1. Optional Fibonacci target horizontal guides inside price bounds
+    bundle.fibTargets.forEach { (price, layout) ->
+        if (price in scaleCache.minPrice..scaleCache.maxPrice) {
+            val y = yForPrice(price)
+            drawLine(
+                color = InfoCyan.copy(alpha = 0.35f),
+                start = Offset(0f, y),
+                end = Offset(plotWidth, y),
+                strokeWidth = 1f,
+                pathEffect = DASH_SR
+            )
+            drawText(
+                textLayoutResult = layout,
+                topLeft = Offset(
+                    (plotWidth - layout.size.width - 6f).coerceAtLeast(4f),
+                    (y - layout.size.height - 2f).coerceIn(topPad, pricePaneHeight - layout.size.height)
+                )
+            )
+        }
+    }
+
+    // 2. Elliott Wave Invalidation Level
+    val inv = bundle.candidate.invalidationLevel
+    if (inv in scaleCache.minPrice..scaleCache.maxPrice && bundle.invLabelLayout != null) {
+        val invY = yForPrice(inv)
+        drawLine(
+            color = BearCrimson.copy(alpha = 0.65f),
+            start = Offset(0f, invY),
+            end = Offset(plotWidth, invY),
+            strokeWidth = 1.3f,
+            pathEffect = DASH_CROSSHAIR
+        )
+        drawText(
+            textLayoutResult = bundle.invLabelLayout,
+            topLeft = Offset(
+                (plotWidth - bundle.invLabelLayout.size.width - 6f).coerceAtLeast(4f),
+                (invY + 2f).coerceIn(topPad, pricePaneHeight - bundle.invLabelLayout.size.height)
+            )
+        )
+    }
+
+    // 3. Wave Legs (solid confirmed vs dashed provisional) with clean left-edge clipping
+    bundle.candidate.legs.forEach { leg ->
+        val gStart = bundle.pivotGlobalIndexByKey[keyForPivot(leg.startPivot)] ?: leg.startPivot.index
+        val gEnd = bundle.pivotGlobalIndexByKey[keyForPivot(leg.endPivot)] ?: leg.endPivot.index
+        if (gEnd < startIndex || gStart >= endIndex) return@forEach
+
+        var sx = xForGlobal(gStart)
+        var sy = yForPrice(leg.startPivot.price)
+        var ex = xForGlobal(gEnd)
+        var ey = yForPrice(leg.endPivot.price)
+
+        if (sx < 0f && ex > 0f) {
+            val frac = (0f - sx) / (ex - sx)
+            sy += (ey - sy) * frac
+            sx = 0f
+        }
+        if (ex > plotWidth && sx < plotWidth) {
+            val frac = (plotWidth - sx) / (ex - sx)
+            ey = sy + (ey - sy) * frac
+            ex = plotWidth
+        }
+
+        drawLine(
+            color = bundle.baseColor.copy(alpha = if (leg.isProvisional) 0.78f else 0.94f),
+            start = Offset(sx, sy),
+            end = Offset(ex, ey),
+            strokeWidth = if (leg.isProvisional) 2.1f else 2.6f,
+            cap = StrokeCap.Round,
+            pathEffect = if (leg.isProvisional) DASH_PLAN else null
+        )
+    }
+
+    // 4. Pivot Labels (0, 1..5, A..E, W..Z)
+    bundle.pivotNodes.forEach { node ->
+        if (node.globalIndex !in startIndex until endIndex) return@forEach
+        val cx = xForGlobal(node.globalIndex).coerceIn(11f, (plotWidth - 11f).coerceAtLeast(11f))
+        val anchorY = yForPrice(node.price)
+        val offsetY = if (node.isHigh) anchorY - 15f else anchorY + 15f
+        val cy = offsetY.coerceIn(topPad + 11f, (pricePaneHeight - 11f).coerceAtLeast(topPad + 11f))
+        val radius = 10.5f
+
+        drawCircle(
+            color = ObsidianBg,
+            radius = radius,
+            center = Offset(cx, cy)
+        )
+        if (node.isConfirmed) {
+            drawCircle(
+                color = bundle.baseColor.copy(alpha = 0.24f),
+                radius = radius,
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                color = bundle.baseColor,
+                radius = radius,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.6f)
+            )
+        } else {
+            drawCircle(
+                color = BinanceGold,
+                radius = radius,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.5f, pathEffect = DASH_CROSSHAIR)
+            )
+        }
+        drawText(
+            textLayoutResult = node.labelLayout,
+            topLeft = Offset(
+                cx - node.labelLayout.size.width / 2f,
+                cy - node.labelLayout.size.height / 2f
+            )
+        )
     }
 }
 

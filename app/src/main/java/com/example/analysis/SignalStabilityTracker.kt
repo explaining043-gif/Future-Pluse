@@ -626,7 +626,8 @@ class SignalStabilityTracker(
             bbWidthPct = candidate.bbWidthPct,
             volumeRatio = candidate.volumeRatio,
             obstacleAssessment = candidate.obstacleAssessment,
-            institutionalAnalysis = candidate.institutionalAnalysis
+            institutionalAnalysis = candidate.institutionalAnalysis,
+            elliottWave = candidate.elliottWave ?: activeRecord.evaluation.elliottWave
         )
         return activeRecord.copy(evaluation = hydratedEval, hasFullContext = true)
     }

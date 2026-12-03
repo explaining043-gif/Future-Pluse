@@ -17,6 +17,16 @@ import { analyzePriceAction } from "../supabase/functions/_shared/priceAction.ts
 import { detectFailedBreakouts } from "../supabase/functions/_shared/failedBreakout.ts";
 import { assessStructuralObstacles } from "../supabase/functions/_shared/obstacles.ts";
 import { evaluateCloudSymbol, evaluateCloudSymbolWithCache } from "../supabase/functions/_shared/mtfEngine.ts";
+import { evaluateElliottWave, detectAdaptiveWavePivots } from "../supabase/functions/_shared/elliottWave.ts";
+import {
+    analyzeElliottCandidateWithGemini,
+    buildCompactGeminiPayload,
+    computeElliottInputHash,
+    resetGeminiCircuitBreakerForTest,
+    shouldRunGeminiOnCandidate,
+    type CloudElliottWaveAiInsight,
+    type ElliottAiCacheRepo
+} from "../supabase/functions/_shared/elliottGemini.ts";
 
 function generateSyntheticCandles(
     count: number,
@@ -262,6 +272,121 @@ const revRes = analyzeReversalDetection({
     rsiDivergence: -1
 });
 assert(revRes.reversalRiskScore > 0 && revRes.exhaustionFactors.length > 0, `Reversal detector flags exhaustion factors (${revRes.reversalRiskScore}/100)`);
+
+// 8. Elliott Wave Engine Parity & Gemini Shortlist / Cache / Circuit Breaker Tests
+console.log("\n--- 8. Elliott Wave & Gemini Free-Tier Guard Tests ---");
+const ewPivots = detectAdaptiveWavePivots(candles, atr14, candles.length - 1);
+assert(ewPivots.confirmedCount >= 2, `Adaptive Wave Pivot Detector found ${ewPivots.confirmedCount} confirmed pivots`);
+
+const ewEval = evaluateElliottWave({
+    symbol: "BTCUSDT",
+    entryTimeframe: "15m",
+    candlesByTimeframe: { "15m": c15m, "1h": c1h, "4h": c4h, "1d": c1d },
+    nowMillis: testNowMs,
+    allowStaleHistorical: true
+});
+assert(ewEval.validityState !== "UNAVAILABLE" && ewEval.primaryCount !== null, `Elliott Wave generated primary count (${ewEval.primaryCount?.patternType} • ${ewEval.primaryCount?.currentWaveLabel})`);
+assert(Boolean(result.elliottWave) && Boolean(result.elliottWaveSummary), "CloudAnalysisResult attaches elliottWave and compact elliottWaveSummary");
+assert(
+    JSON.stringify(cachedResult.elliottWaveSummary ?? null) === JSON.stringify(result.elliottWaveSummary ?? null),
+    "HTF cached evaluation preserves identical elliottWaveSummary parity"
+);
+
+const ewInsufficient = evaluateElliottWave({
+    symbol: "ETHUSDT",
+    entryTimeframe: "15m",
+    candlesByTimeframe: { "15m": c15m.slice(0, 20) },
+    nowMillis: testNowMs,
+    allowStaleHistorical: true
+});
+assert(ewInsufficient.validityState === "UNAVAILABLE" && ewInsufficient.primaryCount === null, "Insufficient bars (<45) safely return UNAVAILABLE rather than fake INVALID");
+
+// Gemini shortlist filter, deterministic fallback, SHA-256 cache hit, and 429 circuit breaker
+const shortlistMock = {
+    symbol: "BTCUSDT",
+    timeframe: "15m",
+    decision: "CONFIRMED_LONG" as const,
+    allGatesPassed: true,
+    confluenceScore: 88,
+    regime: "STRONG_BULLISH_TREND",
+    signalReason: "Confirmed Wave 3 breakout",
+    elliott: ewEval
+};
+assert(shouldRunGeminiOnCandidate(shortlistMock), "Confirmed 10-gate signal with valid Elliott structure passes Gemini shortlist");
+assert(!shouldRunGeminiOnCandidate({ ...shortlistMock, allGatesPassed: false, decision: "NO_TRADE", confluenceScore: 55 }), "Low-score NO_TRADE candidate skips Gemini API call");
+
+const payloadA = buildCompactGeminiPayload(shortlistMock);
+const hashA1 = await computeElliottInputHash(payloadA);
+const hashA2 = await computeElliottInputHash(payloadA);
+assert(hashA1.length === 64 && hashA1 === hashA2, "Compact Gemini payload produces deterministic SHA-256 cache key");
+
+const memCache = new Map<string, CloudElliottWaveAiInsight>();
+const mockCacheRepo: ElliottAiCacheRepo = {
+    async getCached(hash) { return memCache.get(hash) ?? null; },
+    async saveCache(p) { memCache.set(p.inputHash, p.insight); }
+};
+
+resetGeminiCircuitBreakerForTest();
+let fetchCallCount = 0;
+const okMockFetch = (async () => {
+    fetchCallCount++;
+    return new Response(JSON.stringify({
+        candidates: [{
+            content: {
+                parts: [{
+                    text: JSON.stringify({
+                        narrative_summary: "Bullish Wave 3 impulse advancing above breakout pivot.",
+                        primary_vs_alt_reasoning: "Primary bullish impulse holds clean W2 retracement vs alt flat.",
+                        invalidation_explanation: "Invalidates on closed bar below W1/W2 swing origin.",
+                        risk_caution: "Quality score is confluence only, not win probability.",
+                        ai_bias_note: "Math signal confirmed with aligned 4H/1D trend."
+                    })
+                }]
+            }
+        }],
+        usageMetadata: { promptTokenCount: 110, candidatesTokenCount: 65 }
+    }), { status: 200 });
+}) as typeof fetch;
+
+const liveGemini = await analyzeElliottCandidateWithGemini(shortlistMock, {
+    apiKey: "test-secret-key",
+    nowMs: testNowMs,
+    cacheRepo: mockCacheRepo,
+    fetchFn: okMockFetch
+});
+assert(!liveGemini.is_fallback && !liveGemini.cache_hit && liveGemini.prompt_tokens === 110 && fetchCallCount === 1, "Live Gemini call parses structured JSON and caches result");
+
+const cachedGemini = await analyzeElliottCandidateWithGemini(shortlistMock, {
+    apiKey: "test-secret-key",
+    nowMs: testNowMs + 1000,
+    cacheRepo: mockCacheRepo,
+    fetchFn: okMockFetch
+});
+assert(cachedGemini.cache_hit && fetchCallCount === 1, "Repeat identical Elliott candidate hits SHA-256 cache without second Gemini HTTP call");
+
+// Trigger 429 rate-limit circuit breaker on a separate uncached key
+memCache.clear();
+let rateLimitFetches = 0;
+const rateLimitMockFetch = (async () => {
+    rateLimitFetches++;
+    return new Response(JSON.stringify({ error: { code: 429, message: "Quota exceeded" } }), { status: 429 });
+}) as typeof fetch;
+
+const fallback429 = await analyzeElliottCandidateWithGemini(shortlistMock, {
+    apiKey: "test-secret-key",
+    nowMs: testNowMs + 2000,
+    cacheRepo: mockCacheRepo,
+    fetchFn: rateLimitMockFetch
+});
+const cooldownFallback = await analyzeElliottCandidateWithGemini(shortlistMock, {
+    apiKey: "test-secret-key",
+    nowMs: testNowMs + 3000,
+    cacheRepo: mockCacheRepo,
+    fetchFn: rateLimitMockFetch
+});
+assert(fallback429.is_fallback && fallback429.model_used === "gemini-429-fallback", "429 quota response degrades cleanly to deterministic fallback");
+assert(cooldownFallback.is_fallback && cooldownFallback.model_used === "gemini-rate-limit-cooldown" && rateLimitFetches === 1, "Circuit breaker suppresses subsequent Gemini calls during cooldown window");
+resetGeminiCircuitBreakerForTest();
 
 console.log(`Decision (full): ${result.decision}, Score: ${result.confluenceScore}/100, SmartEntry: ${result.smartEntryTiming?.timingState}, AllGatesPassed: ${result.allGatesPassed}`);
 console.log(`\n=== PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);

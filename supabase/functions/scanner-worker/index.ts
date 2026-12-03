@@ -11,10 +11,47 @@ import {
     TIMEFRAME_DURATION_MS,
     type TimeframeCode
 } from "../_shared/validator.ts";
+import {
+    analyzeElliottCandidateWithGemini,
+    shouldRunGeminiOnCandidate,
+    type CloudElliottWaveAiInsight,
+    type ElliottAiCacheRepo
+} from "../_shared/elliottGemini.ts";
 
 const COOLDOWN_MS = 30 * 60 * 1000;
 const BATCH_LEASE_SECONDS = 120;
 const WORKER_SOFT_BUDGET_MS = 38_000;
+const MAX_GEMINI_CALLS_PER_BATCH = 3;
+
+function createSupabaseAiCacheRepo(supabase: any): ElliottAiCacheRepo {
+    return {
+        async getCached(inputHash: string, nowMs: number): Promise<CloudElliottWaveAiInsight | null> {
+            const nowIso = new Date(nowMs).toISOString();
+            const { data } = await supabase
+                .from("elliott_ai_cache")
+                .select("insight_json, expires_at")
+                .eq("input_hash", inputHash)
+                .gt("expires_at", nowIso)
+                .maybeSingle();
+            return (data?.insight_json as CloudElliottWaveAiInsight) ?? null;
+        },
+        async saveCache(params) {
+            const expiresAtIso = new Date(Date.now() + params.ttlMinutes * 60_000).toISOString();
+            await supabase
+                .from("elliott_ai_cache")
+                .upsert({
+                    input_hash: params.inputHash,
+                    symbol: params.symbol,
+                    timeframe_code: params.timeframe,
+                    model_used: params.modelUsed,
+                    insight_json: params.insight,
+                    prompt_tokens: params.promptTokens,
+                    output_tokens: params.outputTokens,
+                    expires_at: expiresAtIso
+                }, { onConflict: "input_hash" });
+        }
+    };
+}
 
 function scheduleBackground(promise: Promise<unknown>) {
     const rt = (globalThis as any).EdgeRuntime;
@@ -183,7 +220,11 @@ Deno.serve(async (req) => {
 
         let totalReusedHtf = 0;
         let cooldownSkippedCount = 0;
+        let geminiCallsUsed = 0;
+        const aiCacheRepo = createSupabaseAiCacheRepo(supabase);
         const tfUpserts: any[] = [];
+        const waveUpserts: any[] = [];
+        const waveEventUpserts: any[] = [];
         const insertedSignalIds: string[] = [];
         const symbolUpdates: any[] = [];
 
@@ -275,6 +316,66 @@ Deno.serve(async (req) => {
                     updated_at: nowIso
                 });
 
+                const primaryWave = analysis.elliottWave?.primaryCount ?? null;
+                if (analysis.elliottWave && primaryWave) {
+                    waveUpserts.push({
+                        symbol: sym,
+                        timeframe_code: analysis.timeframe,
+                        direction: primaryWave.direction,
+                        pattern_type: primaryWave.patternType,
+                        current_wave: primaryWave.currentWaveLabel,
+                        degree: primaryWave.degree,
+                        validity_state: analysis.elliottWave.validityState,
+                        wave_score: primaryWave.waveScore,
+                        invalidation_level: primaryWave.invalidationLevel,
+                        mtf_alignment: analysis.elliottWave.mtfAlignment.nestingSummary,
+                        reversal_state: analysis.elliottWave.reversalSignal.state,
+                        primary_count_json: {
+                            id: primaryWave.id,
+                            summary: primaryWave.summary,
+                            fib_extensions: primaryWave.fibExtensions.slice(0, 4),
+                            rule_checks: primaryWave.ruleChecks
+                        },
+                        alternatives_json: analysis.elliottWave.alternativeCounts.slice(0, 2).map((alt) => ({
+                            id: alt.id,
+                            pattern: alt.patternType,
+                            direction: alt.direction,
+                            current_wave: alt.currentWaveLabel,
+                            wave_score: alt.waveScore,
+                            invalidation_level: alt.invalidationLevel
+                        })),
+                        signal_impact_json: analysis.elliottWave.signalImpact,
+                        closed_candle_time_ms: analysis.candleConfirmationTime,
+                        updated_at: nowIso
+                    });
+
+                    const revState = analysis.elliottWave.reversalSignal.state;
+                    if (revState === "CONFIRMED" || revState === "POTENTIAL") {
+                        waveEventUpserts.push({
+                            symbol: sym,
+                            timeframe_code: analysis.timeframe,
+                            event_type: revState === "CONFIRMED" ? "REVERSAL_CONFIRMED" : "REVERSAL_POTENTIAL",
+                            new_count_id: primaryWave.id,
+                            wave_label: primaryWave.currentWaveLabel,
+                            trigger_price: analysis.elliottWave.reversalSignal.confirmationTriggerPrice ?? analysis.entryPrice,
+                            reason: analysis.elliottWave.reversalSignal.reason,
+                            closed_candle_time_ms: analysis.candleConfirmationTime
+                        });
+                    }
+                    if (primaryWave.isAutoInvalidated || analysis.elliottWave.validityState === "INVALID") {
+                        waveEventUpserts.push({
+                            symbol: sym,
+                            timeframe_code: analysis.timeframe,
+                            event_type: "INVALIDATED",
+                            previous_count_id: primaryWave.id,
+                            wave_label: primaryWave.currentWaveLabel,
+                            trigger_price: primaryWave.invalidationLevel,
+                            reason: primaryWave.invalidationReason,
+                            closed_candle_time_ms: analysis.candleConfirmationTime
+                        });
+                    }
+                }
+
                 // Persist confirmed 10-gate signals idempotently, enforcing 30m SignalStability cooldown
                 if (analysis.allGatesPassed && analysis.decision !== "NO_TRADE") {
                     const cooldownKey = `${sym}_${analysis.timeframe}_${analysis.decision}`;
@@ -285,6 +386,35 @@ Deno.serve(async (req) => {
                     if (inCooldown) {
                         cooldownSkippedCount++;
                     } else {
+                        let elliottAiInsight: CloudElliottWaveAiInsight | null = null;
+                        if (analysis.elliottWave && shouldRunGeminiOnCandidate({
+                            symbol: sym,
+                            timeframe: analysis.timeframe,
+                            decision: analysis.decision,
+                            allGatesPassed: analysis.allGatesPassed,
+                            confluenceScore: analysis.confluenceScore,
+                            regime: analysis.regime,
+                            signalReason: analysis.signalReason,
+                            elliott: analysis.elliottWave
+                        })) {
+                            const budgetAllowsLiveCall = geminiCallsUsed < MAX_GEMINI_CALLS_PER_BATCH;
+                            if (budgetAllowsLiveCall) geminiCallsUsed++;
+                            elliottAiInsight = await analyzeElliottCandidateWithGemini({
+                                symbol: sym,
+                                timeframe: analysis.timeframe,
+                                decision: analysis.decision,
+                                allGatesPassed: analysis.allGatesPassed,
+                                confluenceScore: analysis.confluenceScore,
+                                regime: analysis.regime,
+                                signalReason: analysis.signalReason,
+                                elliott: analysis.elliottWave
+                            }, {
+                                apiKey: budgetAllowsLiveCall ? undefined : null,
+                                nowMs,
+                                cacheRepo: aiCacheRepo
+                            });
+                        }
+
                         const dedupeKey = `${sym}_${analysis.timeframe}_${analysis.decision}_${analysis.candleConfirmationTime}`;
                         const { data: insertedRows, error: sigErr } = await supabase
                             .from("trading_signals")
@@ -312,6 +442,8 @@ Deno.serve(async (req) => {
                                     summary: analysis.timeframeSummary,
                                     snapshots: analysis.tfSnapshots
                                 },
+                                elliott_wave_summary: analysis.elliottWaveSummary ?? null,
+                                elliott_ai_insight: elliottAiInsight,
                                 candle_confirmation_time_ms: analysis.candleConfirmationTime,
                                 expires_at_ms: analysis.candleConfirmationTime + 4 * 15 * 60 * 1000,
                                 dedupe_key: dedupeKey
@@ -333,7 +465,7 @@ Deno.serve(async (req) => {
             }
         }
 
-        // 4. Persist symbol statuses & HTF cache payloads
+        // 4. Persist symbol statuses, HTF cache payloads, and Elliott Wave telemetry
         for (const symUpd of symbolUpdates) {
             const { symbol, ...fields } = symUpd;
             await supabase.from("scanner_symbols").update(fields).eq("symbol", symbol);
@@ -346,6 +478,20 @@ Deno.serve(async (req) => {
             if (tfUpErr) {
                 lastError = `scanner_tf_state upsert warning: ${tfUpErr.message}`;
             }
+        }
+
+        if (waveUpserts.length > 0) {
+            await supabase
+                .from("elliott_wave_analyses")
+                .upsert(waveUpserts, { onConflict: "symbol,timeframe_code,closed_candle_time_ms" })
+                .then(() => null, () => null);
+        }
+
+        if (waveEventUpserts.length > 0) {
+            await supabase
+                .from("elliott_wave_events")
+                .upsert(waveEventUpserts, { onConflict: "symbol,timeframe_code,event_type,closed_candle_time_ms", ignoreDuplicates: true })
+                .then(() => null, () => null);
         }
 
         // 5. Complete the batch atomically via v2 5-arg RPC

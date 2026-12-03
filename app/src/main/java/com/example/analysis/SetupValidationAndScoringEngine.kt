@@ -5,6 +5,7 @@ import com.example.model.BreakoutDirection
 import com.example.model.Candle
 import com.example.model.CandlePatternType
 import com.example.model.CategoryScore
+import com.example.model.ElliottWaveAnalysis
 import com.example.model.EntryTriggerType
 import com.example.model.ExplainableAnalysisReport
 import com.example.model.FailedBreakoutAnalysis
@@ -94,7 +95,8 @@ object SetupValidationAndScoringEngine {
         candidatePlan: NetTradePlan?,
         calibratedProb: Int?,
         calibrationSampleCount: Int,
-        calibrationNote: String
+        calibrationNote: String,
+        elliottWave: ElliottWaveAnalysis? = null
     ): EvaluationBundle {
         val (triggerType, triggerDetail) = resolveEntryTrigger(
             isShort = candidateIsShort,
@@ -188,24 +190,28 @@ object SetupValidationAndScoringEngine {
         val cat2Htf = computeHtfScore(candidateIsShort, mtfReport, hasMtfConsensus) // 15
         val cat3Structure = computeStructureScore(candidateIsShort, entryPa, mtfReport, entryTimeframe) // 15
         val cat4ZoneLiq = computeZoneLiquidityScore(candidateIsShort, zoneReport, entryPa, liquidity, smc) // 15
-        val cat5Pattern = computePatternScore(candidateIsShort, patternReport, entryPa) // 10
+        val rawWaveAdj = elliottWave?.signalImpact?.confluenceAdjustment?.coerceIn(-8, 6) ?: 0
+        val waveCatBoost = if (rawWaveAdj > 0) rawWaveAdj else 0
+        val cat5PatternBase = computePatternScore(candidateIsShort, patternReport, entryPa) // 10
+        val cat5Pattern = (cat5PatternBase + waveCatBoost).coerceIn(0, 10)
         val cat6Momentum = computeMomentumScore(candidateIsShort, momentumReport, entryStatus) // 10
         val cat7Volume = computeVolumeScore(momentumReport.volumeRatio, orderFlow) // 10
         val cat8Trigger = computeTriggerScore(triggerType, smartEntryTiming, regimeReport.regime, isOverextended) // 15
 
+        val patternSummaryWithWave = if (waveCatBoost > 0) "${patternReport.summary} • Wave +$waveCatBoost" else patternReport.summary
         val categories = listOf(
             CategoryScore("Market Regime Suitability", cat1Regime, 10, regimeReport.regime.label),
             CategoryScore("Higher-Timeframe Alignment", cat2Htf, 15, "${mtfReport.overallStructuralBias.label} (${mtfReport.alignmentScore}%)"),
             CategoryScore("Market Structure Quality", cat3Structure, 15, entryPa.structure.label),
             CategoryScore("S&R & Liquidity Quality", cat4ZoneLiq, 15, zoneReport.summary),
-            CategoryScore("Chart & Candle Patterns", cat5Pattern, 10, patternReport.summary),
+            CategoryScore("Chart & Candle Patterns", cat5Pattern, 10, patternSummaryWithWave),
             CategoryScore("Momentum Confirmation", cat6Momentum, 10, "RSI ${String.format(Locale.US, "%.1f", momentumReport.rsi14)} • MACD"),
             CategoryScore("Volume Confirmation", cat7Volume, 10, momentumReport.volumeState),
             CategoryScore("Entry Trigger Quality", cat8Trigger, 15, "${triggerType.label} • ${smartEntryTiming.timingState.label}")
         )
 
         val rawScore = categories.sumOf { it.score }.coerceIn(0, 100)
-        val penalties = buildPenalties(
+        val basePenalties = buildPenalties(
             candidateIsShort = candidateIsShort,
             momentumReport = momentumReport,
             mtfReport = mtfReport,
@@ -214,6 +220,15 @@ object SetupValidationAndScoringEngine {
             failedBreakout = failedBreakout,
             hasPattern = patternReport.primaryConfirmedPattern != null
         )
+        val penalties = if (rawWaveAdj < 0 && elliottWave != null) {
+            basePenalties + ScorePenalty(
+                code = "ELLIOTT_HEADWIND",
+                pointsDeducted = (-rawWaveAdj).coerceIn(1, 8),
+                reason = elliottWave.signalImpact.summary
+            )
+        } else {
+            basePenalties
+        }
         val totalPenalty = penalties.sumOf { it.pointsDeducted }.coerceIn(0, 35)
         val finalScore = (rawScore - totalPenalty).coerceIn(0, 100)
 
@@ -231,6 +246,7 @@ object SetupValidationAndScoringEngine {
             if (!rrPassed) add(HardRejectionReason.POOR_NET_RISK_REWARD)
             if (!obstacleAssessment.passed) add(HardRejectionReason.OPPOSING_OBSTACLE_WALL)
             if (trendReversal?.invalidationTriggered == true ||
+                elliottWave?.signalImpact?.waveBlocksSignal == true ||
                 (!candidateIsShort && failedBreakout?.hasActiveBullTrap == true) ||
                 (candidateIsShort && failedBreakout?.hasActiveBearTrap == true) ||
                 confirmationConflicts.any { !it.startsWith("Multi-Timeframe") }

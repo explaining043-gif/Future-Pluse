@@ -59,6 +59,13 @@ import {
     detectCausalTrendlineBreak,
     type TrendBiasLevel
 } from "./mtfStructure.ts";
+import {
+    evaluateElliottWave,
+    toCloudElliottWaveSummary,
+    type CloudElliottWaveSummary,
+    type ElliottWaveAnalysis,
+    type MtfWaveSnapshot
+} from "./elliottWave.ts";
 
 export interface SignalGateResult {
     gateNumber: number;
@@ -85,6 +92,7 @@ export interface TfCachedPayload {
     snapshot: TimeframeAnalysisSnapshot;
     priceAction: PriceActionSetup;
     causalStructure?: CausalStructureResult;
+    waveSnapshot?: MtfWaveSnapshot;
 }
 
 export type HtfEvaluationSource =
@@ -116,6 +124,8 @@ export interface CloudAnalysisResult {
     obstacleAssessment?: StructuralObstacleAssessment;
     smartEntryTiming?: SmartEntryTimingAnalysis;
     trendReversal?: TrendReversalAnalysis;
+    elliottWave?: ElliottWaveAnalysis;
+    elliottWaveSummary?: CloudElliottWaveSummary;
     entryZoneLow: number | null;
     entryZoneHigh: number | null;
     signalReason: string;
@@ -134,6 +144,7 @@ interface AnalyzedTimeframeFull {
     patternReport: PatternDetectionReport;
     regimeReport: MarketRegimeReport;
     priceAction: PriceActionSetup;
+    waveSnapshot?: MtfWaveSnapshot;
     rsiDivergence: RsiDivergenceType;
     prevRsi: number;
     prevMacdHist: number;
@@ -312,6 +323,19 @@ export function analyzeSingleTimeframe(
         closedAtMillis: candles[lastIdx].closeTime
     };
 
+    const waveRes = candles.length >= 45
+        ? evaluateElliottWave({
+            symbol: timeframe,
+            entryTimeframe: timeframe,
+            candlesByTimeframe: { [timeframe]: candles },
+            nowMillis: candles[lastIdx].closeTime,
+            allowStaleHistorical: true,
+            marketStructureOverride: msResult.analysis,
+            htfWaveSnapshots: {}
+        })
+        : null;
+    const waveSnapshot = waveRes?.mtfAlignment.hierarchySnapshots[timeframe];
+
     return {
         snapshot,
         structure: msResult.analysis,
@@ -322,6 +346,7 @@ export function analyzeSingleTimeframe(
         patternReport,
         regimeReport,
         priceAction,
+        waveSnapshot,
         rsiDivergence,
         prevRsi,
         prevMacdHist,
@@ -490,6 +515,7 @@ export function evaluateCloudSymbolWithCache(
     const htfSnapshots: Partial<Record<"1h" | "4h" | "1d", TimeframeAnalysisSnapshot>> = {};
     const htfPriceActions: Partial<Record<"1h" | "4h" | "1d", PriceActionSetup>> = {};
     const htfCausalStructures: Partial<Record<"1h" | "4h" | "1d", CausalStructureResult>> = {};
+    const htfWaveSnapshots: Record<string, MtfWaveSnapshot> = {};
     const htfClosedCandles: Partial<Record<"1h" | "4h" | "1d", Candle[]>> = {};
     const freshCachePayloads: Record<string, TfCachedPayload> = {};
 
@@ -511,6 +537,7 @@ export function evaluateCloudSymbolWithCache(
             htfSnapshots[tf] = src.payload.snapshot;
             htfPriceActions[tf] = src.payload.priceAction;
             htfCausalStructures[tf] = src.payload.causalStructure ?? buildFallbackCausalStructure(src.payload.priceAction);
+            if (src.payload.waveSnapshot) htfWaveSnapshots[tf] = src.payload.waveSnapshot;
             freshCachePayloads[tf] = src.payload;
         } else {
             const v = validateMarketData(cleanSymbol, tf as TimeframeCode, src.candles, nowMillis, allowStaleHistorical);
@@ -521,10 +548,12 @@ export function evaluateCloudSymbolWithCache(
                 htfSnapshots[tf] = analyzed.snapshot;
                 htfPriceActions[tf] = analyzed.priceAction;
                 htfCausalStructures[tf] = analyzed.causalStructure;
+                if (analyzed.waveSnapshot) htfWaveSnapshots[tf] = analyzed.waveSnapshot;
                 freshCachePayloads[tf] = {
                     snapshot: analyzed.snapshot,
                     priceAction: analyzed.priceAction,
-                    causalStructure: analyzed.causalStructure
+                    causalStructure: analyzed.causalStructure,
+                    waveSnapshot: analyzed.waveSnapshot
                 };
             }
         }
@@ -577,7 +606,8 @@ export function evaluateCloudSymbolWithCache(
     freshCachePayloads["15m"] = {
         snapshot: a15m.snapshot,
         priceAction: a15m.priceAction,
-        causalStructure: a15m.causalStructure
+        causalStructure: a15m.causalStructure,
+        waveSnapshot: a15m.waveSnapshot
     };
 
     const tfSnapshots: Record<string, TimeframeAnalysisSnapshot> = {};
@@ -1012,6 +1042,19 @@ export function evaluateCloudSymbolWithCache(
     const hasTrendlineBreakAligned = hasTrendlineBreakStructure && tlBreak!.barAge <= 3;
     const priceVsEma20Pct = a15m.ema20Val > 0 ? ((entryPrice - a15m.ema20Val) / a15m.ema20Val) * 100.0 : 0.0;
 
+    const elliottWave = evaluateElliottWave({
+        symbol: cleanSymbol,
+        entryTimeframe: "15m",
+        candlesByTimeframe: { "15m": closedEntryCandles },
+        nowMillis,
+        allowStaleHistorical,
+        marketStructureOverride: a15m.structure,
+        htfWaveSnapshots,
+        candidateIsShort,
+        netRrStopLoss: candidatePlan?.stopLoss ?? null
+    });
+    const elliottWaveSummary = toCloudElliottWaveSummary(elliottWave);
+
     const scoringResult = evaluateSetupScoring({
         entryTimeframe: "15m",
         isShort: candidateIsShort,
@@ -1044,7 +1087,9 @@ export function evaluateCloudSymbolWithCache(
         hasTrendlineBreakStructure,
         trendlineBreakDescription: tlBreak?.description ?? null,
         confirmationConflicts: confirmationResult.conflictReasons,
-        scoreThreshold: 80
+        scoreThreshold: 80,
+        waveConfluenceAdjustment: elliottWave.signalImpact.confluenceAdjustment,
+        waveBlocksSignal: elliottWave.signalImpact.waveBlocksSignal
     });
 
     const totalScore = scoringResult.scoreBreakdown.finalScore;
@@ -1054,7 +1099,8 @@ export function evaluateCloudSymbolWithCache(
         hasMtfConsensus &&
         totalScore >= 80 &&
         confirmationResult.signalQualityFilterPassed &&
-        !trendReversal.invalidationTriggered;
+        !trendReversal.invalidationTriggered &&
+        !elliottWave.signalImpact.waveBlocksSignal;
 
     const allGatesPassed = coreGatesAndConsensusPassed &&
         timingReady &&
@@ -1076,6 +1122,9 @@ export function evaluateCloudSymbolWithCache(
         }
         if (trendReversal.invalidationTriggered) {
             rejectionReasons.push(trendReversal.invalidationReason ?? "Setup invalidated by confirmed trend reversal");
+        }
+        if (elliottWave.signalImpact.waveBlocksSignal && elliottWave.signalImpact.blockReason) {
+            rejectionReasons.push(elliottWave.signalImpact.blockReason);
         }
         if (!timingReady) {
             rejectionReasons.push(`Smart Entry Timing (${smartEntryTiming.timingState}, ${smartEntryTiming.entryQualityScore}/100): ${smartEntryTiming.confirmationCondition}`);
@@ -1132,6 +1181,8 @@ export function evaluateCloudSymbolWithCache(
         obstacleAssessment,
         smartEntryTiming,
         trendReversal,
+        elliottWave,
+        elliottWaveSummary,
         entryZoneLow: candidatePlan?.entryZoneLow ?? null,
         entryZoneHigh: candidatePlan?.entryZoneHigh ?? null,
         signalReason,

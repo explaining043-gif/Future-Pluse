@@ -1,5 +1,7 @@
 package com.example.analysis
 
+import com.example.analysis.elliott.ElliottWaveSignalIntegration
+import com.example.analysis.elliott.ElliottWaveStructureEngine
 import com.example.model.AnalysisMode
 import com.example.model.BotConfig
 import com.example.model.BreakoutDirection
@@ -8,6 +10,7 @@ import com.example.model.Candle
 import com.example.model.CandlePatternType
 import com.example.model.CategoryScore
 import com.example.model.DataValidationResult
+import com.example.model.ElliottWaveAnalysis
 import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
 import com.example.model.HighAccuracyEvaluation
@@ -491,6 +494,16 @@ object HighAccuracySignalEngine {
             zoneReport.nearestResistanceZone?.let { it.lowPrice to it.highPrice }
         }
 
+        val preElliottWave = ElliottWaveStructureEngine.analyze(
+            symbol = cleanSymbol,
+            entryTimeframe = effectiveEntryTf,
+            candlesByTimeframe = closedByTf,
+            nowMillis = nowMillis,
+            allowStaleHistorical = allowStaleHistorical,
+            marketStructureOverride = entryInst.structure,
+            candidateIsShort = candidateIsShort
+        )
+
         val candidatePlan = if (isSpotFallback) {
             null
         } else {
@@ -507,7 +520,8 @@ object HighAccuracySignalEngine {
                 primaryPattern = primaryConfirmedPattern,
                 structuralInvalidationLevel = structuralInvAnchor,
                 regime = regimeReport.regime,
-                idealEntryZone = idealEntryZone
+                idealEntryZone = idealEntryZone,
+                elliottWave = preElliottWave
             )
         }
 
@@ -663,6 +677,17 @@ object HighAccuracySignalEngine {
             calibrationBuckets = calibrationBuckets
         )
 
+        val refinedSignalImpact = ElliottWaveSignalIntegration.evaluateImpact(
+            primary = preElliottWave.primaryCount,
+            mtfAlignment = preElliottWave.mtfAlignment,
+            reversalSignal = preElliottWave.reversalSignal,
+            candidateIsShort = candidateIsShort,
+            currentPrice = entryPrice,
+            atr = entryStatus.atr14,
+            netTradePlan = candidatePlan
+        )
+        val elliottWaveAnalysis = preElliottWave.copy(signalImpact = refinedSignalImpact)
+
         val scoringBundle = SetupValidationAndScoringEngine.evaluate(
             symbol = cleanSymbol,
             entryTimeframe = effectiveEntryTf,
@@ -693,7 +718,8 @@ object HighAccuracySignalEngine {
             candidatePlan = candidatePlan,
             calibratedProb = calibratedProbPrelim,
             calibrationSampleCount = sampleCount,
-            calibrationNote = calibrationNote
+            calibrationNote = calibrationNote,
+            elliottWave = elliottWaveAnalysis
         )
 
         val totalScore = scoringBundle.scoreBreakdown.finalScore
@@ -714,7 +740,8 @@ object HighAccuracySignalEngine {
             hasMtfConsensus &&
             scoreGatePassed &&
             confirmationResult.signalQualityFilterPassed &&
-            !trendReversalAnalysis.invalidationTriggered
+            !trendReversalAnalysis.invalidationTriggered &&
+            !elliottWaveAnalysis.signalImpact.waveBlocksSignal
 
         val timingReady = smartEntryTimingAnalysis.timingState == SmartEntryTimingState.ENTER_NOW
         val layeredClear = scoringBundle.scoreBreakdown.hardRejections.isEmpty() &&
@@ -742,6 +769,9 @@ object HighAccuracySignalEngine {
             }
             if (trendReversalAnalysis.invalidationTriggered) {
                 add(trendReversalAnalysis.invalidationReason ?: "Setup invalidated by confirmed trend reversal")
+            }
+            if (elliottWaveAnalysis.signalImpact.waveBlocksSignal && elliottWaveAnalysis.signalImpact.blockReason != null) {
+                add(elliottWaveAnalysis.signalImpact.blockReason)
             }
             if (!timingReady) {
                 add("Smart Entry Timing (${smartEntryTimingAnalysis.timingState.label}, ${smartEntryTimingAnalysis.entryQualityScore}/100): ${smartEntryTimingAnalysis.confirmationCondition ?: smartEntryTimingAnalysis.summary}")
@@ -777,7 +807,8 @@ object HighAccuracySignalEngine {
             fibonacci = fibonacciAnalysis,
             failedBreakout = failedBreakoutAnalysis,
             smartEntryTiming = smartEntryTimingAnalysis,
-            trendReversal = trendReversalAnalysis
+            trendReversal = trendReversalAnalysis,
+            elliottWave = elliottWaveAnalysis
         )
 
         val closedTime = closedEntryCandles.last().closeTime
@@ -814,7 +845,8 @@ object HighAccuracySignalEngine {
             spotFallbackBlocked = isSpotFallback,
             finalOutcome = finalOutcome,
             waitCondition = if (finalOutcome == FinalSignalOutcome.WAIT) scoringBundle.waitMissingConfirmation else null,
-            explainableReport = finalExplainableReport.copy(finalOutcome = finalOutcome)
+            explainableReport = finalExplainableReport.copy(finalOutcome = finalOutcome),
+            elliottWave = elliottWaveAnalysis
         )
     }
 
@@ -1437,7 +1469,8 @@ object HighAccuracySignalEngine {
         fibonacci: com.example.model.FibonacciAnalysis?,
         failedBreakout: com.example.model.FailedBreakoutAnalysis?,
         smartEntryTiming: com.example.model.SmartEntryTimingAnalysis?,
-        trendReversal: com.example.model.TrendReversalAnalysis?
+        trendReversal: com.example.model.TrendReversalAnalysis?,
+        elliottWave: ElliottWaveAnalysis? = null
     ): InstitutionalAnalysisBundle {
         val targetDir = if (!isShort) ZoneDirection.BULLISH else ZoneDirection.BEARISH
         val snapshots = tfInstMap.mapValues { (tf, inst) ->
@@ -1469,7 +1502,8 @@ object HighAccuracySignalEngine {
             fibonacci = fibonacci,
             failedBreakout = failedBreakout,
             smartEntryTiming = smartEntryTiming,
-            trendReversal = trendReversal
+            trendReversal = trendReversal,
+            elliottWave = elliottWave
         )
     }
 }

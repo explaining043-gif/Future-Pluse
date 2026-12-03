@@ -457,5 +457,6 @@ data class InstitutionalAnalysisBundle(
     val fibonacci: FibonacciAnalysis? = null,
     val failedBreakout: FailedBreakoutAnalysis? = null,
     val smartEntryTiming: SmartEntryTimingAnalysis? = null,
-    val trendReversal: TrendReversalAnalysis? = null
+    val trendReversal: TrendReversalAnalysis? = null,
+    val elliottWave: ElliottWaveAnalysis? = null
 )

@@ -582,7 +582,10 @@ class FuturesRepository(
                 nowMillis = exchangeNow,
                 reversalInvalidationReason = revInvReason
             )
-            effectiveBaseAnalysis.copy(highAccuracy = stableHa).also {
+            effectiveBaseAnalysis.copy(
+                highAccuracy = stableHa,
+                elliottWave = stableHa.elliottWave ?: effectiveBaseAnalysis.elliottWave
+            ).also {
                 recordAnalysisRiskInputs(it)
             }
         }

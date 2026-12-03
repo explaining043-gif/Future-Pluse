@@ -822,7 +822,8 @@ fun BotConfigScreen(
                     config.showBollinger,
                     config.showSupportResistance,
                     config.showTradePlan,
-                    config.showVolume
+                    config.showVolume,
+                    config.showElliottWave
                 ).count { it }
 
                 Surface(
@@ -869,6 +870,10 @@ fun BotConfigScreen(
                         HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 6.dp))
                         OverlayToggleRow("Volume Histogram", config.showVolume, "overlay_volume_switch") { checked ->
                             onUpdateConfig { it.copy(showVolume = checked) }
+                        }
+                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 6.dp))
+                        OverlayToggleRow("Elliott Wave Structure & Fibs", config.showElliottWave, "overlay_elliott_wave_switch") { checked ->
+                            onUpdateConfig { it.copy(showElliottWave = checked) }
                         }
                     }
                 }

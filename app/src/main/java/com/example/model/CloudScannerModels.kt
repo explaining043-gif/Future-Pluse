@@ -52,6 +52,32 @@ data class CloudTimeframeSummaryDto(
     @Json(name = "snapshots") val snapshots: Map<String, CloudTfSnapshotDto>? = null
 )
 
+data class CloudElliottWaveSummaryDto(
+    @Json(name = "pattern") val pattern: String? = null,
+    @Json(name = "direction") val direction: String? = null,
+    @Json(name = "degree") val degree: String? = null,
+    @Json(name = "current_wave") val currentWave: String? = null,
+    @Json(name = "validity") val validity: String? = null,
+    @Json(name = "wave_quality_score") val waveQualityScore: Int? = null,
+    @Json(name = "invalidation_price") val invalidationPrice: Double? = null,
+    @Json(name = "mtf_alignment") val mtfAlignment: String? = null,
+    @Json(name = "reversal_state") val reversalState: String? = null,
+    @Json(name = "primary_summary") val primarySummary: String? = null,
+    @Json(name = "alt_summary") val altSummary: String? = null
+)
+
+data class CloudElliottWaveAiInsightDto(
+    @Json(name = "model_used") val modelUsed: String? = null,
+    @Json(name = "narrative_summary") val narrativeSummary: String? = null,
+    @Json(name = "primary_vs_alt_reasoning") val primaryVsAltReasoning: String? = null,
+    @Json(name = "invalidation_explanation") val invalidationExplanation: String? = null,
+    @Json(name = "risk_caution") val riskCaution: String? = null,
+    @Json(name = "ai_bias_note") val aiBiasNote: String? = null,
+    @Json(name = "cache_hit") val cacheHit: Boolean? = null,
+    @Json(name = "is_fallback") val isFallback: Boolean? = null,
+    @Json(name = "generated_at_ms") val generatedAtMs: Long? = null
+)
+
 data class CloudTradingSignalDto(
     @Json(name = "signal_id") val signalId: String,
     @Json(name = "symbol") val symbol: String,
@@ -74,6 +100,8 @@ data class CloudTradingSignalDto(
     @Json(name = "invalidation_condition") val invalidationCondition: String? = null,
     @Json(name = "score_summary") val scoreSummary: String? = null,
     @Json(name = "timeframe_summary") val timeframeSummary: CloudTimeframeSummaryDto? = null,
+    @Json(name = "elliott_wave_summary") val elliottWaveSummary: CloudElliottWaveSummaryDto? = null,
+    @Json(name = "elliott_ai_insight") val elliottAiInsight: CloudElliottWaveAiInsightDto? = null,
     @Json(name = "candle_confirmation_time_ms") val candleConfirmationTimeMs: Long = 0L,
     @Json(name = "expires_at_ms") val expiresAtMs: Long = 0L,
     @Json(name = "created_at") val createdAt: String,

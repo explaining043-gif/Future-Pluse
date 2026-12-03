@@ -1,0 +1,13 @@
+project_id = "lfvwimnopnjprtexdsga"
+
+[functions.scanner-dispatcher]
+verify_jwt = false
+
+[functions.scanner-worker]
+verify_jwt = false
+
+[functions.fcm-notifier]
+verify_jwt = false
+
+[functions.elliott-ai-analyzer]
+verify_jwt = false

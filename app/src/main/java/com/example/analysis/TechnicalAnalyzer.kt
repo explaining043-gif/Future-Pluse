@@ -1,5 +1,6 @@
 package com.example.analysis
 
+import com.example.analysis.elliott.ElliottWaveStructureEngine
 import com.example.model.AnalysisFactor
 import com.example.model.BotConfig
 import com.example.model.CalibrationBucket
@@ -467,7 +468,16 @@ object TechnicalAnalyzer {
             calibrationStatus = calibrationStatus,
             confirmedClosedCandleTimeMillis = closedTime,
             droppedUnclosedCandle = droppedUnclosedCandle,
-            feedWarning = feedWarning
+            feedWarning = feedWarning,
+            elliottWave = if (config.analysisMode == com.example.model.AnalysisMode.STANDARD) {
+                ElliottWaveStructureEngine.analyze(
+                    symbol = symbol,
+                    entryTimeframe = timeframe,
+                    candlesByTimeframe = mapOf(timeframe to closedCandles),
+                    nowMillis = nowMillis,
+                    allowStaleHistorical = allowStaleHistorical
+                )
+            } else null
         )
     }
 

@@ -121,6 +121,8 @@ export interface SetupScoringInput {
     trendlineBreakDescription?: string | null;
     confirmationConflicts?: string[];
     scoreThreshold?: number;
+    waveConfluenceAdjustment?: number;
+    waveBlocksSignal?: boolean;
 }
 
 export interface SetupScoringResult {
@@ -262,7 +264,9 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
         hasTrendlineBreakStructure = hasTrendlineBreakAligned,
         trendlineBreakDescription = null,
         confirmationConflicts = [],
-        scoreThreshold = 80
+        scoreThreshold = 80,
+        waveConfluenceAdjustment = 0,
+        waveBlocksSignal = false
     } = input;
 
     const { triggerType, detail: triggerDetail } = resolveEntryTrigger(
@@ -384,6 +388,8 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
         (p.state === PatternState.CONFIRMED_BREAKOUT || p.state === PatternState.RETESTING_BREAKOUT)
     ) ?? null;
     const alignedCandle = patternReport.candlestickPatterns.find(p => p.isBullish === !isShort) ?? null;
+    const waveAdj = Math.max(-8, Math.min(6, Math.round(waveConfluenceAdjustment)));
+    const waveCatBoost = waveAdj > 0 ? waveAdj : 0;
     let cat5Pattern = 3;
     if (confirmedChart && alignedCandle) cat5Pattern = 10;
     else if (confirmedChart) cat5Pattern = 9;
@@ -392,6 +398,7 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     else if (entryPa.candlePattern !== CandlePatternType.NONE) cat5Pattern = 6;
     else if (hasBreakoutOrRetest) cat5Pattern = 6;
     else if (patternReport.chartPatterns.some(p => p.directionIsShort === isShort)) cat5Pattern = 5;
+    cat5Pattern = Math.max(0, Math.min(10, cat5Pattern + waveCatBoost));
 
     // 6. Momentum Confirmation (0..10 pts)
     let macdPts = 0;
@@ -464,6 +471,9 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     if (failedBreakout?.latestEvent && failedBreakout.latestEvent.ageBars <= 4 && !patternReport.primaryConfirmedPattern) {
         penalties.push({ code: "RECENT_FAKEOUT", pointsDeducted: 6, reason: "Recent failed breakout whip within 4 bars" });
     }
+    if (waveAdj < 0) {
+        penalties.push({ code: "ELLIOTT_HEADWIND", pointsDeducted: Math.min(8, Math.abs(waveAdj)), reason: "Opposing Elliott wave context" });
+    }
 
     const totalPenalty = Math.max(0, Math.min(35, penalties.reduce((sum, p) => sum + p.pointsDeducted, 0)));
     const finalScore = Math.max(0, Math.min(100, rawScore - totalPenalty));
@@ -479,6 +489,7 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     if (!obstacleAssessment.passed) hardRejections.push(HardRejectionReason.OPPOSING_OBSTACLE_WALL);
     if (
         reversalInvalidated ||
+        waveBlocksSignal ||
         (!isShort && failedBreakout?.hasActiveBullTrap) ||
         (isShort && failedBreakout?.hasActiveBearTrap) ||
         confirmationConflicts.some((c) => !c.startsWith("Multi-Timeframe"))

@@ -486,7 +486,12 @@ fun FuturesPulseApp(
                             },
                             onTogglePauseTrackedTrade = viewModel::togglePauseTrackedTrade,
                             onCloseTrackedTradeManually = viewModel::closeTrackedTradeManually,
-                            onDeleteTrackedTrade = viewModel::deleteTrackedTrade
+                            onDeleteTrackedTrade = viewModel::deleteTrackedTrade,
+                            onToggleElliottWave = {
+                                viewModel.updateBotSettings { cfg ->
+                                    cfg.copy(showElliottWave = !cfg.showElliottWave)
+                                }
+                            }
                         )
 
                         BotDestination.TRADES -> TradesDashboardScreen(

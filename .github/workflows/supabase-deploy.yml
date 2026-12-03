@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - 'supabase/**'
+      - 'scripts/push_migrations_via_api.mjs'
       - '.github/workflows/supabase-deploy.yml'
 
 permissions:
@@ -20,6 +21,11 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
 
       - name: Check Supabase Access Token
         id: check_token
@@ -44,7 +50,7 @@ jobs:
         with:
           version: latest
 
-      - name: Link Supabase Project & Push Migrations
+      - name: Push Database Migrations (CLI or Management API Fallback)
         if: steps.check_token.outputs.has_token == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -53,22 +59,28 @@ jobs:
         run: |
           PROJECT_REF="${SUPABASE_PROJECT_REF:-lfvwimnopnjprtexdsga}"
           supabase link --project-ref "${PROJECT_REF}" --skip-pooler --yes
+
           if [ -n "${SUPABASE_DB_PASSWORD}" ]; then
-            supabase db push --remote="${PROJECT_REF}" --password "${SUPABASE_DB_PASSWORD}" --include-all --yes
+            echo "Attempting supabase db push using SUPABASE_DB_PASSWORD..."
+            if supabase db push --remote="${PROJECT_REF}" --password "${SUPABASE_DB_PASSWORD}" --include-all --yes; then
+              echo "supabase db push succeeded."
+              exit 0
+            fi
+            echo "::warning::supabase db push failed (e.g., invalid/outdated SUPABASE_DB_PASSWORD). Falling back to Supabase Management API using SUPABASE_ACCESS_TOKEN..."
           else
-            supabase db push --remote="${PROJECT_REF}" --include-all --yes
+            echo "SUPABASE_DB_PASSWORD secret not set; pushing migrations via Supabase Management API using SUPABASE_ACCESS_TOKEN..."
           fi
+
+          node scripts/push_migrations_via_api.mjs
 
       - name: Sync Edge Function GEMINI_API_KEY Secret (If Configured)
         if: steps.check_token.outputs.has_token == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
         run: |
-          PROJECT_REF="${SUPABASE_PROJECT_REF:-lfvwimnopnjprtexdsga}"
           if [ -n "${GEMINI_API_KEY}" ]; then
-            supabase secrets set --remote="${PROJECT_REF}" "GEMINI_API_KEY=${GEMINI_API_KEY}" --yes
+            supabase secrets set "GEMINI_API_KEY=${GEMINI_API_KEY}" --yes
             echo "Synced GEMINI_API_KEY secret to Supabase Edge Functions."
           else
             echo "::warning::GitHub Secret GEMINI_API_KEY is not set; deterministic Elliott Wave insight fallback remains active."
@@ -78,7 +90,5 @@ jobs:
         if: steps.check_token.outputs.has_token == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
         run: |
-          PROJECT_REF="${SUPABASE_PROJECT_REF:-lfvwimnopnjprtexdsga}"
-          supabase functions deploy scanner-dispatcher scanner-worker fcm-notifier elliott-ai-analyzer --remote="${PROJECT_REF}" --no-verify-jwt --use-api --yes
+          supabase functions deploy scanner-dispatcher scanner-worker fcm-notifier elliott-ai-analyzer --no-verify-jwt --use-api --yes

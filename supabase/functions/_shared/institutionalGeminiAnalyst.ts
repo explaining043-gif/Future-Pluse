@@ -73,8 +73,8 @@ export interface InstitutionalAiReviewOutcome {
     errorDetail: string | null;
 }
 
-const DEFAULT_MODEL = "gemini-2.5-flash";
-const DEFAULT_FALLBACK_MODEL = "gemini-2.5-flash-lite";
+const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_FALLBACK_MODEL = "gemini-4-hydrogen";
 
 // Per-isolate circuit breaker for 429 rate limits and consecutive outages
 let circuitOpenUntilMs = 0;
@@ -535,15 +535,18 @@ export async function analyzeCandidateWithInstitutionalGemini(params: {
     // Step 5: Execute bounded-concurrency Gemini request with timeout, 404 fallback, 429 cooldown & retry backoff
     const fetchImpl = params.fetchFn ?? fetch;
     const promptText = buildInstitutionalGeminiPrompt(snapshot);
-    const requestBody = {
+    const buildRequestBody = (modelName: string) => ({
         contents: [{ role: "user", parts: [{ text: promptText }] }],
         generationConfig: {
             temperature: 0.15,
-            maxOutputTokens: 1100,
+            maxOutputTokens: 4096,
             responseMimeType: "application/json",
-            responseSchema: INSTITUTIONAL_GEMINI_RESPONSE_SCHEMA
+            responseSchema: INSTITUTIONAL_GEMINI_RESPONSE_SCHEMA,
+            thinkingConfig: {
+                thinkingLevel: modelName.toLowerCase().includes("flash-lite") ? "MINIMAL" : "LOW"
+            }
         }
-    };
+    });
 
     const modelsToTry = cfg.model === cfg.fallbackModel ? [cfg.model] : [cfg.model, cfg.fallbackModel];
     let networkRequestDispatched = false;
@@ -571,7 +574,7 @@ export async function analyzeCandidateWithInstitutionalGemini(params: {
                                     "Content-Type": "application/json",
                                     "x-goog-api-key": apiKey.trim()
                                 },
-                                body: JSON.stringify(requestBody),
+                                body: JSON.stringify(buildRequestBody(model)),
                                 signal: AbortSignal.timeout(cfg.requestTimeoutMs)
                             }
                         );

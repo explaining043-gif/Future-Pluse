@@ -98,9 +98,9 @@ object SignalNotificationHelper {
             val dir = resolveSignalDirection(directionName)
             if (dir == SignalDirection.NEUTRAL) return false
             val decisionUpper = aiDecision?.trim()?.uppercase().orEmpty()
-            val statusUpper = aiStatus?.trim()?.uppercase().orEmpty()
+            val statusUpper = aiStatus?.trim()?.uppercase()?.replace('_', ' ').orEmpty()
             if (decisionUpper in setOf("WAIT", "REJECT", "INSUFFICIENT_DATA") &&
-                statusUpper !in setOf("AI UNAVAILABLE", "AI NOT REVIEWED")
+                statusUpper !in setOf("", "AI UNAVAILABLE", "AI NOT REVIEWED")
             ) {
                 return false
             }

@@ -39,8 +39,8 @@ export interface ElliottAiCacheRepo {
     }): Promise<void>;
 }
 
-const DEFAULT_PRIMARY_MODEL = "gemini-2.5-flash";
-const DEFAULT_FALLBACK_MODEL = "gemini-2.5-flash-lite";
+const DEFAULT_PRIMARY_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_FALLBACK_MODEL = "gemini-4-hydrogen";
 const CACHE_TTL_MINUTES = 60;
 
 // In-isolate circuit breaker state when free-tier RPM/RPD quota returns 429
@@ -230,7 +230,7 @@ export async function analyzeElliottCandidateWithGemini(
         "Explain the provided mathematically verified wave count concisely. " +
         "NEVER fabricate prices, NEVER override hard invalidation rules, and NEVER claim wave score equals win probability.";
 
-    const requestBody = {
+    const buildRequestBody = (modelName: string) => ({
         contents: [
             {
                 role: "user",
@@ -241,7 +241,7 @@ export async function analyzeElliottCandidateWithGemini(
         ],
         generationConfig: {
             temperature: 0.2,
-            maxOutputTokens: 420,
+            maxOutputTokens: 2048,
             responseMimeType: "application/json",
             responseSchema: {
                 type: "OBJECT",
@@ -259,9 +259,12 @@ export async function analyzeElliottCandidateWithGemini(
                     "risk_caution",
                     "ai_bias_note"
                 ]
+            },
+            thinkingConfig: {
+                thinkingLevel: modelName.toLowerCase().includes("flash-lite") ? "MINIMAL" : "LOW"
             }
         }
-    };
+    });
 
     const modelsToTry = primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel];
 
@@ -275,7 +278,7 @@ export async function analyzeElliottCandidateWithGemini(
                         "Content-Type": "application/json",
                         "x-goog-api-key": apiKey.trim()
                     },
-                    body: JSON.stringify(requestBody),
+                    body: JSON.stringify(buildRequestBody(model)),
                     signal: AbortSignal.timeout(timeoutMs)
                 }
             );

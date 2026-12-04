@@ -34,7 +34,7 @@ class CloudSignalSyncWorker(
             val state = auth.authStateFlow.first()
             val token = auth.getValidAccessToken()
             FcmTokenRepository(applicationContext).fetchAndSyncCurrentToken(
-                notificationsEnabled = SignalNotificationHelper.hasNotificationPermission(applicationContext),
+                notificationsEnabled = SignalNotificationHelper.areNotificationsAllowed(applicationContext),
                 userId = state.userId,
                 userAccessToken = token
             )

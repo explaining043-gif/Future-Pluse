@@ -31,18 +31,24 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +58,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -68,6 +76,7 @@ import com.example.ui.theme.BinanceGold
 import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.CardShape
 import com.example.ui.theme.InfoCyan
+import com.example.ui.theme.TileShape
 import com.example.ui.theme.MonoCaption
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.PillShape
@@ -874,6 +883,125 @@ fun BotConfigScreen(
                         HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 6.dp))
                         OverlayToggleRow("Elliott Wave Structure & Fibs", config.showElliottWave, "overlay_elliott_wave_switch") { checked ->
                             onUpdateConfig { it.copy(showElliottWave = checked) }
+                        }
+                    }
+                }
+            }
+
+            // 4b. Exchange & Auto Trading Card (Bybit / Binance Testnet API & Auto-execution)
+            item(key = "exchange_auto_trading_card", contentType = "config_card") {
+                var apiKeyInput by remember(config.exchangeApiKey) { mutableStateOf(config.exchangeApiKey) }
+                var apiSecretInput by remember(config.exchangeApiSecret) { mutableStateOf(config.exchangeApiSecret) }
+                var apiSecretVisible by remember { mutableStateOf(false) }
+
+                Surface(
+                    color = TerminalSurface,
+                    border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.45f)),
+                    shape = CardShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Exchange & Auto Trading API",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            V2Badge(
+                                text = config.exchangeType,
+                                fgColor = BinanceGold
+                            )
+                        }
+                        Text(
+                            text = "Connect Bybit Demo/Testnet or Binance Futures to auto-execute confirmed institutional signals.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                            color = TextSecondary
+                        )
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("BYBIT_DEMO", "BINANCE_DEMO", "BYBIT_LIVE").forEach { exType ->
+                                val selected = config.exchangeType == exType
+                                Surface(
+                                    color = if (selected) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
+                                    border = BorderStroke(1.dp, if (selected) BinanceGold else TerminalBorder),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onUpdateConfig { it.copy(exchangeType = exType) } }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                        Text(
+                                            text = exType.replace("_", " "),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                                            color = if (selected) BinanceGold else TextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = {
+                                apiKeyInput = it
+                                onUpdateConfig { cfg -> cfg.copy(exchangeApiKey = it) }
+                            },
+                            label = { Text("Exchange API Key", maxLines = 1) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = BinanceGold,
+                                unfocusedBorderColor = TerminalBorder,
+                                focusedContainerColor = TerminalSurfaceHigh,
+                                unfocusedContainerColor = TerminalSurfaceHigh,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            ),
+                            shape = TileShape,
+                            modifier = Modifier.fillMaxWidth().testTag("exchange_api_key_input")
+                        )
+
+                        OutlinedTextField(
+                            value = apiSecretInput,
+                            onValueChange = {
+                                apiSecretInput = it
+                                onUpdateConfig { cfg -> cfg.copy(exchangeApiSecret = it) }
+                            },
+                            label = { Text("Exchange API Secret", maxLines = 1) },
+                            singleLine = true,
+                            visualTransformation = if (apiSecretVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { apiSecretVisible = !apiSecretVisible }) {
+                                    Icon(
+                                        imageVector = if (apiSecretVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = "Toggle API secret visibility",
+                                        tint = TextSecondary
+                                    )
+                                }
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = BinanceGold,
+                                unfocusedBorderColor = TerminalBorder,
+                                focusedContainerColor = TerminalSurfaceHigh,
+                                unfocusedContainerColor = TerminalSurfaceHigh,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            ),
+                            shape = TileShape,
+                            modifier = Modifier.fillMaxWidth().testTag("exchange_api_secret_input")
+                        )
+
+                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+
+                        OverlayToggleRow(
+                            label = "Auto-Execute Confirmed Signals",
+                            checked = config.autoTradingEnabled,
+                            testTag = "auto_trading_enabled_switch"
+                        ) { enabled ->
+                            onUpdateConfig { it.copy(autoTradingEnabled = enabled) }
                         }
                     }
                 }

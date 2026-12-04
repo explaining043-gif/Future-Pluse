@@ -260,7 +260,12 @@ data class BotConfig(
     val partialTpEnabled: Boolean = true,
     val tp1AllocationPct: Double = 40.0,
     val tp2AllocationPct: Double = 40.0,
-    val tp3AllocationPct: Double = 20.0
+    val tp3AllocationPct: Double = 20.0,
+    val exchangeType: String = "BYBIT_DEMO",
+    val exchangeApiKey: String = "",
+    val exchangeApiSecret: String = "",
+    val autoTradingEnabled: Boolean = true,
+    val autoTradingTestnet: Boolean = true
 ) {
     companion object {
         val DEFAULT_WATCHLIST = listOf(

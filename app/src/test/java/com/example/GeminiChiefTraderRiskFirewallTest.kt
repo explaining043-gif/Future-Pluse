@@ -82,6 +82,37 @@ class GeminiChiefTraderRiskFirewallTest {
             aiFinalDecision = "TRADE"
         )
         assertTrue(confirmedSignal.isTradeNotificationEligible())
+
+        // 6. Unreviewed 10-gate confirmed signal (AI NOT REVIEWED + WAIT/null) must remain eligible
+        val unreviewedWaitSignal = baseSignal.copy(
+            direction = "CONFIRMED_SHORT",
+            aiDecisionStatus = "AI NOT REVIEWED",
+            aiFinalDecision = "WAIT"
+        )
+        assertTrue(unreviewedWaitSignal.isTradeNotificationEligible())
+
+        val unreviewedNullSignal = baseSignal.copy(
+            direction = "CONFIRM_LONG",
+            aiDecisionStatus = "AI_NOT_REVIEWED",
+            aiFinalDecision = null
+        )
+        assertTrue(unreviewedNullSignal.isTradeNotificationEligible())
+        assertEquals(SignalDirection.STRONG_LONG, unreviewedNullSignal.resolvedDirection())
+
+        // 7. Explicit AI WAIT or underscore WATCHING_ENTRY_ZONE must remain suppressed
+        val aiWaitSignal = baseSignal.copy(
+            direction = "CONFIRMED_LONG",
+            aiDecisionStatus = "AI WAIT",
+            aiFinalDecision = "WAIT"
+        )
+        assertFalse(aiWaitSignal.isTradeNotificationEligible())
+
+        val underscoreWatching = baseSignal.copy(
+            direction = "CONFIRMED_LONG",
+            aiDecisionStatus = "WATCHING_ENTRY_ZONE",
+            aiFinalDecision = "WAIT"
+        )
+        assertFalse(underscoreWatching.isTradeNotificationEligible())
     }
 
     @Test
@@ -119,6 +150,19 @@ class GeminiChiefTraderRiskFirewallTest {
             aiDecision = "TRADE"
         )
         assertTrue(confirmedPayload.isTradeEligible())
+
+        val unreviewedPayload = confirmedPayload.copy(
+            directionName = "CONFIRMED_SHORT",
+            aiStatus = "AI NOT REVIEWED",
+            aiDecision = "WAIT"
+        )
+        assertTrue(unreviewedPayload.isTradeEligible())
+
+        val aiWaitPayload = confirmedPayload.copy(
+            aiStatus = "AI WAIT",
+            aiDecision = "WAIT"
+        )
+        assertFalse(aiWaitPayload.isTradeEligible())
     }
 
     @Test

@@ -1,0 +1,430 @@
+package com.example.analysis
+
+import android.util.Log
+import com.example.model.ChartAnalysis
+import com.example.model.CloudInstitutionalAiSummaryDto
+import com.example.model.CloudInstitutionalMtfAssessmentDto
+import com.example.model.CloudInstitutionalScenarioDto
+import com.example.model.ElliottWaveAiInsight
+import com.example.model.HighAccuracyDecision
+import com.example.model.Timeframe
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import java.util.Locale
+
+private const val TAG = "GeminiInstitutionalAi"
+private const val PRIMARY_MODEL = "gemini-3.5-flash-lite"
+private const val FALLBACK_MODEL = "gemini-4-hydrogen"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded"
+)
+
+data class LiveGeminiAiBriefing(
+    val symbol: String,
+    val timeframe: Timeframe,
+    val candleTimeMillis: Long,
+    val summary: CloudInstitutionalAiSummaryDto,
+    val elliottInsight: ElliottWaveAiInsight,
+    val modelUsed: String,
+    val generatedAtMillis: Long,
+    val entryPrice: Double?,
+    val entryZoneLow: Double?,
+    val entryZoneHigh: Double?,
+    val stopLoss: Double?,
+    val tp1: Double?,
+    val netRrTp1: Double?,
+    val invalidationCondition: String?
+)
+
+sealed interface GeminiAiUiState {
+    data object Idle : GeminiAiUiState
+    data class Loading(val symbol: String, val timeframe: Timeframe) : GeminiAiUiState
+    data class Streaming(val symbol: String, val timeframe: Timeframe, val charsReceived: Int) : GeminiAiUiState
+    data class Success(val briefing: LiveGeminiAiBriefing) : GeminiAiUiState
+    data class Error(val symbol: String, val timeframe: Timeframe, val message: String) : GeminiAiUiState
+}
+
+class GeminiInstitutionalAiClient {
+
+    private val institutionalResponseSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "finalDecision" to Schema.enumeration(
+                    values = listOf("APPROVE", "WAIT", "REJECT"),
+                    description = "Institutional execution decision based on closed-candle structure and R:R."
+                ),
+                "preferredAction" to Schema.enumeration(
+                    values = listOf("EXECUTE_CONFIRMED_SETUP", "WAIT_FOR_CONFIRMATION", "SKIP_TRADE"),
+                    description = "Recommended operator action."
+                ),
+                "marketBias" to Schema.string(description = "Concise bias e.g. BULLISH, BEARISH, or CONFLICTED"),
+                "trendMaturity" to Schema.string(description = "Trend phase e.g. EARLY, MID, LATE, or EXHAUSTED"),
+                "marketRegime" to Schema.string(description = "Regime classification e.g. TRENDING, RANGING, VOLATILE"),
+                "mtfAlignment" to Schema.string(description = "Alignment summary across 1D, 4H, 1H, 15m"),
+                "mtfDaily" to Schema.string(description = "1D bias and key context in <= 10 words"),
+                "mtfFourHour" to Schema.string(description = "4H bias and key context in <= 10 words"),
+                "mtfOneHour" to Schema.string(description = "1H bias and key context in <= 10 words"),
+                "mtfFifteenMinute" to Schema.string(description = "15m structure and momentum in <= 10 words"),
+                "entryTiming" to Schema.string(description = "Entry timing e.g. ENTER_NOW, WAIT_PULLBACK, AVOID_CHASE"),
+                "entryQuality" to Schema.string(description = "Entry quality tier e.g. STRONG, MODERATE, POOR"),
+                "reversalRisk" to Schema.string(description = "Reversal risk level e.g. LOW, ELEVATED, HIGH"),
+                "reversalDirection" to Schema.string(description = "NONE, BULLISH_REVERSAL, or BEARISH_REVERSAL"),
+                "trendExhaustionDetected" to Schema.boolean(description = "True if exhaustion signals are active"),
+                "bullishScenario" to Schema.string(description = "Objective bullish path with key trigger and target"),
+                "bearishScenario" to Schema.string(description = "Objective bearish path with key trigger and target"),
+                "primaryDirection" to Schema.enumeration(listOf("LONG", "SHORT", "NEUTRAL")),
+                "primaryConfirmation" to Schema.string(description = "Exact confirmation trigger for primary scenario"),
+                "primaryInvalidation" to Schema.string(description = "Exact invalidation level/condition for primary scenario"),
+                "alternativeDirection" to Schema.enumeration(listOf("LONG", "SHORT", "NEUTRAL")),
+                "alternativeConfirmation" to Schema.string(description = "Exact confirmation trigger for alternative scenario"),
+                "alternativeInvalidation" to Schema.string(description = "Exact invalidation level/condition for alternative scenario"),
+                "counterArgument" to Schema.string(description = "Strongest opposing evidence against the primary setup"),
+                "reasoning" to Schema.string(description = "Concise institutional desk synthesis referencing metrics"),
+                "elliottNarrative" to Schema.string(description = "Elliott Wave primary count interpretation"),
+                "elliottPrimaryVsAlt" to Schema.string(description = "Comparison of primary wave count vs alternative count"),
+                "elliottInvalidationNote" to Schema.string(description = "Closed-candle Elliott invalidation price rule"),
+                "elliottRiskCaution" to Schema.string(description = "Key wave risk note without claiming win probability"),
+                "elliottBiasNote" to Schema.string(description = "Short MTF wave bias tag"),
+                "reasonCodes" to Schema.array(
+                    items = Schema.string(),
+                    description = "2 to 5 uppercase diagnostic codes e.g. MTF_ALIGNED"
+                )
+            ),
+            optionalProperties = listOf("reasonCodes")
+        )
+    }
+
+    private val analystSystemInstruction by lazy {
+        content {
+            text(
+                "You are the Chief Institutional Crypto Futures Analyst for FuturesPulse. " +
+                    "Analyze closed-candle Binance USDT-M perpetual data, MTF alignment, Smart Entry Timing, " +
+                    "reversal risk, and Elliott Wave counts. " +
+                    "Never invent prices not grounded in the provided data, never override deterministic SL/invalidation rules, " +
+                    "and never claim Wave Quality Score or confluence equals win probability. " +
+                    "Keep every field concise, concrete, and under 2 sentences."
+            )
+        }
+    }
+
+    private fun buildModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            systemInstruction = analystSystemInstruction,
+            generationConfig = generationConfig {
+                temperature = 0.2f
+                responseMimeType = "application/json"
+                responseSchema = institutionalResponseSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private val primaryModel by lazy {
+        // Lowest-cost / lowest-latency Flash-Lite primary model with MINIMAL thinking.
+        buildModel(PRIMARY_MODEL, ThinkingLevel.MINIMAL)
+    }
+
+    private val fallbackModel by lazy {
+        // gemini-4-hydrogen rejects MINIMAL thinking with HTTP 400; LOW minimizes latency safely.
+        buildModel(FALLBACK_MODEL, ThinkingLevel.LOW)
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase(Locale.US)
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        block: suspend (model: GenerativeModel, modelName: String) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel, PRIMARY_MODEL) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back to $FALLBACK_MODEL", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary model hit transient failure; falling back to $FALLBACK_MODEL", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel, FALLBACK_MODEL) }
+    }
+
+    suspend fun analyzeChart(
+        analysis: ChartAnalysis,
+        onStreamingChars: (Int) -> Unit = {}
+    ): LiveGeminiAiBriefing {
+        val prompt = buildCompactPrompt(analysis)
+        val (jsonString, usedModel) = runWithFallback { model, modelName ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onStreamingChars(buffer.length)
+                }
+            }
+            buffer.toString() to modelName
+        }
+
+        if (jsonString.isBlank()) {
+            throw IllegalStateException("Gemini AI returned an empty response.")
+        }
+
+        val nowMs = System.currentTimeMillis()
+        return parseBriefingJson(
+            rawJson = jsonString,
+            analysis = analysis,
+            modelUsed = usedModel,
+            nowMs = nowMs
+        )
+    }
+
+    private fun parseBriefingJson(
+        rawJson: String,
+        analysis: ChartAnalysis,
+        modelUsed: String,
+        nowMs: Long
+    ): LiveGeminiAiBriefing {
+        val obj = JSONObject(rawJson)
+        val ha = analysis.highAccuracy
+        val ew = ha?.elliottWave ?: analysis.elliottWave
+        val plan = ha?.netTradePlan
+        val stdPlan = analysis.tradePlan
+
+        val finalDecision = obj.optString("finalDecision", "WAIT").uppercase(Locale.US)
+        val preferredAction = obj.optString("preferredAction", "WAIT_FOR_CONFIRMATION").uppercase(Locale.US)
+        val marketBias = obj.optString("marketBias", analysis.direction.label)
+        val trendMaturity = obj.optString("trendMaturity", "MID")
+        val marketRegime = obj.optString("marketRegime", analysis.marketRegime)
+        val mtfAlignment = obj.optString("mtfAlignment", "MIXED")
+        val entryTiming = obj.optString("entryTiming", "WAIT_PULLBACK")
+        val entryQuality = obj.optString("entryQuality", "MODERATE")
+        val reversalRisk = obj.optString("reversalRisk", "LOW")
+        val reversalDirection = obj.optString("reversalDirection", "NONE")
+        val trendExhaustion = obj.optBoolean("trendExhaustionDetected", false)
+        val bullishScenario = obj.optString("bullishScenario", "")
+        val bearishScenario = obj.optString("bearishScenario", "")
+        val primaryDir = obj.optString("primaryDirection", "NEUTRAL")
+        val primaryConf = obj.optString("primaryConfirmation", "")
+        val primaryInv = obj.optString("primaryInvalidation", "")
+        val altDir = obj.optString("alternativeDirection", "NEUTRAL")
+        val altConf = obj.optString("alternativeConfirmation", "")
+        val altInv = obj.optString("alternativeInvalidation", "")
+        val counterArgument = obj.optString("counterArgument", "")
+        val reasoning = obj.optString("reasoning", "")
+
+        val reasonCodesArr = obj.optJSONArray("reasonCodes")
+        val reasonCodes = if (reasonCodesArr != null) {
+            (0 until reasonCodesArr.length()).mapNotNull { idx ->
+                reasonCodesArr.optString(idx).takeIf { it.isNotBlank() }
+            }
+        } else {
+            emptyList()
+        }
+
+        val displayStatus = when {
+            finalDecision == "APPROVE" && ha?.decision == HighAccuracyDecision.CONFIRMED_LONG -> "CONFIRMED LONG"
+            finalDecision == "APPROVE" && ha?.decision == HighAccuracyDecision.CONFIRMED_SHORT -> "CONFIRMED SHORT"
+            finalDecision == "APPROVE" -> "AI APPROVED"
+            finalDecision == "REJECT" -> "AI REJECTED"
+            else -> "AI WAITING"
+        }
+
+        val quantStatus = if (ha != null) {
+            "${ha.decision.name} (${ha.confluenceScore}/${ha.scoreThreshold})"
+        } else {
+            "${analysis.direction.name} (${analysis.confidencePct}%)"
+        }
+
+        val summary = CloudInstitutionalAiSummaryDto(
+            symbol = analysis.symbol,
+            aiExecutionStatus = "GEMINI_COMPLETED",
+            quantitativeStatus = quantStatus,
+            aiDisplayStatus = displayStatus,
+            finalDecision = finalDecision,
+            geminiDecision = finalDecision,
+            marketBias = marketBias,
+            trendMaturity = trendMaturity,
+            marketRegime = marketRegime,
+            mtfAlignment = mtfAlignment,
+            mtfAssessment = CloudInstitutionalMtfAssessmentDto(
+                daily = obj.optString("mtfDaily").takeIf { it.isNotBlank() },
+                fourHour = obj.optString("mtfFourHour").takeIf { it.isNotBlank() },
+                oneHour = obj.optString("mtfOneHour").takeIf { it.isNotBlank() },
+                fifteenMinute = obj.optString("mtfFifteenMinute").takeIf { it.isNotBlank() }
+            ),
+            entryTiming = entryTiming,
+            entryQuality = entryQuality,
+            preferredAction = preferredAction,
+            reversalRisk = reversalRisk,
+            reversalDirection = reversalDirection,
+            trendExhaustionDetected = trendExhaustion,
+            bullishScenario = bullishScenario,
+            bearishScenario = bearishScenario,
+            primaryScenario = CloudInstitutionalScenarioDto(
+                direction = primaryDir,
+                confirmation = primaryConf,
+                invalidation = primaryInv
+            ),
+            alternativeScenario = CloudInstitutionalScenarioDto(
+                direction = altDir,
+                confirmation = altConf,
+                invalidation = altInv
+            ),
+            counterArgument = counterArgument,
+            reasoning = reasoning,
+            reasonCodes = reasonCodes,
+            modelUsed = modelUsed,
+            promptVersion = "firebase-ai-live-v1",
+            cacheHit = false,
+            analyzedAtMs = nowMs
+        )
+
+        val elliottInsight = ElliottWaveAiInsight(
+            preferredCountId = ew?.primaryCount?.id,
+            marketContextAlignment = obj.optString("elliottNarrative").ifBlank { reasoning },
+            alternativeCountRisk = obj.optString("elliottPrimaryVsAlt").ifBlank { counterArgument },
+            invalidationRiskNote = obj.optString("elliottInvalidationNote").ifBlank { primaryInv },
+            confirmationTrigger = primaryConf,
+            uncertaintyExplanation = obj.optString("elliottRiskCaution"),
+            confidenceAdjustmentNote = obj.optString("elliottBiasNote"),
+            modelUsed = modelUsed,
+            generatedAtMillis = nowMs,
+            fromCache = false,
+            isFallback = modelUsed == FALLBACK_MODEL
+        )
+
+        return LiveGeminiAiBriefing(
+            symbol = analysis.symbol,
+            timeframe = analysis.timeframe,
+            candleTimeMillis = analysis.confirmedClosedCandleTimeMillis,
+            summary = summary,
+            elliottInsight = elliottInsight,
+            modelUsed = modelUsed,
+            generatedAtMillis = nowMs,
+            entryPrice = plan?.entryPrice ?: stdPlan?.entryPrice ?: analysis.ticker.lastPrice,
+            entryZoneLow = plan?.entryZoneLow,
+            entryZoneHigh = plan?.entryZoneHigh,
+            stopLoss = plan?.stopLoss ?: stdPlan?.stopLoss,
+            tp1 = plan?.takeProfit1 ?: stdPlan?.takeProfit1,
+            netRrTp1 = plan?.netRiskRewardTp1 ?: stdPlan?.netRiskRewardTp1,
+            invalidationCondition = plan?.invalidationCondition ?: primaryInv.takeIf { it.isNotBlank() }
+        )
+    }
+
+    private fun buildCompactPrompt(analysis: ChartAnalysis): String {
+        val ha = analysis.highAccuracy
+        val inst = ha?.institutionalAnalysis
+        val ew = ha?.elliottWave ?: analysis.elliottWave
+        val plan = ha?.netTradePlan
+        val stdPlan = analysis.tradePlan
+
+        return buildString {
+            appendLine("Analyze this Binance USD-M Perpetual live setup and return strict JSON:")
+            appendLine("Symbol: ${analysis.symbol} | EntryTF: ${analysis.timeframe.code} | Last: ${fmt(analysis.ticker.lastPrice)} | Mark: ${fmt(analysis.ticker.markPrice ?: analysis.ticker.lastPrice)}")
+            appendLine("24h Change: ${fmt2(analysis.ticker.priceChangePercent24h)}% | Funding: ${analysis.ticker.fundingRate?.let { fmt4(it * 100) + "%" } ?: "N/A"} | Regime: ${analysis.marketRegime}")
+            appendLine("Closed-Bar TA: RSI14=${fmt2(analysis.latestRsi)}, MACD_Hist=${fmt4(analysis.latestMacdHist)}, ATR14=${fmt(analysis.latestAtr)}, VolRatio=${fmt2(ha?.volumeRatio ?: analysis.volumeRatio)}x, BBWidth=${fmt2(ha?.bbWidthPct ?: analysis.bbWidthPct)}%")
+            if (analysis.supportLevels.isNotEmpty() || analysis.resistanceLevels.isNotEmpty()) {
+                appendLine("S/R: Supports=${analysis.supportLevels.take(3).joinToString(",") { fmt(it) }} | Resistances=${analysis.resistanceLevels.take(3).joinToString(",") { fmt(it) }}")
+            }
+
+            if (ha != null) {
+                appendLine("HighAccuracy Verdict: ${ha.decision.name} | State=${ha.signalState.name} | Score=${ha.confluenceScore}/${ha.scoreThreshold} (${ha.signalQuality.label}) | ADX14=${fmt2(ha.adx14)}")
+                val failedGates = ha.gates.filter { !it.passed }.joinToString("; ") { "G${it.gateNumber}:${it.name}(${it.reason})" }
+                if (failedGates.isNotBlank()) {
+                    appendLine("Blocked Gates: $failedGates")
+                }
+                if (ha.mtfStatuses.isNotEmpty()) {
+                    val mtfLine = ha.mtfStatuses.entries.joinToString(" | ") { (tf, st) ->
+                        "${tf.code}:${st.trend.name}(RSI=${fmt2(st.rsi14)},ADX=${fmt2(st.adx14)},MS=${st.marketStructure.name})"
+                    }
+                    appendLine("MTF Snapshot: $mtfLine")
+                }
+            } else {
+                appendLine("Standard Verdict: ${analysis.direction.name} | Confidence=${analysis.confidencePct}% | Confluence=${analysis.confluenceScore}")
+            }
+
+            inst?.smartEntryTiming?.let { timing ->
+                val zoneText = if (timing.suggestedEntryZoneLower != null && timing.suggestedEntryZoneUpper != null) {
+                    "[${fmt(timing.suggestedEntryZoneLower)}-${fmt(timing.suggestedEntryZoneUpper)}]"
+                } else {
+                    "N/A"
+                }
+                val distEma = timing.distanceFromEma21Atr?.let { "${fmt2(it)}ATR" } ?: "N/A"
+                appendLine("SmartEntry: ${timing.timingState.name} | Quality=${timing.entryQualityScore}/100 (${timing.qualityRatingLabel}) | DistEMA21=$distEma | Extended=${timing.isOverextended} | Zone=$zoneText")
+            }
+            inst?.trendReversal?.let { rev ->
+                appendLine("ReversalDetector: State=${rev.lifecycleState.name} | RiskScore=${rev.reversalRiskScore}/100 | Dir=${rev.reversalDirection.name} | Reason=${rev.summary}")
+            }
+
+            if (plan != null) {
+                appendLine("TradePlan: Dir=${plan.direction.name}, Entry=${fmt(plan.entryPrice)}, SL=${fmt(plan.stopLoss)}, TP1=${fmt(plan.takeProfit1)}, TP2=${fmt(plan.takeProfit2)}, TP3=${fmt(plan.takeProfit3)}, NetRR_TP1=${fmt2(plan.netRiskRewardTp1)}R")
+            } else if (stdPlan != null) {
+                appendLine("TradePlan: Dir=${stdPlan.direction.name}, Entry=${fmt(stdPlan.entryPrice)}, SL=${fmt(stdPlan.stopLoss)}, TP1=${fmt(stdPlan.takeProfit1)}, TP2=${fmt(stdPlan.takeProfit2)}, NetRR=${fmt2(stdPlan.riskRewardRatio)}R")
+            }
+
+            ew?.primaryCount?.let { pc ->
+                appendLine("ElliottWave Primary: ${pc.patternType.name} | Dir=${pc.direction.name} | Wave=${pc.currentWaveLabel} | Validity=${pc.validityState.name} | WaveScore=${pc.waveScore}/100 | Inval=${fmt(pc.invalidationLevel)}")
+                val alt = ew.alternativeCounts.firstOrNull()
+                if (alt != null) {
+                    appendLine("ElliottWave Alt1: ${alt.patternType.name} | Dir=${alt.direction.name} | Wave=${alt.currentWaveLabel} | Score=${alt.waveScore}/100")
+                }
+                appendLine("Elliott MTF Alignment: ${ew.mtfAlignment.overallWaveBias.name} (${ew.mtfAlignment.alignmentScore}/100) | Conflicts=${ew.mtfAlignment.conflicts.take(2).joinToString("; ")}")
+            }
+        }
+    }
+
+    private fun fmt(v: Double): String = when {
+        v >= 1000.0 -> String.format(Locale.US, "%.2f", v)
+        v >= 1.0 -> String.format(Locale.US, "%.4f", v)
+        else -> String.format(Locale.US, "%.6f", v)
+    }
+
+    private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)
+    private fun fmt4(v: Double): String = String.format(Locale.US, "%.4f", v)
+}

@@ -18,9 +18,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -38,19 +44,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.analysis.GeminiAiUiState
+import com.example.analysis.LiveGeminiAiBriefing
 import com.example.model.CloudInstitutionalAiSummaryDto
 import com.example.model.CloudTradingSignalDto
+import com.example.model.Timeframe
 import com.example.ui.theme.BearCrimson
 import com.example.ui.theme.BearCrimsonContainer
 import com.example.ui.theme.BinanceGold
 import com.example.ui.theme.BinanceGoldContainer
 import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.BullEmeraldContainer
+import com.example.ui.theme.ButtonShape
+import com.example.ui.theme.CardShape
 import com.example.ui.theme.DeepNavyCanvas
 import com.example.ui.theme.InfoCyan
 import com.example.ui.theme.MonoCaption
 import com.example.ui.theme.OrangeEma
 import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurface
 import com.example.ui.theme.TerminalSurfaceHigh
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
@@ -496,3 +508,376 @@ private fun reversalRiskColor(risk: String?): Color = when {
     risk.contains("HIGH", ignoreCase = true) || risk.contains("CRITICAL", ignoreCase = true) -> BearCrimson
     else -> BinanceGold
 }
+
+@Composable
+fun LiveGeminiAiAnalystCard(
+    aiState: GeminiAiUiState,
+    symbol: String,
+    timeframe: Timeframe,
+    onAnalyzeClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeBriefing: LiveGeminiAiBriefing? = (aiState as? GeminiAiUiState.Success)
+        ?.briefing
+        ?.takeIf { it.symbol.equals(symbol, ignoreCase = true) && it.timeframe == timeframe }
+
+    val statusColors = when {
+        aiState is GeminiAiUiState.Loading && aiState.symbol.equals(symbol, ignoreCase = true) ->
+            AiStatusColors(VioletSignal, Color(0xFF26183B), "ANALYZING")
+        aiState is GeminiAiUiState.Streaming && aiState.symbol.equals(symbol, ignoreCase = true) ->
+            AiStatusColors(VioletSignal, Color(0xFF26183B), "STREAMING")
+        aiState is GeminiAiUiState.Error && aiState.symbol.equals(symbol, ignoreCase = true) ->
+            AiStatusColors(BearCrimson, BearCrimsonContainer, "AI ERROR")
+        activeBriefing != null ->
+            resolveInstitutionalAiStatusColors(activeBriefing.summary.aiDisplayStatus)
+        else ->
+            AiStatusColors(InfoCyan, Color(0xFF0F243A), "READY")
+    }
+
+    var expanded by rememberSaveable(symbol, timeframe.code) { mutableStateOf(true) }
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, statusColors.fg.copy(alpha = 0.45f)),
+        shape = CardShape,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("live_gemini_ai_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "Live Institutional Gemini AI",
+                        tint = VioletSignal,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Institutional Gemini AI",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = activeBriefing?.let {
+                                buildCompactPreviewLine(it.summary, statusColors.label)
+                            } ?: "$symbol (${timeframe.code}) • Live AI Analyst",
+                            style = MonoCaption.copy(fontSize = 10.5.sp),
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                V2Badge(
+                    text = statusColors.label,
+                    fgColor = statusColors.fg,
+                    bgColor = statusColors.bg,
+                    borderColor = statusColors.fg.copy(alpha = 0.45f)
+                )
+            }
+
+            when {
+                aiState is GeminiAiUiState.Loading && aiState.symbol.equals(symbol, ignoreCase = true) -> {
+                    Surface(
+                        color = DeepNavyCanvas,
+                        border = BorderStroke(1.dp, VioletSignal.copy(alpha = 0.35f)),
+                        shape = TileShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = VioletSignal,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Running live Gemini AI analysis on $symbol (${timeframe.code}) closed-candle structure...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                aiState is GeminiAiUiState.Streaming && aiState.symbol.equals(symbol, ignoreCase = true) -> {
+                    Surface(
+                        color = DeepNavyCanvas,
+                        border = BorderStroke(1.dp, VioletSignal.copy(alpha = 0.45f)),
+                        shape = TileShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = VioletSignal,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Streaming AI institutional briefing (${aiState.charsReceived} chars received)...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                }
+
+                aiState is GeminiAiUiState.Error && aiState.symbol.equals(symbol, ignoreCase = true) -> {
+                    Surface(
+                        color = BearCrimsonContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.55f)),
+                        shape = TileShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WarningAmber,
+                                    contentDescription = "Gemini AI Error",
+                                    tint = BearCrimson,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Gemini AI Unavailable",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = BearCrimson
+                                )
+                            }
+                            Text(
+                                text = aiState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary
+                            )
+                            Button(
+                                onClick = onAnalyzeClick,
+                                shape = ButtonShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VioletSignal,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("gemini_ai_analyze_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry Gemini AI Analysis", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                activeBriefing != null -> {
+                    val summary = activeBriefing.summary
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(TileShape)
+                            .clickable { expanded = !expanded }
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (expanded) "Hide AI Scenarios & Risk Audit" else "Show AI Scenarios & Risk Audit",
+                            style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                            color = InfoCyan
+                        )
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (expanded) "Collapse AI briefing" else "Expand AI briefing",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    AnimatedVisibility(visible = expanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            V2StatGrid(
+                                items = listOf(
+                                    Triple("1. AI Market Bias", summary.marketBias ?: "—", biasColor(summary.marketBias)),
+                                    Triple("2. Trend Maturity", summary.trendMaturity ?: "—", maturityColor(summary.trendMaturity)),
+                                    Triple(
+                                        "4. Entry Timing",
+                                        buildString {
+                                            append(summary.entryTiming ?: "—")
+                                            summary.entryQuality?.let { append(" ($it)") }
+                                        },
+                                        timingColor(summary.entryTiming)
+                                    ),
+                                    Triple(
+                                        "5. Reversal Risk",
+                                        buildString {
+                                            append(summary.reversalRisk ?: "—")
+                                            summary.reversalDirection?.takeIf { it != "NONE" }?.let { append(" • $it") }
+                                            if (summary.trendExhaustionDetected == true) append(" (EXHAUSTED)")
+                                        },
+                                        reversalRiskColor(summary.reversalRisk)
+                                    )
+                                )
+                            )
+
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "3. MTF Alignment: ${summary.mtfAlignment ?: "—"}",
+                                    style = MonoCaption.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                    color = InfoCyan
+                                )
+                                summary.mtfAssessment?.let { mtf ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        listOf(
+                                            "1D" to mtf.daily,
+                                            "4H" to mtf.fourHour,
+                                            "1H" to mtf.oneHour,
+                                            "15M" to mtf.fifteenMinute
+                                        ).forEach { (tf, note) ->
+                                            if (!note.isNullOrBlank()) {
+                                                V2Badge(
+                                                    text = "$tf: ${note.take(28)}",
+                                                    fgColor = TextSecondary,
+                                                    bgColor = TerminalSurfaceHigh,
+                                                    borderColor = TerminalBorder
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            summary.bullishScenario?.takeIf { it.isNotBlank() }?.let {
+                                AiKeyValueBlock("6. Bullish Scenario", it, BullEmerald)
+                            }
+                            summary.bearishScenario?.takeIf { it.isNotBlank() }?.let {
+                                AiKeyValueBlock("7. Bearish Scenario", it, BearCrimson)
+                            }
+
+                            summary.primaryScenario?.let { primary ->
+                                val txt = buildString {
+                                    append(primary.direction ?: "—")
+                                    primary.confirmation?.takeIf { it.isNotBlank() }?.let { append(" • Confirm: $it") }
+                                    primary.invalidation?.takeIf { it.isNotBlank() }?.let { append(" • Inval: $it") }
+                                }
+                                AiKeyValueBlock("8. Primary Scenario", txt, InfoCyan)
+                            }
+                            summary.alternativeScenario?.let { alt ->
+                                val txt = buildString {
+                                    append(alt.direction ?: "—")
+                                    alt.confirmation?.takeIf { it.isNotBlank() }?.let { append(" • Confirm: $it") }
+                                    alt.invalidation?.takeIf { it.isNotBlank() }?.let { append(" • Inval: $it") }
+                                }
+                                AiKeyValueBlock("9. Alternative Scenario", txt, BinanceGold)
+                            }
+
+                            val decisionText = buildString {
+                                append("Final Decision: ${summary.finalDecision ?: "—"}")
+                                summary.preferredAction?.let { append(" • Action: $it") }
+                            }
+                            AiKeyValueBlock("10. AI Decision", decisionText, statusColors.fg)
+
+                            val reasoningText = buildString {
+                                summary.reasoning?.takeIf { it.isNotBlank() }?.let { append(it) }
+                                summary.counterArgument?.takeIf { it.isNotBlank() }?.let {
+                                    if (isNotEmpty()) append("\n")
+                                    append("Counter-Argument: $it")
+                                }
+                            }
+                            if (reasoningText.isNotBlank()) {
+                                AiKeyValueBlock("11. Reasoning & Counter-Argument", reasoningText, TextPrimary)
+                            }
+
+                            Text(
+                                text = "Model: ${activeBriefing.modelUsed} • Live Firebase AI Analysis",
+                                style = MonoCaption.copy(fontSize = 10.sp),
+                                color = TextMuted
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onAnalyzeClick,
+                        shape = ButtonShape,
+                        border = BorderStroke(1.dp, VioletSignal.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("gemini_ai_analyze_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            tint = VioletSignal,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Re-run Gemini AI Analysis", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                else -> {
+                    Text(
+                        text = "Generate an institutional Bullish/Bearish scenario review, predictive zone critique, and Elliott Wave synthesis for $symbol (${timeframe.code}).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Button(
+                        onClick = onAnalyzeClick,
+                        shape = ButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VioletSignal,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("gemini_ai_analyze_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Analyze with Gemini AI", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+

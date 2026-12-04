@@ -85,6 +85,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ai.configureAppCheck
 import com.example.model.Timeframe
 import com.example.notifications.FuturesMonitorService
 import com.example.notifications.SignalNotificationHelper
@@ -172,6 +173,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
+        SignalNotificationHelper.ensureChannels(this)
         enableEdgeToEdge()
         val initialTap = extractNotificationTapPayload(intent)
 
@@ -277,6 +280,7 @@ fun FuturesPulseApp(
     val selectedCloudSignalId by viewModel.selectedCloudSignalId.collectAsStateWithLifecycle()
     val isCloudScannerLoading by viewModel.isCloudScannerLoading.collectAsStateWithLifecycle()
     val cloudScannerError by viewModel.cloudScannerError.collectAsStateWithLifecycle()
+    val geminiAiState by viewModel.geminiAiState.collectAsStateWithLifecycle()
     val activeLiveTradesCount = remember(trackedTrades) {
         trackedTrades.count { it.lifecycleState.isLiveTrackable && !it.isPaused }
     }
@@ -459,6 +463,8 @@ fun FuturesPulseApp(
                             authState = authState,
                             cloudSignals = cloudSignals,
                             selectedCloudSignalId = selectedCloudSignalId,
+                            geminiAiState = geminiAiState,
+                            onRunGeminiAi = { viewModel.analyzeActiveChartWithGeminiAi(forceRefresh = true) },
                             onOpenAccountSheet = { showAccountSheet = true },
                             onSelectSymbol = { viewModel.selectSymbol(it) },
                             onSelectTimeframe = viewModel::selectTimeframe,

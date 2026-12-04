@@ -28,6 +28,8 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         Log.d(TAG, "FCM token refreshed")
+        SignalNotificationHelper.ensureChannels(applicationContext)
+        CloudSignalSyncWorker.schedulePeriodicSync(applicationContext)
         val tokenRepo = FcmTokenRepository(applicationContext)
         val authRepo = SupabaseAuthRepository(applicationContext)
         serviceScope.launch {
@@ -35,7 +37,7 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
                 val auth = authRepo.authStateFlow.first()
                 tokenRepo.saveAndSyncToken(
                     token = token,
-                    notificationsEnabled = SignalNotificationHelper.hasNotificationPermission(applicationContext),
+                    notificationsEnabled = SignalNotificationHelper.areNotificationsAllowed(applicationContext),
                     userId = auth.userId,
                     userAccessToken = authRepo.getValidAccessToken(),
                     forceSync = true
@@ -49,6 +51,7 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         SignalNotificationHelper.ensureChannels(applicationContext)
+        CloudSignalSyncWorker.schedulePeriodicSync(applicationContext)
 
         val payload = SignalNotificationHelper.parseFcmPayload(
             data = message.data,
@@ -60,14 +63,14 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
         val hasSignalIdentity = !payload.signalId.isNullOrBlank()
         val tradeEligible = !hasSignalIdentity || payload.isTradeEligible(System.currentTimeMillis())
 
-        // Execute persistence, deduplication, notification posting, and DELIVERED ack
-        // synchronously within a bounded window so Android does not kill the service before completion.
+        // Execute local persistence, deduplication, notification posting, and bounded DELIVERED ack
+        // synchronously so Android does not kill the service before completion.
         runBlocking(Dispatchers.IO) {
-            withTimeoutOrNull(9_000L) {
-                val prefsStore = BotPreferencesStore(applicationContext)
-                val cloudRepo = CloudScannerRepository(applicationContext)
-                val sigId = payload.signalId
+            val prefsStore = BotPreferencesStore(applicationContext)
+            val cloudRepo = CloudScannerRepository(applicationContext)
+            val sigId = payload.signalId
 
+            withTimeoutOrNull(5_500L) {
                 val notifiedIds = runCatching {
                     prefsStore.getNotifiedSignalIdsSnapshot()
                 }.getOrDefault(emptySet())
@@ -164,14 +167,16 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
                         runCatching { prefsStore.mergeAndSaveCloudSignalsCache(listOf(canonicalDto)) }
                     }
                 }
+            }
 
-                if (!payload.outboxEventId.isNullOrBlank()) {
-                    val acked = runCatching {
+            if (!payload.outboxEventId.isNullOrBlank()) {
+                val acked = withTimeoutOrNull(3_500L) {
+                    runCatching {
                         cloudRepo.ackOutboxEvent(payload.outboxEventId, "DELIVERED")
                     }.getOrDefault(0)
-                    if (acked == 0) {
-                        CloudSignalSyncWorker.enqueueReconnectSync(applicationContext, "fcm_ack_retry")
-                    }
+                } ?: 0
+                if (acked <= 0) {
+                    CloudSignalSyncWorker.enqueueReconnectSync(applicationContext, "fcm_ack_retry")
                 }
             }
         }

@@ -84,7 +84,7 @@ class FcmTokenRepository(private val context: Context) {
     }
 
     suspend fun fetchAndSyncCurrentToken(
-        notificationsEnabled: Boolean = SignalNotificationHelper.hasNotificationPermission(context),
+        notificationsEnabled: Boolean = SignalNotificationHelper.areNotificationsAllowed(context),
         userId: String? = null,
         userAccessToken: String? = null
     ): FcmSyncState {
@@ -112,7 +112,7 @@ class FcmTokenRepository(private val context: Context) {
 
     suspend fun saveAndSyncToken(
         token: String,
-        notificationsEnabled: Boolean = SignalNotificationHelper.hasNotificationPermission(context),
+        notificationsEnabled: Boolean = SignalNotificationHelper.areNotificationsAllowed(context),
         userId: String? = null,
         userAccessToken: String? = null,
         forceSync: Boolean = false

@@ -119,6 +119,11 @@ class BotPreferencesStore(private val context: Context) {
         val CLOUD_HEALTH_CACHE_JSON = stringPreferencesKey("cloud_health_cache_json")
         val PENDING_OUTBOX_ACKS_JSON = stringPreferencesKey("pending_outbox_acks_json")
         val NOTIFIED_SIGNAL_IDS_JSON = stringPreferencesKey("notified_signal_ids_json")
+        val EXCHANGE_TYPE = stringPreferencesKey("exchange_type")
+        val EXCHANGE_API_KEY = stringPreferencesKey("exchange_api_key")
+        val EXCHANGE_API_SECRET = stringPreferencesKey("exchange_api_secret")
+        val AUTO_TRADING_ENABLED = booleanPreferencesKey("auto_trading_enabled")
+        val AUTO_TRADING_TESTNET = booleanPreferencesKey("auto_trading_testnet")
     }
 
     val configFlow: Flow<BotConfig> = context.botDataStore.data.map { prefs ->
@@ -212,7 +217,12 @@ class BotPreferencesStore(private val context: Context) {
             partialTpEnabled = prefs[Keys.PARTIAL_TP_ENABLED] ?: true,
             tp1AllocationPct = prefs[Keys.TP1_ALLOCATION_PCT] ?: 40.0,
             tp2AllocationPct = prefs[Keys.TP2_ALLOCATION_PCT] ?: 40.0,
-            tp3AllocationPct = prefs[Keys.TP3_ALLOCATION_PCT] ?: 20.0
+            tp3AllocationPct = prefs[Keys.TP3_ALLOCATION_PCT] ?: 20.0,
+            exchangeType = prefs[Keys.EXCHANGE_TYPE] ?: "BYBIT_DEMO",
+            exchangeApiKey = prefs[Keys.EXCHANGE_API_KEY] ?: "",
+            exchangeApiSecret = prefs[Keys.EXCHANGE_API_SECRET] ?: "",
+            autoTradingEnabled = prefs[Keys.AUTO_TRADING_ENABLED] ?: true,
+            autoTradingTestnet = prefs[Keys.AUTO_TRADING_TESTNET] ?: true
         )
     }
 
@@ -273,6 +283,11 @@ class BotPreferencesStore(private val context: Context) {
             prefs[Keys.TP1_ALLOCATION_PCT] = updated.tp1AllocationPct
             prefs[Keys.TP2_ALLOCATION_PCT] = updated.tp2AllocationPct
             prefs[Keys.TP3_ALLOCATION_PCT] = updated.tp3AllocationPct
+            prefs[Keys.EXCHANGE_TYPE] = updated.exchangeType
+            prefs[Keys.EXCHANGE_API_KEY] = updated.exchangeApiKey
+            prefs[Keys.EXCHANGE_API_SECRET] = updated.exchangeApiSecret
+            prefs[Keys.AUTO_TRADING_ENABLED] = updated.autoTradingEnabled
+            prefs[Keys.AUTO_TRADING_TESTNET] = updated.autoTradingTestnet
         }
     }
 
@@ -537,6 +552,11 @@ class BotPreferencesStore(private val context: Context) {
             prefs[Keys.TP1_ALLOCATION_PCT] = config.tp1AllocationPct
             prefs[Keys.TP2_ALLOCATION_PCT] = config.tp2AllocationPct
             prefs[Keys.TP3_ALLOCATION_PCT] = config.tp3AllocationPct
+            prefs[Keys.EXCHANGE_TYPE] = config.exchangeType
+            prefs[Keys.EXCHANGE_API_KEY] = config.exchangeApiKey
+            prefs[Keys.EXCHANGE_API_SECRET] = config.exchangeApiSecret
+            prefs[Keys.AUTO_TRADING_ENABLED] = config.autoTradingEnabled
+            prefs[Keys.AUTO_TRADING_TESTNET] = config.autoTradingTestnet
 
             prefs[Keys.NOTIFICATIONS_ENABLED] = alertPreferences.notificationsEnabled
             prefs[Keys.AUTO_WATCHLIST_ALERTS] = alertPreferences.autoWatchlistAlerts

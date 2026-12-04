@@ -205,6 +205,28 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
                     p_signal_ids: signalIds
                 });
                 result.outboxEnqueuedCount += Number(outboxCount ?? 0);
+
+                const envGet = (k: string): string | undefined => {
+                    try {
+                        return (globalThis as any).Deno?.env?.get?.(k);
+                    } catch {
+                        return undefined;
+                    }
+                };
+                const supabaseUrl = envGet("SUPABASE_URL");
+                const supabaseServiceKey = envGet("SUPABASE_SERVICE_ROLE_KEY");
+                if (supabaseUrl && supabaseServiceKey && signalIds.length > 0) {
+                    await fetch(`${supabaseUrl}/functions/v1/fcm-notifier`, {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "Authorization": `Bearer ${supabaseServiceKey}`,
+                            "apikey": supabaseServiceKey
+                        },
+                        body: JSON.stringify({ signalIds }),
+                        signal: AbortSignal.timeout(8000)
+                    }).catch(() => null);
+                }
             }
         } else if (confirmationOutcome.decision === "WAIT") {
             result.waitingCount++;

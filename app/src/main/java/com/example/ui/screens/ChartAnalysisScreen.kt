@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.analysis.GeminiAiUiState
 import com.example.data.SupabaseAuthState
 import com.example.model.AnalysisFactor
 import com.example.model.BotConfig
@@ -97,6 +98,7 @@ import com.example.ui.components.HighAccuracyChecklistCard
 import com.example.ui.components.HighAccuracyModeBadge
 import com.example.ui.components.HighAccuracyVerdictCard
 import com.example.ui.components.InteractiveFuturesChart
+import com.example.ui.components.LiveGeminiAiAnalystCard
 import com.example.ui.components.OscillatorCard
 import com.example.ui.components.PairPickerSheet
 import com.example.ui.components.SignalBadge
@@ -154,6 +156,8 @@ fun ChartAnalysisScreen(
     authState: SupabaseAuthState = SupabaseAuthState(),
     cloudSignals: List<CloudTradingSignalDto> = emptyList(),
     selectedCloudSignalId: String? = null,
+    geminiAiState: GeminiAiUiState = GeminiAiUiState.Idle,
+    onRunGeminiAi: () -> Unit = {},
     onOpenAccountSheet: () -> Unit = {},
     onSelectSymbol: (String) -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
@@ -579,6 +583,23 @@ fun ChartAnalysisScreen(
                             )
                         }
 
+                        val localWaveAiInsight = (geminiAiState as? GeminiAiUiState.Success)
+                            ?.briefing
+                            ?.takeIf {
+                                it.symbol.equals(analysis.symbol, ignoreCase = true) &&
+                                    it.timeframe == analysis.timeframe
+                            }
+                            ?.elliottInsight
+
+                        item(key = "live_gemini_ai_analyst", contentType = "live_gemini_ai") {
+                            LiveGeminiAiAnalystCard(
+                                aiState = geminiAiState,
+                                symbol = analysis.symbol,
+                                timeframe = analysis.timeframe,
+                                onAnalyzeClick = onRunGeminiAi
+                            )
+                        }
+
                         if (haEval != null) {
                             item(key = "high_acc_verdict", contentType = "ha_verdict") {
                                 HighAccuracyVerdictCard(
@@ -601,7 +622,8 @@ fun ChartAnalysisScreen(
                                     selectedCountId = selectedWaveCountId,
                                     onSelectCount = { selectedWaveCountId = it },
                                     cloudWaveSummary = matchingCloudSignal?.elliottWaveSummary,
-                                    cloudAiInsight = matchingCloudSignal?.elliottAiInsight
+                                    cloudAiInsight = matchingCloudSignal?.elliottAiInsight,
+                                    localAiInsight = localWaveAiInsight
                                 )
                             }
 
@@ -629,7 +651,8 @@ fun ChartAnalysisScreen(
                                     selectedCountId = selectedWaveCountId,
                                     onSelectCount = { selectedWaveCountId = it },
                                     cloudWaveSummary = matchingCloudSignal?.elliottWaveSummary,
-                                    cloudAiInsight = matchingCloudSignal?.elliottAiInsight
+                                    cloudAiInsight = matchingCloudSignal?.elliottAiInsight,
+                                    localAiInsight = localWaveAiInsight
                                 )
                             }
                         }

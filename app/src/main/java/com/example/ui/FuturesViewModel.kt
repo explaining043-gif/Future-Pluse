@@ -3,9 +3,13 @@ package com.example.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.analysis.GeminiAiUiState
+import com.example.analysis.GeminiInstitutionalAiClient
+import com.example.analysis.LiveGeminiAiBriefing
 import com.example.analysis.TradeTrackingEngine
 import com.example.data.AuthOperationResult
 import com.example.data.BotPreferencesStore
@@ -54,6 +58,7 @@ import com.example.notifications.SignalNotificationHelper
 import com.example.ui.components.formatPrice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -262,6 +267,13 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         }
     )
     val allPerpContracts: StateFlow<List<PerpContractInfo>> = _allPerpContracts.asStateFlow()
+
+    private val geminiAiClient by lazy { GeminiInstitutionalAiClient() }
+    private val _geminiAiState = MutableStateFlow<GeminiAiUiState>(GeminiAiUiState.Idle)
+    val geminiAiState: StateFlow<GeminiAiUiState> = _geminiAiState.asStateFlow()
+    private val geminiAiCache = LinkedHashMap<String, LiveGeminiAiBriefing>()
+    private var activeAiJob: Job? = null
+    private var inFlightAiKey: String? = null
 
     private var cooldownsCache: Map<String, Long> = emptyMap()
     private var activeChartJob: Job? = null
@@ -623,6 +635,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 )
                 _chartState.value = ChartUiState.Success(analysis)
                 evaluateSignalsAndNotify(listOf(analysis))
+                triggerGeminiAnalysisIfNeeded(analysis, forceRefresh = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -630,6 +643,68 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     _chartState.value = ChartUiState.Error(
                         e.localizedMessage ?: "Unable to fetch live Binance market feed."
                     )
+                }
+            }
+        }
+    }
+
+    fun analyzeActiveChartWithGeminiAi(forceRefresh: Boolean = true) {
+        val analysis = (_chartState.value as? ChartUiState.Success)?.analysis ?: return
+        triggerGeminiAnalysisIfNeeded(analysis, forceRefresh = forceRefresh)
+    }
+
+    private fun triggerGeminiAnalysisIfNeeded(
+        analysis: ChartAnalysis,
+        forceRefresh: Boolean
+    ) {
+        val key = "${analysis.symbol.trim().uppercase()}_${analysis.timeframe.code}_${analysis.confirmedClosedCandleTimeMillis}"
+        if (!forceRefresh) {
+            geminiAiCache[key]?.let { cached ->
+                _geminiAiState.value = GeminiAiUiState.Success(cached)
+                return
+            }
+            if (inFlightAiKey == key && activeAiJob?.isActive == true) {
+                return
+            }
+        }
+
+        activeAiJob?.cancel()
+        inFlightAiKey = key
+        activeAiJob = viewModelScope.launch {
+            _geminiAiState.value = GeminiAiUiState.Loading(analysis.symbol, analysis.timeframe)
+            try {
+                val briefing = geminiAiClient.analyzeChart(analysis) { charsReceived ->
+                    _geminiAiState.value = GeminiAiUiState.Streaming(
+                        symbol = analysis.symbol,
+                        timeframe = analysis.timeframe,
+                        charsReceived = charsReceived
+                    )
+                }
+                if (geminiAiCache.size >= 24) {
+                    val oldestKey = geminiAiCache.entries.firstOrNull()?.key
+                    if (oldestKey != null) geminiAiCache.remove(oldestKey)
+                }
+                geminiAiCache[key] = briefing
+                _geminiAiState.value = GeminiAiUiState.Success(briefing)
+            } catch (e: TimeoutCancellationException) {
+                Log.e("FuturesViewModel", "Gemini AI timed out for ${analysis.symbol}", e)
+                _geminiAiState.value = GeminiAiUiState.Error(
+                    symbol = analysis.symbol,
+                    timeframe = analysis.timeframe,
+                    message = "Gemini AI timed out after fallback attempt. Tap Retry to run again."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("FuturesViewModel", "Gemini AI failed for ${analysis.symbol}", e)
+                _geminiAiState.value = GeminiAiUiState.Error(
+                    symbol = analysis.symbol,
+                    timeframe = analysis.timeframe,
+                    message = e.localizedMessage ?: "Gemini AI analysis failed."
+                )
+            } finally {
+                if (inFlightAiKey == key) {
+                    inFlightAiKey = null
                 }
             }
         }
@@ -666,6 +741,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 _cloudHealthSummary.value = result.healthSummary
             }
             if (result.newlySyncedSignals.isNotEmpty()) {
+                prefsStore.markSignalsNotified(result.newlySyncedSignals.map { it.signalId })
                 _unreadAlertCount.update { it + result.newlySyncedSignals.size }
             }
             _cloudScannerError.value = result.errorMessage
@@ -776,6 +852,59 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         }
         if (discoveredReversals.isNotEmpty()) {
             _reversalBySymbol.update { prev -> prev + discoveredReversals }
+        }
+
+        // Auto-trading execution for confirmed high-accuracy signals
+        if (latestConfig.autoTradingEnabled) {
+            val activeTrackedSymbols = _trackedTrades.value
+                .filter { it.lifecycleState.isLiveTrackable && !it.isPaused }
+                .map { it.originalSignal.symbol.trim().uppercase() }
+                .toSet()
+
+            combinedAnalyses.forEach { analysis ->
+                val ha = analysis.highAccuracy
+                if (ha != null && (ha.decision == HighAccuracyDecision.CONFIRMED_LONG || ha.decision == HighAccuracyDecision.CONFIRMED_SHORT)) {
+                    val sym = analysis.symbol.trim().uppercase()
+                    if (sym !in activeTrackedSymbols) {
+                        val contract = _allPerpContracts.value.firstOrNull { it.symbol == analysis.symbol }
+                        val draft = TradeTrackingEngine.createDraftFromHighAccuracy(
+                            eval = ha,
+                            contractInfo = contract,
+                            config = latestConfig,
+                            currentMarkPrice = analysis.ticker.markPrice,
+                            currentLastPrice = analysis.ticker.lastPrice
+                        )
+                        if (draft != null) {
+                            val outcome = TradeTrackingEngine.confirmEntry(
+                                draft = draft,
+                                entryMethod = TradeEntryMethod.METHOD_A_AUTO_FILLED,
+                                actualEntryPrice = analysis.ticker.lastPrice,
+                                quantity = draft.initialQuantity,
+                                leverage = latestConfig.leverage,
+                                stopLoss = draft.stopLoss,
+                                tp1 = draft.tp1,
+                                tp2 = draft.tp2,
+                                tp3 = draft.tp3,
+                                prefs = _tradeNotifPrefs.value
+                            )
+                            if (outcome.rejectedReason == null) {
+                                var nextSnapshot = _trackedTrades.value
+                                tradeMutationMutex.withLock {
+                                    tradesStore.updateTrades { stored ->
+                                        val next = listOf(outcome.updatedTrade) + stored
+                                        nextSnapshot = next
+                                        next
+                                    }
+                                }
+                                _trackedTrades.value = nextSnapshot
+                                syncStreamSubscriptions(nextSnapshot)
+                                dispatchTradeNotifications(outcome.notifications)
+                                FuturesMonitorService.startSafely(appContext)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         alertEvaluationMutex.withLock {
@@ -1380,7 +1509,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun syncFcmToken(
-        notificationsEnabled: Boolean = SignalNotificationHelper.hasNotificationPermission(appContext)
+        notificationsEnabled: Boolean = SignalNotificationHelper.areNotificationsAllowed(appContext)
     ) {
         viewModelScope.launch {
             val auth = _authState.value
@@ -1583,6 +1712,14 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         if (cleanOutboxId != null) {
             viewModelScope.launch {
                 cloudScannerRepo.ackOutboxEvent(cleanOutboxId, "ACKNOWLEDGED")
+            }
+        }
+        if (cleanSignalId != null) {
+            viewModelScope.launch {
+                prefsStore.markSignalsNotified(listOf(cleanSignalId))
+            }
+            if (_cloudSignals.value.none { it.signalId == cleanSignalId }) {
+                refreshCloudScanner()
             }
         }
         if (cleanTradeId != null) {

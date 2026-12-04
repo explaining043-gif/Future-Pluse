@@ -532,7 +532,7 @@ Deno.serve(async (req) => {
 
                 const elliottAiInsight = deriveElliottInsightFromInstitutional(analysis, review, nowMs);
                 const aiDisplayStatus = review?.decisionValidation.aiDisplayStatus ?? "AI NOT REVIEWED";
-                const aiFinalDecision = review?.decisionValidation.finalDecision ?? "WAIT";
+                const aiFinalDecision = review?.decisionValidation.finalDecision ?? null;
                 const dedupeKey = `${sym}_${analysis.timeframe}_${analysis.decision}_${analysis.candleConfirmationTime}`;
 
                 const { data: insertedRows, error: sigErr } = await supabase

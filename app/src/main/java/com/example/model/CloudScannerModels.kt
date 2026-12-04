@@ -169,9 +169,9 @@ data class CloudTradingSignalDto(
         val dir = resolvedDirection()
         if (dir == SignalDirection.NEUTRAL) return false
         val aiDecision = (aiFinalDecision ?: institutionalAiSummary?.finalDecision).orEmpty().trim().uppercase()
-        val aiStatus = resolvedAiDisplayStatus().trim().uppercase()
+        val aiStatus = resolvedAiDisplayStatus().trim().uppercase().replace('_', ' ')
         if (aiDecision in setOf("WAIT", "REJECT", "INSUFFICIENT_DATA") &&
-            aiStatus !in setOf("AI UNAVAILABLE", "AI NOT REVIEWED")
+            aiStatus !in setOf("", "AI UNAVAILABLE", "AI NOT REVIEWED")
         ) {
             return false
         }
@@ -183,8 +183,10 @@ data class CloudTradingSignalDto(
 
     fun resolvedDirection(): SignalDirection = when {
         direction.equals("CONFIRMED_LONG", ignoreCase = true) ||
+            direction.equals("CONFIRM_LONG", ignoreCase = true) ||
             direction.equals("STRONG_LONG", ignoreCase = true) -> SignalDirection.STRONG_LONG
         direction.equals("CONFIRMED_SHORT", ignoreCase = true) ||
+            direction.equals("CONFIRM_SHORT", ignoreCase = true) ||
             direction.equals("STRONG_SHORT", ignoreCase = true) -> SignalDirection.STRONG_SHORT
         direction.contains("LONG", ignoreCase = true) -> SignalDirection.LONG
         direction.contains("SHORT", ignoreCase = true) -> SignalDirection.SHORT

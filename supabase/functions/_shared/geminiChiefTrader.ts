@@ -76,6 +76,9 @@ YOUR MANDATE:
 7. Use the provided tools to fetch live data, inspect multi-timeframe candles, evaluate market structure, Fibonacci levels, Elliott Wave counts, liquidity pools, SMC zones, and order flow.
 8. When your analysis is complete, provide your final forecast in the required structured JSON format.`;
 
+const DEFAULT_CHIEF_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_CHIEF_FALLBACK_MODEL = "gemini-4-hydrogen";
+
 export async function runGeminiChiefTraderAnalysis(params: {
     symbol: string;
     currentPrice: number;
@@ -83,12 +86,14 @@ export async function runGeminiChiefTraderAnalysis(params: {
     fundingRate?: number | null;
     apiKey?: string | null;
     model?: string;
+    fallbackModel?: string;
     maxToolIterations?: number;
     nowMs?: number;
 }): Promise<GeminiChiefTraderForecast> {
     const symbol = params.symbol.trim().toUpperCase();
     const nowMs = params.nowMs ?? Date.now();
-    const model = params.model || Deno.env.get("GEMINI_MODEL") || "gemini-2.5-flash";
+    const primaryModel = (params.model || Deno.env.get("GEMINI_MODEL") || DEFAULT_CHIEF_MODEL).trim() || DEFAULT_CHIEF_MODEL;
+    const fallbackModel = (params.fallbackModel || Deno.env.get("GEMINI_FALLBACK_MODEL") || DEFAULT_CHIEF_FALLBACK_MODEL).trim() || DEFAULT_CHIEF_FALLBACK_MODEL;
     const apiKey = params.apiKey || Deno.env.get("GEMINI_API_KEY");
     const maxIterations = Math.max(1, Math.min(params.maxToolIterations ?? 4, 8));
 
@@ -105,113 +110,138 @@ export async function runGeminiChiefTraderAnalysis(params: {
         return buildAiUnavailableForecast(symbol, params.currentPrice, nowMs, "GEMINI_API_KEY missing");
     }
 
-    const conversationHistory: any[] = [
-        {
-            role: "user",
-            parts: [
-                {
-                    text: `Analyze ${symbol} at current price ${params.currentPrice}. Conduct a rigorous institutional analysis using your available tools. Build explicit Bullish and Bearish scenarios, select the evidence-backed predictive entry zone, and output your structured forecast.`
-                }
-            ]
-        }
-    ];
+    const modelsToTry = primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel];
+    let lastFailureReason = "Gemini AI request unavailable";
 
-    let currentIteration = 0;
-    let finalJsonResponse: any = null;
-
-    while (currentIteration < maxIterations) {
-        currentIteration++;
-
-        const requestBody = {
-            contents: conversationHistory,
-            systemInstruction: {
-                parts: [{ text: CHIEF_TRADER_SYSTEM_PROMPT }]
-            },
-            tools: [
-                { function_declarations: GEMINI_TOOL_DECLARATIONS }
-            ],
-            generationConfig: {
-                temperature: 0.2,
-                topP: 0.8,
-                maxOutputTokens: 2048
-            }
-        };
-
-        const response = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+    for (const activeModel of modelsToTry) {
+        const conversationHistory: any[] = [
             {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(requestBody)
+                role: "user",
+                parts: [
+                    {
+                        text: `Analyze ${symbol} at current price ${params.currentPrice}. Conduct a rigorous institutional analysis using your available tools. Build explicit Bullish and Bearish scenarios, select the evidence-backed predictive entry zone, and output your structured forecast.`
+                    }
+                ]
             }
-        ).catch(() => null);
+        ];
 
-        if (!response || !response.ok) {
-            const errText = response ? await response.text().catch(() => "") : "Network error";
-            return buildAiUnavailableForecast(symbol, params.currentPrice, nowMs, `Gemini API call failed: ${errText.slice(0, 200)}`);
-        }
+        let currentIteration = 0;
+        let finalJsonResponse: any = null;
+        let modelFailedWithRetryable = false;
 
-        const data = await response.json().catch(() => null);
-        const candidate = data?.candidates?.[0];
-        const content = candidate?.content;
-        const parts = content?.parts ?? [];
+        while (currentIteration < maxIterations) {
+            currentIteration++;
 
-        if (parts.length === 0) {
-            break;
-        }
+            const requestBody = {
+                contents: conversationHistory,
+                systemInstruction: {
+                    parts: [{ text: CHIEF_TRADER_SYSTEM_PROMPT }]
+                },
+                tools: [
+                    { function_declarations: GEMINI_TOOL_DECLARATIONS }
+                ],
+                generationConfig: {
+                    temperature: 0.2,
+                    topP: 0.8,
+                    maxOutputTokens: 4096,
+                    thinkingConfig: {
+                        thinkingLevel: activeModel.toLowerCase().includes("flash-lite") ? "MINIMAL" : "LOW"
+                    }
+                }
+            };
 
-        // Check for function calls
-        const functionCalls = parts.filter((p: any) => p.functionCall);
-
-        if (functionCalls.length > 0) {
-            conversationHistory.push({
-                role: "model",
-                parts
+            const response = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent`,
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": apiKey.trim()
+                    },
+                    body: JSON.stringify(requestBody),
+                    signal: AbortSignal.timeout(15_000)
+                }
+            ).catch((err: any) => {
+                lastFailureReason = err?.message ?? "Network timeout";
+                return null;
             });
 
-            const functionResponses: any[] = [];
-            for (const fc of functionCalls) {
-                const call = fc.functionCall;
-                const { result, log } = await executeGeminiTool(call.name, call.args ?? {}, executionCtx);
-                toolLogs.push(log);
-
-                functionResponses.push({
-                    functionResponse: {
-                        name: call.name,
-                        response: { content: result }
-                    }
-                });
+            if (!response || !response.ok) {
+                const status = response?.status ?? 0;
+                const errText = response ? await response.text().catch(() => "") : lastFailureReason;
+                lastFailureReason = `Gemini ${activeModel} HTTP ${status}: ${errText.slice(0, 180)}`;
+                if (status === 404 || status === 429 || status >= 500 || status === 0) {
+                    modelFailedWithRetryable = true;
+                    break; // failover to next model
+                }
+                return buildAiUnavailableForecast(symbol, params.currentPrice, nowMs, lastFailureReason);
             }
 
+            const data = await response.json().catch(() => null);
+            const candidate = data?.candidates?.[0];
+            const content = candidate?.content;
+            const parts = content?.parts ?? [];
+
+            if (parts.length === 0) {
+                break;
+            }
+
+            // Check for function calls
+            const functionCalls = parts.filter((p: any) => p.functionCall);
+
+            if (functionCalls.length > 0) {
+                conversationHistory.push({
+                    role: "model",
+                    parts
+                });
+
+                const functionResponses: any[] = [];
+                for (const fc of functionCalls) {
+                    const call = fc.functionCall;
+                    const { result, log } = await executeGeminiTool(call.name, call.args ?? {}, executionCtx);
+                    toolLogs.push(log);
+
+                    functionResponses.push({
+                        functionResponse: {
+                            name: call.name,
+                            response: { content: result }
+                        }
+                    });
+                }
+
+                conversationHistory.push({
+                    role: "user",
+                    parts: functionResponses
+                });
+                continue;
+            }
+
+            // Check for text output containing forecast JSON
+            const textPart = parts.find((p: any) => p.text)?.text ?? "";
+            finalJsonResponse = extractJsonFromText(textPart);
+            if (finalJsonResponse) {
+                break;
+            }
+
+            // If plain text received without structured JSON, request final JSON wrap
+            conversationHistory.push({ role: "model", parts });
             conversationHistory.push({
                 role: "user",
-                parts: functionResponses
+                parts: [{
+                    text: "Please synthesize your findings now and return your FINAL structured forecast as a single valid JSON block complying with the PredictiveEntryZone schema."
+                }]
             });
-            continue;
         }
 
-        // Check for text output containing forecast JSON
-        const textPart = parts.find((p: any) => p.text)?.text ?? "";
-        finalJsonResponse = extractJsonFromText(textPart);
         if (finalJsonResponse) {
-            break;
+            return parseForecastFromJson(finalJsonResponse, symbol, params.currentPrice, nowMs, toolLogs, activeModel);
         }
-
-        // If plain text received without structured JSON, request final JSON wrap
-        conversationHistory.push({ role: "model", parts });
-        conversationHistory.push({
-            role: "user",
-            parts: [{
-                text: "Please synthesize your findings now and return your FINAL structured forecast as a single valid JSON block complying with the PredictiveEntryZone schema."
-            }]
-        });
+        if (!modelFailedWithRetryable) {
+            return buildFallbackForecast(symbol, params.currentPrice, nowMs, toolLogs, params.analysisResult);
+        }
     }
 
-    if (!finalJsonResponse) {
-        return buildFallbackForecast(symbol, params.currentPrice, nowMs, toolLogs, params.analysisResult);
-    }
-
-    return parseForecastFromJson(finalJsonResponse, symbol, params.currentPrice, nowMs, toolLogs, model);
+    return buildAiUnavailableForecast(symbol, params.currentPrice, nowMs, lastFailureReason);
 }
 
 function extractJsonFromText(text: string): any {

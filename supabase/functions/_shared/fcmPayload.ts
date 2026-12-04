@@ -14,12 +14,32 @@ export function checkFcmSignalEligibility(sig: any, nowMs = Date.now()): FcmSign
         return { eligible: false, suppressStatus: "FAILED", reason: "Missing canonical trading_signal" };
     }
     const dir = String(sig.direction ?? "").trim().toUpperCase();
-    if (dir !== "CONFIRMED_LONG" && dir !== "CONFIRMED_SHORT") {
+    if (dir !== "CONFIRMED_LONG" && dir !== "CONFIRMED_SHORT" && dir !== "CONFIRM_LONG" && dir !== "CONFIRM_SHORT") {
         return { eligible: false, suppressStatus: "FAILED", reason: `Non-trade direction suppressed (${dir || "EMPTY"})` };
     }
-    const aiFinal = String(sig.ai_final_decision ?? "").trim().toUpperCase();
-    if (aiFinal === "WAIT" || aiFinal === "REJECT" || aiFinal === "INSUFFICIENT_DATA") {
+    const aiFinal = String(sig.ai_final_decision ?? sig.institutional_ai_summary?.final_decision ?? "").trim().toUpperCase();
+    const aiStatus = String(sig.ai_decision_status ?? sig.institutional_ai_summary?.ai_display_status ?? "")
+        .trim()
+        .toUpperCase()
+        .replace(/_/g, " ");
+    if (
+        (aiFinal === "WAIT" || aiFinal === "REJECT" || aiFinal === "INSUFFICIENT_DATA") &&
+        aiStatus !== "" &&
+        aiStatus !== "AI UNAVAILABLE" &&
+        aiStatus !== "AI NOT REVIEWED"
+    ) {
         return { eligible: false, suppressStatus: "FAILED", reason: `AI ${aiFinal} decision must not create trade notification` };
+    }
+    if (
+        aiStatus === "WATCHING ENTRY ZONE" ||
+        aiStatus === "ZONE REACHED" ||
+        aiStatus === "CONFIRMING" ||
+        aiStatus === "ANALYZING" ||
+        aiStatus === "REJECTED" ||
+        aiStatus === "INVALIDATED" ||
+        aiStatus === "EXPIRED"
+    ) {
+        return { eligible: false, suppressStatus: "FAILED", reason: `Non-confirmed AI status suppressed (${aiStatus})` };
     }
     const expiresAtMs = Number(sig.expires_at_ms ?? 0);
     if (Number.isFinite(expiresAtMs) && expiresAtMs > 0 && expiresAtMs <= nowMs) {
@@ -28,10 +48,41 @@ export function checkFcmSignalEligibility(sig: any, nowMs = Date.now()): FcmSign
     return { eligible: true };
 }
 
+function formatSignalNotificationText(sig: any, aiStatus: string): { title: string; body: string; color: string } {
+    const dirUpper = String(sig?.direction ?? "").trim().toUpperCase();
+    const isLong = dirUpper.includes("LONG");
+    const dirLabel = isLong ? "LONG" : "SHORT";
+    const symbol = asFcmStr(sig?.symbol, "MARKET");
+    const tf = asFcmStr(sig?.entry_timeframe, "15m");
+    const aiTag = aiStatus.toUpperCase() === "AI APPROVED" ? " • AI" : "";
+    const title = `FuturesPulse: ${dirLabel} ${symbol} (${tf})${aiTag}`;
+
+    const parts: string[] = [];
+    const entry = Number(sig?.entry_price);
+    const score = Number(sig?.confidence_score);
+    const tp1 = Number(sig?.tp1);
+    const sl = Number(sig?.stop_loss);
+    if (Number.isFinite(entry) && entry > 0) parts.push(`Entry ${entry}`);
+    if (Number.isFinite(score) && score > 0) parts.push(`Score ${score}/100`);
+    if (Number.isFinite(tp1) && tp1 > 0) parts.push(`TP1 ${tp1}`);
+    if (Number.isFinite(sl) && sl > 0) parts.push(`SL ${sl}`);
+    const reason = asFcmStr(sig?.signal_reason).trim().slice(0, 90);
+    const body = parts.length > 0
+        ? (reason ? `${parts.join(" • ")} | ${reason}` : parts.join(" • "))
+        : "Confirmed cloud signal ready. Tap to view setup.";
+
+    return {
+        title,
+        body,
+        color: isLong ? "#00A86B" : "#F00018"
+    };
+}
+
 /**
- * Builds an Android high-priority DATA-ONLY FCM v1 payload.
- * Intentionally omits the top-level `notification` object so Android always invokes
- * `FirebaseMessagingService.onMessageReceived()` when the app is backgrounded or closed.
+ * Builds an Android high-priority FCM v1 payload with both system-tray `notification`
+ * (ensuring guaranteed delivery when the app is force-closed or OEM background-restricted)
+ * and structured `data` (parsed by `FuturesFirebaseMessagingService` in foreground and
+ * passed as Intent extras when tapped from closed/background state).
  */
 export function buildHighPriorityDataFcmPayload(params: {
     token: string;
@@ -48,16 +99,34 @@ export function buildHighPriorityDataFcmPayload(params: {
         sig?.ai_decision_status || aiSummary?.ai_display_status,
         "AI NOT REVIEWED"
     );
+    const notif = formatSignalNotificationText(sig, aiStatus);
 
     return {
         message: {
             token,
+            notification: {
+                title: notif.title,
+                body: notif.body
+            },
             android: {
                 priority: "high",
-                ttl: "3600s"
+                ttl: "3600s",
+                notification: {
+                    channel_id: "futures_trading_signals",
+                    icon: "ic_notification",
+                    color: notif.color,
+                    tag: asFcmStr(sig?.signal_id || eventId),
+                    default_sound: true,
+                    default_vibrate_timings: true,
+                    notification_priority: "PRIORITY_HIGH",
+                    visibility: "PUBLIC"
+                }
             },
             data: {
                 type: "SIGNAL_ALERT",
+                tab: "CHART",
+                title: notif.title,
+                body: notif.body,
                 event_id: asFcmStr(eventId),
                 signal_id: asFcmStr(sig.signal_id),
                 symbol: asFcmStr(sig.symbol),

@@ -100,6 +100,7 @@ fun ElliottWaveIntelligenceCard(
     onSelectCount: (String) -> Unit,
     cloudWaveSummary: CloudElliottWaveSummaryDto? = null,
     cloudAiInsight: CloudElliottWaveAiInsightDto? = null,
+    localAiInsight: ElliottWaveAiInsight? = null,
     modifier: Modifier = Modifier
 ) {
     val allCounts = analysis?.overlay?.counts.orEmpty()
@@ -439,10 +440,10 @@ fun ElliottWaveIntelligenceCard(
                 }
             }
 
-            // Gemini AI Wave Insight (Shortlisted Signals) or Honest Status
+            // Gemini AI Wave Insight (Live AI / Shortlisted Signals)
             Spacer(modifier = Modifier.height(10.dp))
             ElliottAiInsightSection(
-                localAiInsight = analysis.aiInsight,
+                localAiInsight = localAiInsight ?: analysis.aiInsight,
                 cloudAiInsight = cloudAiInsight,
                 cloudWaveSummary = cloudWaveSummary
             )
@@ -676,12 +677,12 @@ private fun ElliottAiInsightSection(
                 }
                 val tagText = when {
                     cloudAiInsight != null -> buildString {
-                        append(cloudAiInsight.modelUsed ?: "gemini-2.5-flash")
+                        append(cloudAiInsight.modelUsed ?: "gemini-3.5-flash-lite")
                         if (cloudAiInsight.cacheHit == true) append(" • CACHE")
                         else if (cloudAiInsight.isFallback == true) append(" • FALLBACK")
                     }
                     localAiInsight != null -> "${localAiInsight.modelUsed}${if (localAiInsight.fromCache) " • CACHE" else ""}"
-                    else -> "SHORTLIST ONLY"
+                    else -> "READY"
                 }
                 V2Badge(
                     text = tagText.uppercase(Locale.US),
@@ -739,7 +740,7 @@ private fun ElliottAiInsightSection(
                 }
                 else -> {
                     Text(
-                        text = "Cloud Gemini AI generates structured wave commentary automatically on shortlisted confirmed signals during 5m cloud cycles. Mathematical Elliott rules & SL/TP remain authoritative.",
+                        text = "Run Gemini AI Analysis above to generate live wave commentary for this chart. Mathematical Elliott rules & SL/TP remain authoritative.",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                         color = TextSecondary
                     )

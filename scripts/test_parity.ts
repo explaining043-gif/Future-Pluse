@@ -27,6 +27,10 @@ import {
     type CloudElliottWaveAiInsight,
     type ElliottAiCacheRepo
 } from "../supabase/functions/_shared/elliottGemini.ts";
+import {
+    buildHighPriorityDataFcmPayload,
+    checkFcmSignalEligibility
+} from "../supabase/functions/_shared/fcmPayload.ts";
 
 function generateSyntheticCandles(
     count: number,
@@ -387,6 +391,62 @@ const cooldownFallback = await analyzeElliottCandidateWithGemini(shortlistMock, 
 assert(fallback429.is_fallback && fallback429.model_used === "gemini-429-fallback", "429 quota response degrades cleanly to deterministic fallback");
 assert(cooldownFallback.is_fallback && cooldownFallback.model_used === "gemini-rate-limit-cooldown" && rateLimitFetches === 1, "Circuit breaker suppresses subsequent Gemini calls during cooldown window");
 resetGeminiCircuitBreakerForTest();
+
+// 9. Cloud FCM Eligibility & Closed-App System-Tray Payload Tests
+console.log("\n--- 9. Cloud FCM Eligibility & Payload Tests ---");
+const fcmBaseSig = {
+    signal_id: "sig-fcm-1",
+    symbol: "1000000MOGUSDT",
+    direction: "CONFIRMED_SHORT",
+    entry_timeframe: "15m",
+    entry_price: 0.0755,
+    stop_loss: 0.07566,
+    tp1: 0.0748,
+    tp2: 0.0742,
+    tp3: 0.0735,
+    confidence_score: 96,
+    signal_quality: "ELITE",
+    regime: "STRONG_BEARISH_TREND",
+    signal_reason: "All 10 gates aligned",
+    expires_at_ms: Date.now() + 3_600_000
+};
+
+assert(
+    checkFcmSignalEligibility({ ...fcmBaseSig, ai_decision_status: "AI NOT REVIEWED", ai_final_decision: "WAIT" }).eligible === true,
+    "FCM allows 10-gate confirmed signal when ai_decision_status is AI NOT REVIEWED even if ai_final_decision=WAIT"
+);
+assert(
+    checkFcmSignalEligibility({ ...fcmBaseSig, ai_decision_status: "AI NOT REVIEWED", ai_final_decision: null }).eligible === true,
+    "FCM allows 10-gate confirmed signal when ai_decision_status is AI NOT REVIEWED and ai_final_decision is null"
+);
+assert(
+    checkFcmSignalEligibility({ ...fcmBaseSig, direction: "CONFIRM_LONG", ai_decision_status: "AI UNAVAILABLE", ai_final_decision: "WAIT" }).eligible === true,
+    "FCM accepts CONFIRM_LONG from priceWatcher when AI is UNAVAILABLE"
+);
+assert(
+    checkFcmSignalEligibility({ ...fcmBaseSig, ai_decision_status: "AI WAIT", ai_final_decision: "WAIT" }).eligible === false,
+    "FCM suppresses explicit AI WAIT decision"
+);
+assert(
+    checkFcmSignalEligibility({ ...fcmBaseSig, ai_decision_status: "WATCHING ENTRY ZONE", ai_final_decision: "WAIT" }).eligible === false,
+    "FCM suppresses WATCHING ENTRY ZONE"
+);
+
+const fcmBuilt = buildHighPriorityDataFcmPayload({
+    token: "test-fcm-token",
+    eventId: "evt-1",
+    sig: fcmBaseSig
+});
+assert(
+    Boolean(fcmBuilt.message.notification?.title) &&
+    Boolean(fcmBuilt.message.notification?.body) &&
+    fcmBuilt.message.android.priority === "high" &&
+    fcmBuilt.message.android.notification.channel_id === "futures_trading_signals" &&
+    fcmBuilt.message.android.notification.notification_priority === "PRIORITY_HIGH" &&
+    fcmBuilt.message.data.tab === "CHART" &&
+    fcmBuilt.message.data.signal_id === "sig-fcm-1",
+    "FCM v1 payload includes system-tray notification + high-priority android channel + CHART tap extras"
+);
 
 console.log(`Decision (full): ${result.decision}, Score: ${result.confluenceScore}/100, SmartEntry: ${result.smartEntryTiming?.timingState}, AllGatesPassed: ${result.allGatesPassed}`);
 console.log(`\n=== PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);

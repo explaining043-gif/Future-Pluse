@@ -264,8 +264,8 @@ fun signalColors(direction: SignalDirection): Pair<Color, Color> = when (directi
 fun V2Badge(
     text: String,
     fgColor: Color,
-    bgColor: Color = fgColor.copy(alpha = 0.14f),
-    borderColor: Color = fgColor.copy(alpha = 0.40f),
+    bgColor: Color = fgColor.copy(alpha = 0.12f),
+    borderColor: Color = fgColor.copy(alpha = 0.32f),
     shape: Shape = BadgeShape,
     modifier: Modifier = Modifier
 ) {
@@ -278,13 +278,13 @@ fun V2Badge(
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 10.5.sp,
-                letterSpacing = 0.4.sp
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+                letterSpacing = 0.3.sp
             ),
             color = fgColor,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.5.dp)
         )
     }
 }

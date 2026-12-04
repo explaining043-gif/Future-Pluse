@@ -37,24 +37,24 @@ private val FuturesDarkColorScheme = darkColorScheme(
     surfaceContainer = TerminalSurfaceHigh,
     surfaceContainerHigh = TerminalSurfaceHighest,
     outline = TerminalBorder,
-    outlineVariant = Color(0xFF20262E)
+    outlineVariant = TerminalBorderSubtle
 )
 
 val FuturesShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(26.dp)
 )
 
-val PillShape = RoundedCornerShape(20.dp)
-val CardShape = RoundedCornerShape(14.dp)
-val ButtonShape = RoundedCornerShape(10.dp)
-val BadgeShape = RoundedCornerShape(6.dp)
-val TileShape = RoundedCornerShape(10.dp)
-val SegControlShape = RoundedCornerShape(11.dp)
-val SegItemShape = RoundedCornerShape(8.dp)
+val PillShape = RoundedCornerShape(24.dp)
+val CardShape = RoundedCornerShape(16.dp)
+val ButtonShape = RoundedCornerShape(12.dp)
+val BadgeShape = RoundedCornerShape(8.dp)
+val TileShape = RoundedCornerShape(12.dp)
+val SegControlShape = RoundedCornerShape(14.dp)
+val SegItemShape = RoundedCornerShape(10.dp)
 
 @Composable
 fun FuturesPulseTheme(

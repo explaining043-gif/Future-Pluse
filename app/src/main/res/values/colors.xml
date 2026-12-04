@@ -10,4 +10,5 @@
     <color name="notification_bullish_green">#FF00A86B</color>
     <color name="notification_bearish_red">#FFF00018</color>
     <color name="notification_neutral_gray">#FF6B7280</color>
+    <color name="notification_app_yellow">#FFF0B90B</color>
 </resources>

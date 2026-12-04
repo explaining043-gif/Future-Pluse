@@ -222,6 +222,7 @@ class FuturesMonitorService : Service() {
 
                         if (triggered.isNotEmpty()) {
                             triggered.forEach { event ->
+                                SignalNotificationHelper.prefetchCoinIcon(applicationContext, event.symbol)
                                 SignalNotificationHelper.postSignalAlert(applicationContext, event)
                             }
                             prefsStore.appendTriggeredAlerts(triggered)
@@ -359,6 +360,7 @@ class FuturesMonitorService : Service() {
     private suspend fun emitTradeAlerts(events: List<TradeNotificationEvent>) {
         if (events.isEmpty()) return
         val alertEvents = events.map { notif ->
+            SignalNotificationHelper.prefetchCoinIcon(applicationContext, notif.symbol)
             SignalNotificationHelper.postTradeAlert(applicationContext, notif)
             val mappedDir = when (SignalNotificationHelper.resolveToneForTradeEvent(notif)) {
                 SignalNotificationHelper.NotificationTone.BULLISH -> SignalDirection.LONG

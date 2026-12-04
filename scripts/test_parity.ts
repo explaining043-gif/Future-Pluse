@@ -440,12 +440,15 @@ const fcmBuilt = buildHighPriorityDataFcmPayload({
 assert(
     Boolean(fcmBuilt.message.notification?.title) &&
     Boolean(fcmBuilt.message.notification?.body) &&
+    fcmBuilt.message.notification.image === "https://bin.bnbstatic.com/static/assets/logos/MOG.png" &&
     fcmBuilt.message.android.priority === "high" &&
     fcmBuilt.message.android.notification.channel_id === "futures_trading_signals" &&
+    fcmBuilt.message.android.notification.color === "#F0B90B" &&
+    fcmBuilt.message.android.notification.image === "https://bin.bnbstatic.com/static/assets/logos/MOG.png" &&
     fcmBuilt.message.android.notification.notification_priority === "PRIORITY_HIGH" &&
     fcmBuilt.message.data.tab === "CHART" &&
     fcmBuilt.message.data.signal_id === "sig-fcm-1",
-    "FCM v1 payload includes system-tray notification + high-priority android channel + CHART tap extras"
+    "FCM v1 payload includes system-tray notification + yellow app color + coin image + CHART tap extras"
 );
 
 console.log(`Decision (full): ${result.decision}, Score: ${result.confluenceScore}/100, SmartEntry: ${result.smartEntryTiming?.timingState}, AllGatesPassed: ${result.allGatesPassed}`);

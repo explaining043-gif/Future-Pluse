@@ -48,7 +48,28 @@ export function checkFcmSignalEligibility(sig: any, nowMs = Date.now()): FcmSign
     return { eligible: true };
 }
 
-function formatSignalNotificationText(sig: any, aiStatus: string): { title: string; body: string; color: string } {
+const NUMERIC_PREFIX_REGEX = /^(1000000|100000|10000|1000)/;
+
+export function extractBaseCoinSymbol(pairSymbol: unknown): string {
+    let coin = asFcmStr(pairSymbol).trim().toUpperCase();
+    for (const quote of ["USDT", "USDC", "BUSD"]) {
+        if (coin.endsWith(quote) && coin.length > quote.length) {
+            coin = coin.slice(0, coin.length - quote.length);
+            break;
+        }
+    }
+    coin = coin.replace(/[/\-_\s]+$/g, "");
+    const stripped = coin.replace(NUMERIC_PREFIX_REGEX, "");
+    return stripped.length > 0 ? stripped : coin;
+}
+
+export function buildCoinNotificationImageUrl(pairSymbol: unknown): string | undefined {
+    const baseCoin = extractBaseCoinSymbol(pairSymbol);
+    if (!baseCoin) return undefined;
+    return `https://bin.bnbstatic.com/static/assets/logos/${encodeURIComponent(baseCoin)}.png`;
+}
+
+function formatSignalNotificationText(sig: any, aiStatus: string): { title: string; body: string; color: string; image?: string } {
     const dirUpper = String(sig?.direction ?? "").trim().toUpperCase();
     const isLong = dirUpper.includes("LONG");
     const dirLabel = isLong ? "LONG" : "SHORT";
@@ -74,7 +95,8 @@ function formatSignalNotificationText(sig: any, aiStatus: string): { title: stri
     return {
         title,
         body,
-        color: isLong ? "#00A86B" : "#F00018"
+        color: "#F0B90B",
+        image: buildCoinNotificationImageUrl(sig?.symbol)
     };
 }
 
@@ -106,7 +128,8 @@ export function buildHighPriorityDataFcmPayload(params: {
             token,
             notification: {
                 title: notif.title,
-                body: notif.body
+                body: notif.body,
+                ...(notif.image ? { image: notif.image } : {})
             },
             android: {
                 priority: "high",
@@ -115,6 +138,7 @@ export function buildHighPriorityDataFcmPayload(params: {
                     channel_id: "futures_trading_signals",
                     icon: "ic_notification",
                     color: notif.color,
+                    ...(notif.image ? { image: notif.image } : {}),
                     tag: asFcmStr(sig?.signal_id || eventId),
                     default_sound: true,
                     default_vibrate_timings: true,

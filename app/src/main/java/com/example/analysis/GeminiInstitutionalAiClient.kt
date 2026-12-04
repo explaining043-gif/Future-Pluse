@@ -1,6 +1,8 @@
 package com.example.analysis
 
+import android.content.Context
 import android.util.Log
+import com.example.ai.configureAppCheck
 import com.example.model.ChartAnalysis
 import com.example.model.CloudInstitutionalAiSummaryDto
 import com.example.model.CloudInstitutionalMtfAssessmentDto
@@ -9,6 +11,7 @@ import com.example.model.ElliottWaveAiInsight
 import com.example.model.HighAccuracyDecision
 import com.example.model.Timeframe
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -72,7 +75,22 @@ sealed interface GeminiAiUiState {
     data class Error(val symbol: String, val timeframe: Timeframe, val message: String) : GeminiAiUiState
 }
 
-class GeminiInstitutionalAiClient {
+class GeminiInstitutionalAiClient(context: Context) {
+
+    private val appContext: Context = context.applicationContext ?: context
+
+    private fun ensureFirebaseInitialized(): FirebaseApp {
+        FirebaseApp.getApps(appContext).firstOrNull()?.let { return it }
+        val initialized = FirebaseApp.initializeApp(appContext)
+        if (initialized != null) {
+            configureAppCheck(appContext, null)
+            return initialized
+        }
+        FirebaseApp.getApps(appContext).firstOrNull()?.let { return it }
+        throw IllegalStateException(
+            "Firebase is not initialized in this APK build (missing google-services.json / google_app_id). Ensure app/google-services.json is included and rebuild the APK."
+        )
+    }
 
     private val institutionalResponseSchema by lazy {
         Schema.obj(
@@ -135,8 +153,9 @@ class GeminiInstitutionalAiClient {
         }
     }
 
-    private fun buildModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
+    private fun buildModel(modelName: String, level: ThinkingLevel): GenerativeModel {
+        val firebaseApp = ensureFirebaseInitialized()
+        return Firebase.ai(app = firebaseApp).generativeModel(
             modelName = modelName,
             systemInstruction = analystSystemInstruction,
             generationConfig = generationConfig {
@@ -149,6 +168,7 @@ class GeminiInstitutionalAiClient {
                 }
             }
         )
+    }
 
     private val primaryModel by lazy {
         // Lowest-cost / lowest-latency Flash-Lite primary model with MINIMAL thinking.
@@ -198,6 +218,7 @@ class GeminiInstitutionalAiClient {
         analysis: ChartAnalysis,
         onStreamingChars: (Int) -> Unit = {}
     ): LiveGeminiAiBriefing {
+        ensureFirebaseInitialized()
         val prompt = buildCompactPrompt(analysis)
         val (jsonString, usedModel) = runWithFallback { model, modelName ->
             val buffer = StringBuilder()

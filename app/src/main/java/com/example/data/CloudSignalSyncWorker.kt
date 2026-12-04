@@ -53,6 +53,9 @@ class CloudSignalSyncWorker(
         }
 
         if (eligibleToNotify.isNotEmpty() && SignalNotificationHelper.areNotificationsAllowed(applicationContext)) {
+            if (eligibleToNotify.size == 1) {
+                SignalNotificationHelper.prefetchCoinIcon(applicationContext, eligibleToNotify.first().symbol)
+            }
             val posted = SignalNotificationHelper.postMissedSignalsRecoveryNotification(
                 context = applicationContext,
                 signals = eligibleToNotify

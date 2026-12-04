@@ -268,7 +268,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     )
     val allPerpContracts: StateFlow<List<PerpContractInfo>> = _allPerpContracts.asStateFlow()
 
-    private val geminiAiClient by lazy { GeminiInstitutionalAiClient() }
+    private val geminiAiClient by lazy { GeminiInstitutionalAiClient(appContext) }
     private val _geminiAiState = MutableStateFlow<GeminiAiUiState>(GeminiAiUiState.Idle)
     val geminiAiState: StateFlow<GeminiAiUiState> = _geminiAiState.asStateFlow()
     private val geminiAiCache = LinkedHashMap<String, LiveGeminiAiBriefing>()
@@ -519,6 +519,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun dispatchTradeNotifications(events: List<TradeNotificationEvent>) {
         if (events.isEmpty()) return
         val alertEvents = events.map { notif ->
+            SignalNotificationHelper.prefetchCoinIcon(appContext, notif.symbol)
             SignalNotificationHelper.postTradeAlert(appContext, notif)
             val mappedDir = when (SignalNotificationHelper.resolveToneForTradeEvent(notif)) {
                 SignalNotificationHelper.NotificationTone.BULLISH -> SignalDirection.LONG
@@ -926,6 +927,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
             if (outcome.triggered.isNotEmpty()) {
                 outcome.triggered.forEach { event ->
+                    SignalNotificationHelper.prefetchCoinIcon(appContext, event.symbol)
                     SignalNotificationHelper.postSignalAlert(appContext, event)
                     _inAppAlertBanner.tryEmit(event)
                 }
@@ -1025,6 +1027,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
 
+            SignalNotificationHelper.prefetchCoinIcon(appContext, event.symbol)
             val posted = SignalNotificationHelper.postSignalAlert(appContext, event)
             if (!notificationsAllowed || !posted) {
                 _alertDiagnostics.update { prev ->

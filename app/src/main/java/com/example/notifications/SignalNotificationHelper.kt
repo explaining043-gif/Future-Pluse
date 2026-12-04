@@ -9,11 +9,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.Build
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -26,16 +32,39 @@ import com.example.model.TradeAlertType
 import com.example.model.TradeDirection
 import com.example.model.TradeNotificationEvent
 import com.example.model.TriggeredAlertEvent
+import com.example.ui.components.buildCryptoIconFallbackUrls
+import com.example.ui.components.extractBaseCoinSymbol
 import com.example.ui.components.formatPrice
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 object SignalNotificationHelper {
 
     private const val TAG = "SignalNotification"
 
+    const val COLOR_APP_YELLOW: Int = 0xFFF0B90B.toInt()
     const val COLOR_BULLISH_GREEN: Int = 0xFF00A86B.toInt()
     const val COLOR_BEARISH_RED: Int = 0xFFF00018.toInt()
     const val COLOR_NEUTRAL_GRAY: Int = 0xFF6B7280.toInt()
+    private const val COLOR_BADGE_BG: Int = 0xFF12161C.toInt()
+    private const val COLOR_COIN_DISC_BG: Int = 0xFF1E2329.toInt()
+    private const val COLOR_RING_BORDER: Int = 0xFF2B3139.toInt()
+    private const val LARGE_ICON_SIZE_PX = 128
+
+    private val FALLBACK_BADGE_COLORS = intArrayOf(
+        0xFFF0B90B.toInt(),
+        0xFF00D2FF.toInt(),
+        0xFF0ECB81.toInt(),
+        0xFF9D7BFF.toInt(),
+        0xFFFF9F43.toInt()
+    )
 
     const val CHANNEL_SIGNALS_ID = "futures_trading_signals"
     const val CHANNEL_MONITOR_ID = "futures_live_monitor"
@@ -56,7 +85,18 @@ object SignalNotificationHelper {
         NEUTRAL(COLOR_NEUTRAL_GRAY)
     }
 
+    private val rawCoinBitmapCache = ConcurrentHashMap<String, Bitmap>()
     private val largeIconCache = ConcurrentHashMap<NotificationTone, Bitmap>()
+    @Volatile
+    private var appLogoLargeIconCache: Bitmap? = null
+
+    private val iconHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(1_000, TimeUnit.MILLISECONDS)
+            .readTimeout(1_000, TimeUnit.MILLISECONDS)
+            .callTimeout(1_200, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     data class FcmPushPayload(
         val title: String,
@@ -179,10 +219,198 @@ object SignalNotificationHelper {
     fun resolveAccentColorForFcm(payload: FcmPushPayload): Int =
         resolveToneForFcm(payload).colorInt
 
+    suspend fun prefetchCoinIcon(context: Context, symbol: String?) {
+        val cleanSymbol = symbol?.trim().orEmpty()
+        if (cleanSymbol.isBlank()) return
+        val baseCoin = extractBaseCoinSymbol(cleanSymbol)
+        if (baseCoin.isBlank()) return
+        if (rawCoinBitmapCache[baseCoin]?.takeIf { !it.isRecycled } != null) return
+
+        withTimeoutOrNull(2_000L) {
+            withContext(Dispatchers.IO) {
+                fetchAndCacheRawCoinBitmap(context.applicationContext ?: context, cleanSymbol)
+            }
+        }
+    }
+
+    private fun coinCacheFile(context: Context, baseCoin: String): File {
+        val safeName = baseCoin.replace(Regex("[^A-Z0-9_-]"), "_")
+        val dir = File(context.cacheDir, "notif_coin_icons")
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, "$safeName.png")
+    }
+
+    private fun fetchAndCacheRawCoinBitmap(context: Context, symbol: String): Bitmap? {
+        val baseCoin = extractBaseCoinSymbol(symbol)
+        if (baseCoin.isBlank()) return null
+
+        rawCoinBitmapCache[baseCoin]?.takeIf { !it.isRecycled }?.let { return it }
+
+        val cacheFile = coinCacheFile(context, baseCoin)
+        if (cacheFile.isFile && cacheFile.length() > 0L) {
+            runCatching {
+                BitmapFactory.decodeFile(cacheFile.absolutePath)
+            }.getOrNull()?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let { cached ->
+                rawCoinBitmapCache[baseCoin] = cached
+                return cached
+            }
+        }
+
+        // Never execute network calls synchronously on the Android main thread.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return null
+        }
+
+        val urls = buildCryptoIconFallbackUrls(symbol)
+        val startedAtMs = System.currentTimeMillis()
+        for (url in urls) {
+            if (System.currentTimeMillis() - startedAtMs >= 1_500L) break
+            val decoded = runCatching {
+                val req = Request.Builder().url(url).build()
+                iconHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val bytes = resp.body?.bytes() ?: return@use null
+                    if (bytes.isEmpty()) return@use null
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
+                    if (bmp.width <= 0 || bmp.height <= 0) return@use null
+                    val normalized = if (bmp.width > 256 || bmp.height > 256) {
+                        Bitmap.createScaledBitmap(bmp, 128, 128, true).also {
+                            if (it !== bmp) bmp.recycle()
+                        }
+                    } else {
+                        bmp
+                    }
+                    runCatching { cacheFile.writeBytes(bytes) }
+                    normalized
+                }
+            }.getOrNull()
+            if (decoded != null) {
+                rawCoinBitmapCache[baseCoin] = decoded
+                return decoded
+            }
+        }
+        return null
+    }
+
+    fun createAppLogoLargeIcon(context: Context): Bitmap? {
+        appLogoLargeIconCache?.takeIf { !it.isRecycled }?.let { return it }
+        return runCatching {
+            val sizePx = LARGE_ICON_SIZE_PX
+            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(COLOR_APP_YELLOW)
+            val canvas = Canvas(bitmap)
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = COLOR_APP_YELLOW
+                style = Paint.Style.FILL
+            }
+            canvas.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), bgPaint)
+
+            val foreground = ContextCompat.getDrawable(context, R.drawable.ic_launcher_logo_foreground)?.mutate()
+            if (foreground != null) {
+                val inset = 16
+                foreground.setBounds(inset, inset, sizePx - inset, sizePx - inset)
+                foreground.draw(canvas)
+            } else {
+                val fallback = ContextCompat.getDrawable(context, R.drawable.ic_notification)?.mutate()
+                if (fallback != null) {
+                    val inset = 22
+                    fallback.setBounds(inset, inset, sizePx - inset, sizePx - inset)
+                    fallback.colorFilter = PorterDuffColorFilter(COLOR_BADGE_BG, PorterDuff.Mode.SRC_IN)
+                    fallback.draw(canvas)
+                }
+            }
+            appLogoLargeIconCache = bitmap
+            bitmap
+        }.getOrNull()
+    }
+
+    fun createCoinLargeIcon(
+        context: Context,
+        symbol: String?,
+        tone: NotificationTone
+    ): Bitmap? {
+        val cleanSymbol = symbol?.trim().orEmpty()
+        val baseCoin = extractBaseCoinSymbol(cleanSymbol)
+        if (baseCoin.isBlank()) {
+            return createAppLogoLargeIcon(context)
+        }
+
+        val rawCoinBitmap = fetchAndCacheRawCoinBitmap(context, cleanSymbol)
+        return runCatching {
+            val sizePx = LARGE_ICON_SIZE_PX
+            val center = sizePx / 2f
+            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            // Outer border holds the signal/trade direction tone (Green/Red/Gray)
+            bitmap.eraseColor(tone.colorInt)
+            val canvas = Canvas(bitmap)
+
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = COLOR_BADGE_BG
+                style = Paint.Style.FILL
+            }
+            canvas.drawCircle(center, center, 52f, bgPaint)
+
+            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = COLOR_RING_BORDER
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
+            canvas.drawCircle(center, center, 50f, ringPaint)
+
+            if (rawCoinBitmap != null && !rawCoinBitmap.isRecycled) {
+                val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_COIN_DISC_BG
+                    style = Paint.Style.FILL
+                }
+                canvas.drawCircle(center, center, 46f, discPaint)
+
+                val clipPath = Path().apply {
+                    addCircle(center, center, 45f, Path.Direction.CW)
+                }
+                val saveCount = canvas.save()
+                canvas.clipPath(clipPath)
+                val dest = RectF(19f, 19f, sizePx - 19f, sizePx - 19f)
+                val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(rawCoinBitmap, null, dest, imgPaint)
+                canvas.restoreToCount(saveCount)
+            } else {
+                val accent = FALLBACK_BADGE_COLORS[abs(baseCoin.hashCode()) % FALLBACK_BADGE_COLORS.size]
+                val tintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(46, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    style = Paint.Style.FILL
+                }
+                canvas.drawCircle(center, center, 46f, tintBgPaint)
+
+                val tintStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2.5f
+                }
+                canvas.drawCircle(center, center, 45f, tintStrokePaint)
+
+                val badgeText = baseCoin.take(4)
+                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accent
+                    textAlign = Paint.Align.CENTER
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textSize = when {
+                        badgeText.length <= 2 -> 32f
+                        badgeText.length == 3 -> 26f
+                        else -> 20f
+                    }
+                }
+                val fm = textPaint.fontMetrics
+                val textY = center - (fm.ascent + fm.descent) / 2f
+                canvas.drawText(badgeText, center, textY, textPaint)
+            }
+            bitmap
+        }.getOrNull()
+    }
+
     fun createDirectionLargeIcon(context: Context, tone: NotificationTone): Bitmap? {
         largeIconCache[tone]?.takeIf { !it.isRecycled }?.let { return it }
         return runCatching {
-            val sizePx = 128
+            val sizePx = LARGE_ICON_SIZE_PX
             val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(tone.colorInt)
             val canvas = Canvas(bitmap)
@@ -429,8 +657,7 @@ object SignalNotificationHelper {
         )
 
         val tone = resolveToneForFcm(payload)
-        val accentColor = tone.colorInt
-        val largeIcon = createDirectionLargeIcon(context, tone)
+        val largeIcon = createCoinLargeIcon(context, payload.symbol, tone)
 
         val expandedText = buildString {
             append(payload.body)
@@ -447,7 +674,7 @@ object SignalNotificationHelper {
 
         val builder = NotificationCompat.Builder(context, payload.channelId)
             .setSmallIcon(R.drawable.ic_notification)
-            .setColor(accentColor)
+            .setColor(COLOR_APP_YELLOW)
             .setContentTitle(payload.title)
             .setContentText(payload.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(expandedText))
@@ -483,8 +710,7 @@ object SignalNotificationHelper {
         )
 
         val tone = resolveToneForSignal(event)
-        val accentColor = tone.colorInt
-        val largeIcon = createDirectionLargeIcon(context, tone)
+        val largeIcon = createCoinLargeIcon(context, event.symbol, tone)
 
         val expandedBody = buildString {
             append(event.message)
@@ -498,7 +724,7 @@ object SignalNotificationHelper {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_SIGNALS_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setColor(accentColor)
+            .setColor(COLOR_APP_YELLOW)
             .setContentTitle(event.title)
             .setContentText(event.message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(expandedBody))
@@ -541,12 +767,12 @@ object SignalNotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val tone = resolveToneForDirection(dir)
-            val largeIcon = createDirectionLargeIcon(context, tone)
+            val largeIcon = createCoinLargeIcon(context, sig.symbol, tone)
             val title = "Synced Cloud Signal: $dirShort ${sig.symbol} (${sig.entryTimeframe})"
             val body = "Entry ${formatPrice(sig.entryPrice)} • Score ${sig.confidenceScore}/100 • TP1 ${formatPrice(sig.tp1)} • SL ${formatPrice(sig.stopLoss)}"
             val builder = NotificationCompat.Builder(context, CHANNEL_FCM_PUSH_ID)
                 .setSmallIcon(R.drawable.ic_notification)
-                .setColor(tone.colorInt)
+                .setColor(COLOR_APP_YELLOW)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -581,7 +807,7 @@ object SignalNotificationHelper {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_FCM_PUSH_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setColor(COLOR_NEUTRAL_GRAY)
+            .setColor(COLOR_APP_YELLOW)
             .setContentTitle("${signals.size} Missed Cloud Signals Synced")
             .setContentText("Tap to inspect synced canonical signals & levels")
             .setStyle(inbox)
@@ -589,7 +815,7 @@ object SignalNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-        createDirectionLargeIcon(context, NotificationTone.NEUTRAL)?.let { builder.setLargeIcon(it) }
+        createAppLogoLargeIcon(context)?.let { builder.setLargeIcon(it) }
         return notifySafely(context, 880200, builder.build())
     }
 
@@ -616,8 +842,7 @@ object SignalNotificationHelper {
         )
 
         val tone = resolveToneForTradeEvent(event)
-        val accentColor = tone.colorInt
-        val largeIcon = createDirectionLargeIcon(context, tone)
+        val largeIcon = createCoinLargeIcon(context, event.symbol, tone)
 
         val expandedBody = buildString {
             append(event.message)
@@ -629,7 +854,7 @@ object SignalNotificationHelper {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_TRADE_TRACKER_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setColor(accentColor)
+            .setColor(COLOR_APP_YELLOW)
             .setContentTitle(event.title)
             .setContentText(event.message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(expandedBody))
@@ -676,7 +901,7 @@ object SignalNotificationHelper {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_MONITOR_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setColor(COLOR_NEUTRAL_GRAY)
+            .setColor(COLOR_APP_YELLOW)
             .setContentTitle(titleText)
             .setContentText(statusText)
             .setOngoing(true)
@@ -684,7 +909,7 @@ object SignalNotificationHelper {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openPending)
             .addAction(0, "Stop Monitor", stopPending)
-        createDirectionLargeIcon(context, NotificationTone.NEUTRAL)?.let {
+        createAppLogoLargeIcon(context)?.let {
             builder.setLargeIcon(it)
         }
         return builder.build()

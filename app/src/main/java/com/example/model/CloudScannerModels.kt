@@ -175,6 +175,9 @@ data class CloudTradingSignalDto(
         ) {
             return false
         }
+        if (aiStatus in setOf("WATCHING ENTRY ZONE", "ZONE REACHED", "CONFIRMING", "ANALYZING", "REJECTED", "INVALIDATED", "EXPIRED")) {
+            return false
+        }
         return true
     }
 

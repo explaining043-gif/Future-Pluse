@@ -271,6 +271,19 @@ Deno.serve(async (req) => {
             cycle.cycle_id
         );
 
+        scheduleBackground(
+            fetch(`${supabaseUrl}/functions/v1/price-watcher`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${supabaseServiceKey}`,
+                    "apikey": supabaseServiceKey
+                },
+                body: JSON.stringify({ triggerSource: "scanner-dispatcher" }),
+                signal: AbortSignal.timeout(8000)
+            }).catch(() => null)
+        );
+
         return new Response(JSON.stringify({
             success: true,
             action: "START_NEW",

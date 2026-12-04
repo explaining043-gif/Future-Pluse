@@ -619,6 +619,62 @@ Deno.serve(async (req) => {
                 .then(() => null, () => null);
         }
 
+        const entrySetupInserts: any[] = [];
+        for (const item of analyzedBatch) {
+            const { symbol: sym, analysis } = item;
+            const review = aiReviewsBySymbol.get(sym) ?? null;
+            if (analysis.entryZoneLow && analysis.entryZoneHigh && analysis.decision !== "NO_TRADE") {
+                const isLong = analysis.decision.includes("LONG");
+                const dir = isLong ? "LONG" : "SHORT";
+                entrySetupInserts.push({
+                    forecast_id: `forecast_${sym}_${analysis.candleConfirmationTime}`,
+                    symbol: sym,
+                    direction: dir,
+                    entry_zone_low: analysis.entryZoneLow,
+                    entry_zone_high: analysis.entryZoneHigh,
+                    preferred_entry_price: analysis.entryPrice,
+                    structural_stop_loss: analysis.stopLoss,
+                    tp1: analysis.tp1,
+                    tp2: analysis.tp2,
+                    tp3: analysis.tp3,
+                    expected_risk_reward: analysis.netRrTp1 ?? 1.8,
+                    invalidation_price: analysis.stopLoss,
+                    confirmation_conditions: [
+                        "15m closed candle holding zone",
+                        "No opposing liquidity sweep",
+                        "RSI & structure confirmation"
+                    ],
+                    setup_status: "WATCHING_ZONE",
+                    status_reason: review?.summary?.reasoning ?? "Predictive zone identified; monitoring for touch",
+                    expires_at_ms: analysis.candleConfirmationTime + 4 * 60 * 60 * 1000,
+                    setup_payload_json: {
+                        symbol: sym,
+                        direction: dir,
+                        entryZoneLow: analysis.entryZoneLow,
+                        entryZoneHigh: analysis.entryZoneHigh,
+                        preferredEntryPrice: analysis.entryPrice,
+                        structuralStopLoss: analysis.stopLoss,
+                        tp1: analysis.tp1,
+                        tp2: analysis.tp2,
+                        tp3: analysis.tp3,
+                        expectedRiskReward: analysis.netRrTp1 ?? 1.8,
+                        confirmationConditions: ["15m closed candle in zone"],
+                        invalidationPrice: analysis.stopLoss,
+                        expiresAtMs: analysis.candleConfirmationTime + 4 * 60 * 60 * 1000,
+                        supportingEvidence: review?.summary?.reason_codes ?? [],
+                        opposingEvidence: [],
+                        setupStatus: "WATCHING_ZONE"
+                    }
+                });
+            }
+        }
+        if (entrySetupInserts.length > 0) {
+            await supabase
+                .from("ai_entry_setups")
+                .insert(entrySetupInserts)
+                .then(() => null, () => null);
+        }
+
         // 8. Complete the batch atomically via v2 5-arg RPC
         const { error: completeErr } = await supabase.rpc("complete_scanner_batch", {
             p_batch_id: claimedBatchId,

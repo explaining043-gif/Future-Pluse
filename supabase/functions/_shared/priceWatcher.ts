@@ -1,0 +1,234 @@
+/**
+ * Autonomous Cloud Price Watcher for FuturePlus Institutional AI Trader.
+ * Monitors active predictive entry zones, detects zone arrival and invalidation,
+ * triggers Gemini re-analysis and fresh confirmation, and transitions state safely.
+ */
+
+import { fetchBinanceMarkPrice } from "./binance.ts";
+import { evaluateZoneConfirmation, type ZoneConfirmationOutcome } from "./geminiConfirmationEngine.ts";
+import type { PredictiveEntryZone } from "./geminiChiefTrader.ts";
+
+export interface ActiveSetupRow {
+    id: string;
+    forecast_id: string;
+    symbol: string;
+    direction: "LONG" | "SHORT";
+    entry_zone_low: number;
+    entry_zone_high: number;
+    preferred_entry_price: number;
+    structural_stop_loss: number;
+    tp1: number;
+    tp2: number;
+    tp3: number;
+    expected_risk_reward: number;
+    invalidation_price: number;
+    expires_at_ms: number;
+    setup_status: string;
+    setup_payload_json: PredictiveEntryZone;
+}
+
+export interface PriceWatcherCycleResult {
+    scannedCount: number;
+    expiredCount: number;
+    invalidatedCount: number;
+    zoneReachedCount: number;
+    confirmedTradesCount: number;
+    rejectedCount: number;
+    waitingCount: number;
+    outboxEnqueuedCount: number;
+}
+
+export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): Promise<PriceWatcherCycleResult> {
+    const result: PriceWatcherCycleResult = {
+        scannedCount: 0,
+        expiredCount: 0,
+        invalidatedCount: 0,
+        zoneReachedCount: 0,
+        confirmedTradesCount: 0,
+        rejectedCount: 0,
+        waitingCount: 0,
+        outboxEnqueuedCount: 0
+    };
+
+    // 1. Fetch active setups in WATCHING_ZONE state
+    const { data: setups, error } = await supabase
+        .from("ai_entry_setups")
+        .select("*")
+        .eq("setup_status", "WATCHING_ZONE")
+        .order("created_at", { ascending: false })
+        .limit(30);
+
+    if (error || !Array.isArray(setups) || setups.length === 0) {
+        return result;
+    }
+
+    result.scannedCount = setups.length;
+
+    // 2. Process each setup
+    for (const setup of setups as ActiveSetupRow[]) {
+        const symbol = setup.symbol;
+        const direction = setup.direction;
+        const isLong = direction === "LONG";
+
+        // Check expiration
+        if (setup.expires_at_ms > 0 && nowMs >= setup.expires_at_ms) {
+            await supabase.from("ai_entry_setups").update({
+                setup_status: "EXPIRED",
+                status_reason: "Forecast expired before zone reached",
+                updated_at: new Date(nowMs).toISOString()
+            }).eq("id", setup.id);
+            result.expiredCount++;
+            continue;
+        }
+
+        // Fetch current live mark price
+        const markInfo = await fetchBinanceMarkPrice(symbol).catch(() => null);
+        if (!markInfo) continue;
+
+        const currentPrice = markInfo.markPrice;
+
+        // Check invalidation before zone touch
+        const isInvalidated = isLong
+            ? currentPrice <= setup.invalidation_price
+            : currentPrice >= setup.invalidation_price;
+
+        if (isInvalidated) {
+            await supabase.from("ai_entry_setups").update({
+                setup_status: "INVALIDATED",
+                status_reason: `Price ${currentPrice} reached invalidation level ${setup.invalidation_price}`,
+                updated_at: new Date(nowMs).toISOString()
+            }).eq("id", setup.id);
+            result.invalidatedCount++;
+            continue;
+        }
+
+        // Check zone arrival: entry_zone_low <= price <= entry_zone_high
+        const inZone = isLong
+            ? (currentPrice <= setup.entry_zone_high && currentPrice >= setup.entry_zone_low * 0.998)
+            : (currentPrice >= setup.entry_zone_low && currentPrice <= setup.entry_zone_high * 1.002);
+
+        if (!inZone) {
+            // Still waiting for price to reach zone
+            continue;
+        }
+
+        result.zoneReachedCount++;
+
+        // Mark as ZONE_REACHED -> CONFIRMING
+        await supabase.from("ai_entry_setups").update({
+            setup_status: "ZONE_REACHED",
+            status_reason: `Price entered zone: ${currentPrice} in [${setup.entry_zone_low}, ${setup.entry_zone_high}]`,
+            updated_at: new Date(nowMs).toISOString()
+        }).eq("id", setup.id);
+
+        // Perform fresh market data confirmation analysis
+        const confirmationOutcome = await evaluateZoneConfirmation({
+            setupId: setup.id,
+            setup: setup.setup_payload_json || {
+                symbol,
+                direction,
+                entryZoneLow: setup.entry_zone_low,
+                entryZoneHigh: setup.entry_zone_high,
+                preferredEntryPrice: setup.preferred_entry_price,
+                structuralStopLoss: setup.structural_stop_loss,
+                tp1: setup.tp1,
+                tp2: setup.tp2,
+                tp3: setup.tp3,
+                expectedRiskReward: setup.expected_risk_reward,
+                confirmationConditions: [],
+                invalidationPrice: setup.invalidation_price,
+                expiresAtMs: setup.expires_at_ms,
+                supportingEvidence: [],
+                opposingEvidence: [],
+                setupStatus: "WATCHING_ZONE"
+            },
+            nowMs
+        });
+
+        // Record confirmation check in ai_confirmation_checks table
+        await supabase.from("ai_confirmation_checks").insert({
+            setup_id: setup.id,
+            symbol,
+            direction,
+            decision: confirmationOutcome.decision,
+            audit_json: confirmationOutcome.audit,
+            risk_firewall_json: confirmationOutcome.riskFirewall,
+            execution_price: confirmationOutcome.executionPrice,
+            reason: confirmationOutcome.reason,
+            passed_checks: confirmationOutcome.audit.passedCheckCount,
+            checked_at: new Date(nowMs).toISOString()
+        }).then(() => null, () => null);
+
+        if (confirmationOutcome.decision === "CONFIRM_LONG" || confirmationOutcome.decision === "CONFIRM_SHORT") {
+            const confirmedStatus = confirmationOutcome.decision;
+            result.confirmedTradesCount++;
+
+            // Update setup status to CONFIRMED
+            await supabase.from("ai_entry_setups").update({
+                setup_status: confirmedStatus,
+                status_reason: confirmationOutcome.reason,
+                confirmed_at: new Date(nowMs).toISOString(),
+                updated_at: new Date(nowMs).toISOString()
+            }).eq("id", setup.id);
+
+            // Insert into trading_signals
+            const dedupeKey = `${symbol}_15m_${confirmationOutcome.decision}_${nowMs}`;
+            const { data: insertedSignals } = await supabase.from("trading_signals").upsert({
+                symbol,
+                direction: confirmationOutcome.decision,
+                entry_timeframe: "15m",
+                entry_price: confirmationOutcome.executionPrice,
+                entry_zone_low: setup.entry_zone_low,
+                entry_zone_high: setup.entry_zone_high,
+                stop_loss: confirmationOutcome.stopLoss,
+                tp1: confirmationOutcome.tp1,
+                tp2: confirmationOutcome.tp2,
+                tp3: confirmationOutcome.tp3,
+                net_rr_tp1: confirmationOutcome.netRr,
+                confidence_score: 85,
+                signal_quality: "INSTITUTIONAL_AI_CONFIRMED",
+                regime: "TREND_ZONE_CONFIRMED",
+                engine_version: "v4-gemini-chief-trader",
+                signal_reason: confirmationOutcome.reason,
+                invalidation_condition: `Close beyond ${confirmationOutcome.stopLoss}`,
+                score_summary: `12-Gate Confirmation: ${confirmationOutcome.audit.passedCheckCount}/12 passed`,
+                ai_decision_status: "AI APPROVED",
+                ai_final_decision: "TRADE",
+                candle_confirmation_time_ms: nowMs,
+                expires_at_ms: nowMs + 4 * 15 * 60 * 1000,
+                dedupe_key: dedupeKey
+            }, { onConflict: "dedupe_key", ignoreDuplicates: true }).select("signal_id");
+
+            if (Array.isArray(insertedSignals) && insertedSignals.length > 0) {
+                const signalIds = insertedSignals.map((s: any) => s.signal_id).filter(Boolean);
+                const { data: outboxCount } = await supabase.rpc("enqueue_signal_outbox_events", {
+                    p_signal_ids: signalIds
+                });
+                result.outboxEnqueuedCount += Number(outboxCount ?? 0);
+            }
+        } else if (confirmationOutcome.decision === "WAIT") {
+            result.waitingCount++;
+            await supabase.from("ai_entry_setups").update({
+                setup_status: "WATCHING_ZONE",
+                status_reason: confirmationOutcome.reason,
+                updated_at: new Date(nowMs).toISOString()
+            }).eq("id", setup.id);
+        } else if (confirmationOutcome.decision === "REJECT_SETUP") {
+            result.rejectedCount++;
+            await supabase.from("ai_entry_setups").update({
+                setup_status: "REJECTED",
+                status_reason: confirmationOutcome.reason,
+                updated_at: new Date(nowMs).toISOString()
+            }).eq("id", setup.id);
+        } else if (confirmationOutcome.decision === "INVALIDATE_SETUP") {
+            result.invalidatedCount++;
+            await supabase.from("ai_entry_setups").update({
+                setup_status: "INVALIDATED",
+                status_reason: confirmationOutcome.reason,
+                updated_at: new Date(nowMs).toISOString()
+            }).eq("id", setup.id);
+        }
+    }
+
+    return result;
+}

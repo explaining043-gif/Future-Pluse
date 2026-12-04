@@ -39,7 +39,7 @@ class FcmAndSupabaseSyncTest {
         assertEquals(92500.5, payload.triggerPrice ?: 0.0, 0.001)
         assertEquals(90800.0, payload.stopLoss ?: 0.0, 0.001)
         assertEquals(92500.0, payload.tp1 ?: 0.0, 0.001)
-        assertEquals("FuturesPulse • BTCUSDT", payload.title)
+        assertEquals("FuturesPulse: LONG BTCUSDT (15m)", payload.title)
         assertEquals("TP1 reached", payload.body)
     }
 

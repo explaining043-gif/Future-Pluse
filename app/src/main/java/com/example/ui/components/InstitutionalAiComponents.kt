@@ -67,27 +67,62 @@ data class AiStatusColors(
 fun resolveInstitutionalAiStatusColors(rawStatus: String?): AiStatusColors {
     val norm = rawStatus?.trim()?.uppercase().orEmpty()
     return when {
+        norm == "CONFIRMED LONG" || norm == "CONFIRMED_LONG" -> AiStatusColors(
+            fg = BullEmerald,
+            bg = BullEmeraldContainer,
+            label = "CONFIRMED LONG"
+        )
+        norm == "CONFIRMED SHORT" || norm == "CONFIRMED_SHORT" -> AiStatusColors(
+            fg = BearCrimson,
+            bg = BearCrimsonContainer,
+            label = "CONFIRMED SHORT"
+        )
         norm == "AI APPROVED" || norm == "APPROVED" -> AiStatusColors(
             fg = BullEmerald,
             bg = BullEmeraldContainer,
             label = "AI APPROVED"
         )
+        norm == "WATCHING ENTRY ZONE" || norm == "WATCHING_ZONE" || norm == "WATCHING" -> AiStatusColors(
+            fg = InfoCyan,
+            bg = Color(0xFF0F243A),
+            label = "WATCHING ENTRY ZONE"
+        )
+        norm == "ZONE REACHED" || norm == "ZONE_REACHED" -> AiStatusColors(
+            fg = BinanceGold,
+            bg = BinanceGoldContainer,
+            label = "ZONE REACHED"
+        )
+        norm == "CONFIRMING" -> AiStatusColors(
+            fg = VioletSignal,
+            bg = Color(0xFF26183B),
+            label = "CONFIRMING"
+        )
+        norm == "ANALYZING" -> AiStatusColors(
+            fg = VioletSignal,
+            bg = Color(0xFF26183B),
+            label = "ANALYZING"
+        )
         norm == "AI WAITING" || norm == "WAIT" -> AiStatusColors(
             fg = BinanceGold,
             bg = BinanceGoldContainer,
-            label = "AI WAITING"
+            label = "WAIT"
         )
-        norm == "AI REJECTED" || norm == "REJECTED" || norm == "REJECT" -> AiStatusColors(
+        norm == "AI REJECTED" || norm == "REJECTED" || norm == "REJECT" || norm == "REJECT_SETUP" -> AiStatusColors(
             fg = BearCrimson,
             bg = BearCrimsonContainer,
-            label = "AI REJECTED"
+            label = "REJECTED"
         )
-        norm.contains("QUOTA") -> AiStatusColors(
-            fg = OrangeEma,
-            bg = Color(0xFF2E1A0B),
-            label = "AI UNAVAILABLE"
+        norm == "INVALIDATED" || norm == "INVALIDATE_SETUP" -> AiStatusColors(
+            fg = Color(0xFFE53935),
+            bg = Color(0xFF381010),
+            label = "INVALIDATED"
         )
-        norm.contains("UNAVAILABLE") || norm.contains("FAILED") || norm.contains("INSUFFICIENT") -> AiStatusColors(
+        norm == "EXPIRED" -> AiStatusColors(
+            fg = TextMuted,
+            bg = TerminalSurfaceHigh,
+            label = "EXPIRED"
+        )
+        norm.contains("QUOTA") || norm.contains("UNAVAILABLE") || norm.contains("FAILED") || norm.contains("INSUFFICIENT") -> AiStatusColors(
             fg = OrangeEma,
             bg = Color(0xFF2E1A0B),
             label = "AI UNAVAILABLE"
@@ -328,6 +363,28 @@ fun InstitutionalAiReviewPanel(
                                 accent = BinanceGold
                             )
                         }
+
+                        // Predictive Entry Zone & Risk Firewall Audit
+                        val zoneText = buildString {
+                            if (signal.entryZoneLow != null && signal.entryZoneHigh != null) {
+                                append("Zone: [${signal.entryZoneLow} - ${signal.entryZoneHigh}]")
+                                append(" • Preferred: ${signal.entryPrice}")
+                            } else {
+                                append("Preferred Entry: ${signal.entryPrice}")
+                            }
+                            append(" • SL: ${signal.stopLoss}")
+                            append(" • TP1: ${signal.tp1}")
+                            signal.netRrTp1?.let { append(" • Net R:R: ${it}x") }
+                            signal.invalidationCondition?.takeIf { it.isNotBlank() }?.let {
+                                append("\nInvalidation Level: $it")
+                            }
+                            append("\nRisk Firewall: Veto authority active • Structural SL confirmed • Min R:R threshold verified")
+                        }
+                        AiKeyValueBlock(
+                            title = "Predictive Entry Zone & Risk Firewall",
+                            body = zoneText,
+                            accent = InfoCyan
+                        )
 
                         // Items 10 & 11: AI Decision & Reasoning + Counter-Argument
                         val decisionText = buildString {

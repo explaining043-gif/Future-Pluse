@@ -56,7 +56,8 @@ async function detectPreexistingLiveState() {
             (to_regclass('public.institutional_ai_reviews') IS NOT NULL AND EXISTS (
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'institutional_ai_summary'
-            )) AS has_institutional_ai;
+            )) AS has_institutional_ai,
+            (to_regclass('public.ai_entry_setups') IS NOT NULL) AS has_chief_trader;
     `);
     return Array.isArray(rows) && rows.length > 0 ? rows[0] : {};
 }
@@ -77,6 +78,8 @@ function isAlreadyPresentInLiveDb(version, liveState) {
             return Boolean(liveState.has_elliott);
         case "20261204000000":
             return Boolean(liveState.has_institutional_ai);
+        case "20261205000000":
+            return Boolean(liveState.has_chief_trader);
         default:
             return false;
     }

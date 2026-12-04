@@ -142,3 +142,24 @@ export async function fetchBinanceKlines(
     candles.sort((a, b) => a.openTime - b.openTime);
     return candles;
 }
+
+export interface BinanceMarkPriceInfo {
+    symbol: string;
+    markPrice: number;
+    indexPrice: number;
+    lastFundingRate: number;
+    nextFundingTime: number;
+}
+
+export async function fetchBinanceMarkPrice(symbol: string): Promise<BinanceMarkPriceInfo> {
+    const url = `https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`;
+    const data = await fetchJsonWithBackoff<any>(url, `Binance premiumIndex ${symbol}`, 8_000, 2);
+    return {
+        symbol: String(data?.symbol ?? symbol),
+        markPrice: parseFloat(data?.markPrice ?? "0") || 0,
+        indexPrice: parseFloat(data?.indexPrice ?? "0") || 0,
+        lastFundingRate: parseFloat(data?.lastFundingRate ?? "0") || 0,
+        nextFundingTime: Number(data?.nextFundingTime ?? 0)
+    };
+}
+

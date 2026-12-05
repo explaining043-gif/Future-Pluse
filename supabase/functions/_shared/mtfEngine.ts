@@ -857,10 +857,11 @@ export function evaluateCloudSymbolWithCache(
     // Gate 4: Closed 15m Confirmation
     const last15mCandle = closedEntryCandles[closedEntryCandles.length - 1];
     const candleClosedOk = allowStaleHistorical || last15mCandle.closeTime <= nowMillis;
-    const isBullBar = last15mCandle.close >= last15mCandle.open;
+    const isStrictBullBar = last15mCandle.close > last15mCandle.open;
+    const isStrictBearBar = last15mCandle.close < last15mCandle.open;
     const directionalClose = !candidateIsShort
-        ? (isBullBar || entryPrice > a15m.ema21Val)
-        : (!isBullBar || entryPrice < a15m.ema21Val);
+        ? (isStrictBullBar || entryPrice > a15m.ema21Val)
+        : (isStrictBearBar || entryPrice < a15m.ema21Val);
     gates.push({
         gateNumber: 4,
         name: "Closed 15m Confirmation",

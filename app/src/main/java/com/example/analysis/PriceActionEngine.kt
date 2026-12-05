@@ -130,10 +130,13 @@ object PriceActionEngine {
             abs(current.close - current.open) / (current.high - current.low)
         } else 0.0
 
+        val currStrictBull = current.close > current.open
+        val currStrictBear = current.close < current.open
+
         if (priorResistance != null &&
             prev.close <= priorResistance + atr * 0.05 &&
             current.close > priorResistance + atr * 0.12 &&
-            current.isBullish &&
+            currStrictBull &&
             bodyRatio >= 0.45 &&
             volRatio >= 1.1
         ) {
@@ -142,7 +145,7 @@ object PriceActionEngine {
         } else if (priorSupport != null &&
             prev.close >= priorSupport - atr * 0.05 &&
             current.close < priorSupport - atr * 0.12 &&
-            !current.isBullish &&
+            currStrictBear &&
             bodyRatio >= 0.45 &&
             volRatio >= 1.1
         ) {
@@ -164,7 +167,7 @@ object PriceActionEngine {
                 }
                 val touchedFlipSupport = current.low <= olderRes + atr * 0.45 &&
                     current.low >= olderRes - atr * 0.35
-                if (brokeEarlier && touchedFlipSupport && current.close > olderRes && current.isBullish) {
+                if (brokeEarlier && touchedFlipSupport && current.close > olderRes && currStrictBull) {
                     breakoutRetest = BreakoutDirection.BULLISH
                     details += "Bullish breakout-retest hold above flipped resistance"
                 }
@@ -181,7 +184,7 @@ object PriceActionEngine {
                     }
                     val touchedFlipResistance = current.high >= olderSup - atr * 0.45 &&
                         current.high <= olderSup + atr * 0.35
-                    if (brokeEarlier && touchedFlipResistance && current.close < olderSup && !current.isBullish) {
+                    if (brokeEarlier && touchedFlipResistance && current.close < olderSup && currStrictBear) {
                         breakoutRetest = BreakoutDirection.BEARISH
                         details += "Bearish breakdown-retest rejection below flipped support"
                     }
@@ -196,14 +199,14 @@ object PriceActionEngine {
         if (nearestSup != null &&
             current.low <= nearestSup + atr * 0.45 &&
             current.close > nearestSup &&
-            current.isBullish
+            currStrictBull
         ) {
             srReaction = SrReactionType.SUPPORT_BOUNCE
             details += "Bullish bounce reaction off causal support zone"
         } else if (nearestRes != null &&
             current.high >= nearestRes - atr * 0.45 &&
             current.close < nearestRes &&
-            !current.isBullish
+            currStrictBear
         ) {
             srReaction = SrReactionType.RESISTANCE_REJECTION
             details += "Bearish rejection off causal resistance zone"
@@ -319,7 +322,12 @@ object PriceActionEngine {
         val lowerWick = min(curr.open, curr.close) - curr.low
         val prevBody = abs(prev.close - prev.open)
 
-        val bullishEngulfing = curr.isBullish && !prev.isBullish &&
+        val currBull = curr.close > curr.open
+        val currBear = curr.close < curr.open
+        val prevBull = prev.close > prev.open
+        val prevBear = prev.close < prev.open
+
+        val bullishEngulfing = currBull && prevBear &&
             curr.open <= prev.close * 1.001 &&
             curr.close >= prev.open &&
             body > prevBody * 1.05 &&
@@ -327,7 +335,7 @@ object PriceActionEngine {
 
         if (bullishEngulfing) return CandlePatternType.BULLISH_ENGULFING
 
-        val bearishEngulfing = !curr.isBullish && prev.isBullish &&
+        val bearishEngulfing = currBear && prevBull &&
             curr.open >= prev.close * 0.999 &&
             curr.close <= prev.open &&
             body > prevBody * 1.05 &&
@@ -347,10 +355,10 @@ object PriceActionEngine {
 
         if (bearishPin) return CandlePatternType.BEARISH_PIN_BAR
 
-        if (curr.isBullish && body / range >= 0.72 && body >= atr * 0.85) {
+        if (currBull && body / range >= 0.72 && body >= atr * 0.85) {
             return CandlePatternType.STRONG_BULL_MARUBOZU
         }
-        if (!curr.isBullish && body / range >= 0.72 && body >= atr * 0.85) {
+        if (currBear && body / range >= 0.72 && body >= atr * 0.85) {
             return CandlePatternType.STRONG_BEAR_MARUBOZU
         }
         return CandlePatternType.NONE

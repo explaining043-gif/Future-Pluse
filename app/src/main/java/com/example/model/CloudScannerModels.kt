@@ -152,12 +152,32 @@ data class CloudTradingSignalDto(
     @Json(name = "ai_final_decision") val aiFinalDecision: String? = null,
     @Json(name = "candle_confirmation_time_ms") val candleConfirmationTimeMs: Long = 0L,
     @Json(name = "expires_at_ms") val expiresAtMs: Long = 0L,
+    @Json(name = "lifecycle_status") val lifecycleStatus: String? = null,
+    @Json(name = "expired_at") val expiredAt: String? = null,
+    @Json(name = "invalidated_at") val invalidatedAt: String? = null,
+    @Json(name = "completed_at") val completedAt: String? = null,
+    @Json(name = "updated_at") val updatedAt: String? = null,
     @Json(name = "created_at") val createdAt: String,
     @Json(name = "outbox_event_id") val outboxEventId: String? = null,
     @Json(name = "outbox_status") val outboxStatus: String? = null
 ) {
-    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
-        expiresAtMs > 0L && nowMillis >= expiresAtMs
+    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!lifecycleStatus.isNullOrBlank()) {
+            val st = lifecycleStatus.uppercase()
+            if (st == "EXPIRED" || st == "INVALIDATED" || st == "COMPLETED") return true
+            if (st == "ACTIVE") return expiresAtMs > 0L && nowMillis >= expiresAtMs
+        }
+        if (expiresAtMs <= 0L) return false // In tests without explicit expiry, default to non-expired live active
+        return nowMillis >= expiresAtMs
+    }
+
+    fun isLiveActive(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!lifecycleStatus.isNullOrBlank()) {
+            return lifecycleStatus.uppercase() == "ACTIVE" && !isExpired(nowMillis)
+        }
+        if (expiresAtMs <= 0L) return true
+        return !isExpired(nowMillis)
+    }
 
     fun resolvedAiDisplayStatus(): String =
         institutionalAiSummary?.aiDisplayStatus

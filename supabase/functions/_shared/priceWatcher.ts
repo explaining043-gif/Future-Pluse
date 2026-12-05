@@ -50,11 +50,27 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
         outboxEnqueuedCount: 0
     };
 
+    // 0. Sweep bulk overdue WATCHING_ZONE setups to EXPIRED first
+    const nowIso = new Date(nowMs).toISOString();
+    const { count: bulkExpiredCount } = await supabase
+        .from("ai_entry_setups")
+        .update({
+            setup_status: "EXPIRED",
+            status_reason: "Forecast expired before zone reached",
+            updated_at: nowIso
+        }, { count: "exact" })
+        .eq("setup_status", "WATCHING_ZONE")
+        .gt("expires_at_ms", 0)
+        .lte("expires_at_ms", nowMs);
+
+    result.expiredCount += Number(bulkExpiredCount ?? 0);
+
     // 1. Fetch active setups in WATCHING_ZONE state
     const { data: setups, error } = await supabase
         .from("ai_entry_setups")
         .select("*")
         .eq("setup_status", "WATCHING_ZONE")
+        .gt("expires_at_ms", nowMs)
         .order("created_at", { ascending: false })
         .limit(30);
 
@@ -70,17 +86,6 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
         const direction = setup.direction;
         const isLong = direction === "LONG";
 
-        // Check expiration
-        if (setup.expires_at_ms > 0 && nowMs >= setup.expires_at_ms) {
-            await supabase.from("ai_entry_setups").update({
-                setup_status: "EXPIRED",
-                status_reason: "Forecast expired before zone reached",
-                updated_at: new Date(nowMs).toISOString()
-            }).eq("id", setup.id);
-            result.expiredCount++;
-            continue;
-        }
-
         // Fetch current live mark price
         const markInfo = await fetchBinanceMarkPrice(symbol).catch(() => null);
         if (!markInfo) continue;
@@ -93,12 +98,19 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
             : currentPrice >= setup.invalidation_price;
 
         if (isInvalidated) {
-            await supabase.from("ai_entry_setups").update({
-                setup_status: "INVALIDATED",
-                status_reason: `Price ${currentPrice} reached invalidation level ${setup.invalidation_price}`,
-                updated_at: new Date(nowMs).toISOString()
-            }).eq("id", setup.id);
-            result.invalidatedCount++;
+            const { data: claimedInv } = await supabase
+                .from("ai_entry_setups")
+                .update({
+                    setup_status: "INVALIDATED",
+                    status_reason: `Price ${currentPrice} reached invalidation level ${setup.invalidation_price}`,
+                    updated_at: nowIso
+                })
+                .eq("id", setup.id)
+                .eq("setup_status", "WATCHING_ZONE")
+                .select("id")
+                .maybeSingle();
+
+            if (claimedInv) result.invalidatedCount++;
             continue;
         }
 
@@ -112,14 +124,25 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
             continue;
         }
 
-        result.zoneReachedCount++;
+        // Atomic claim: transition from WATCHING_ZONE to ZONE_REACHED
+        const { data: claimedZone } = await supabase
+            .from("ai_entry_setups")
+            .update({
+                setup_status: "ZONE_REACHED",
+                status_reason: `Price entered zone: ${currentPrice} in [${setup.entry_zone_low}, ${setup.entry_zone_high}]`,
+                updated_at: nowIso
+            })
+            .eq("id", setup.id)
+            .eq("setup_status", "WATCHING_ZONE")
+            .select("id")
+            .maybeSingle();
 
-        // Mark as ZONE_REACHED -> CONFIRMING
-        await supabase.from("ai_entry_setups").update({
-            setup_status: "ZONE_REACHED",
-            status_reason: `Price entered zone: ${currentPrice} in [${setup.entry_zone_low}, ${setup.entry_zone_high}]`,
-            updated_at: new Date(nowMs).toISOString()
-        }).eq("id", setup.id);
+        if (!claimedZone) {
+            // Already claimed by another concurrent tick
+            continue;
+        }
+
+        result.zoneReachedCount++;
 
         // Perform fresh market data confirmation analysis
         const confirmationOutcome = await evaluateZoneConfirmation({
@@ -156,7 +179,7 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
             execution_price: confirmationOutcome.executionPrice,
             reason: confirmationOutcome.reason,
             passed_checks: confirmationOutcome.audit.passedCheckCount,
-            checked_at: new Date(nowMs).toISOString()
+            checked_at: nowIso
         }).then(() => null, () => null);
 
         if (confirmationOutcome.decision === "CONFIRM_LONG" || confirmationOutcome.decision === "CONFIRM_SHORT") {
@@ -167,12 +190,12 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
             await supabase.from("ai_entry_setups").update({
                 setup_status: confirmedStatus,
                 status_reason: confirmationOutcome.reason,
-                confirmed_at: new Date(nowMs).toISOString(),
-                updated_at: new Date(nowMs).toISOString()
+                confirmed_at: nowIso,
+                updated_at: nowIso
             }).eq("id", setup.id);
 
-            // Insert into trading_signals
-            const dedupeKey = `${symbol}_15m_${confirmationOutcome.decision}_${nowMs}`;
+            // Insert into trading_signals with deterministic dedupe_key based on setup id
+            const dedupeKey = `ai_setup_${setup.id}_${confirmationOutcome.decision}`;
             const { data: insertedSignals } = await supabase.from("trading_signals").upsert({
                 symbol,
                 direction: confirmationOutcome.decision,

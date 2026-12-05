@@ -159,17 +159,19 @@ function detectPaCandlePattern(curr: Candle, prev: Candle, atr: number): CandleP
     const upperWick = curr.high - Math.max(curr.open, curr.close);
     const lowerWick = Math.min(curr.open, curr.close) - curr.low;
     const prevBody = Math.abs(prev.close - prev.open);
-    const currBull = curr.close >= curr.open;
-    const prevBull = prev.close >= prev.open;
+    const currBull = curr.close > curr.open;
+    const currBear = curr.close < curr.open;
+    const prevBull = prev.close > prev.open;
+    const prevBear = prev.close < prev.open;
 
-    const bullishEngulfing = currBull && !prevBull &&
+    const bullishEngulfing = currBull && prevBear &&
         curr.open <= prev.close * 1.001 &&
         curr.close >= prev.open &&
         body > prevBody * 1.05 &&
         body >= atr * 0.35;
     if (bullishEngulfing) return CandlePatternType.BULLISH_ENGULFING;
 
-    const bearishEngulfing = !currBull && prevBull &&
+    const bearishEngulfing = currBear && prevBull &&
         curr.open >= prev.close * 0.999 &&
         curr.close <= prev.open &&
         body > prevBody * 1.05 &&
@@ -189,7 +191,7 @@ function detectPaCandlePattern(curr: Candle, prev: Candle, atr: number): CandleP
     if (currBull && body / range >= 0.72 && body >= atr * 0.85) {
         return CandlePatternType.STRONG_BULL_MARUBOZU;
     }
-    if (!currBull && body / range >= 0.72 && body >= atr * 0.85) {
+    if (currBear && body / range >= 0.72 && body >= atr * 0.85) {
         return CandlePatternType.STRONG_BEAR_MARUBOZU;
     }
     return CandlePatternType.NONE;
@@ -264,13 +266,14 @@ export function analyzePriceAction(
 
     let confirmedBreakout: BreakoutDirection = BreakoutDirection.NONE;
     const bodyRatio = current.high > current.low ? Math.abs(current.close - current.open) / (current.high - current.low) : 0;
-    const currBull = current.close >= current.open;
+    const currStrictBull = current.close > current.open;
+    const currStrictBear = current.close < current.open;
 
     if (
         priorResistance !== null &&
         prev.close <= priorResistance + atr * 0.05 &&
         current.close > priorResistance + atr * 0.12 &&
-        currBull &&
+        currStrictBull &&
         bodyRatio >= 0.45 &&
         volRatio >= 1.1
     ) {
@@ -280,7 +283,7 @@ export function analyzePriceAction(
         priorSupport !== null &&
         prev.close >= priorSupport - atr * 0.05 &&
         current.close < priorSupport - atr * 0.12 &&
-        !currBull &&
+        currStrictBear &&
         bodyRatio >= 0.45 &&
         volRatio >= 1.1
     ) {
@@ -302,7 +305,7 @@ export function analyzePriceAction(
                 }
             }
             const touchedFlipSupport = current.low <= olderRes + atr * 0.45 && current.low >= olderRes - atr * 0.35;
-            if (brokeEarlier && touchedFlipSupport && current.close > olderRes && currBull) {
+            if (brokeEarlier && touchedFlipSupport && current.close > olderRes && currStrictBull) {
                 breakoutRetest = BreakoutDirection.BULLISH;
                 details.push("Bullish breakout-retest hold above flipped resistance");
             }
@@ -320,7 +323,7 @@ export function analyzePriceAction(
                     }
                 }
                 const touchedFlipRes = current.high >= olderSup - atr * 0.45 && current.high <= olderSup + atr * 0.35;
-                if (brokeEarlier && touchedFlipRes && current.close < olderSup && !currBull) {
+                if (brokeEarlier && touchedFlipRes && current.close < olderSup && currStrictBear) {
                     breakoutRetest = BreakoutDirection.BEARISH;
                     details.push("Bearish breakdown-retest rejection below flipped support");
                 }
@@ -331,10 +334,10 @@ export function analyzePriceAction(
     let srReaction: SrReactionType = SrReactionType.NONE;
     const nearestSup = supports.length > 0 ? supports[supports.length - 1] : null;
     const nearestRes = resistances.length > 0 ? resistances[0] : null;
-    if (nearestSup !== null && current.low <= nearestSup + atr * 0.45 && current.close > nearestSup && currBull) {
+    if (nearestSup !== null && current.low <= nearestSup + atr * 0.45 && current.close > nearestSup && currStrictBull) {
         srReaction = SrReactionType.SUPPORT_BOUNCE;
         details.push("Bullish bounce reaction off causal support zone");
-    } else if (nearestRes !== null && current.high >= nearestRes - atr * 0.45 && current.close < nearestRes && !currBull) {
+    } else if (nearestRes !== null && current.high >= nearestRes - atr * 0.45 && current.close < nearestRes && currStrictBear) {
         srReaction = SrReactionType.RESISTANCE_REJECTION;
         details.push("Bearish rejection off causal resistance zone");
     }

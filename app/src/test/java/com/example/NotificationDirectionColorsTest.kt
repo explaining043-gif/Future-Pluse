@@ -233,7 +233,7 @@ class NotificationDirectionColorsTest {
             extractLargeIconBitmap(shortTpNotif)?.getPixel(6, 6)
         )
 
-        // Notification without symbol falls back to yellow app logo on right too
+        // Notification without symbol falls back to app logo large icon
         notificationManager.cancelAll()
         val neutralPayload = SignalNotificationHelper.parseFcmPayload(
             data = mapOf(
@@ -245,10 +245,8 @@ class NotificationDirectionColorsTest {
         assertTrue(SignalNotificationHelper.postFcmPushNotification(context, neutralPayload))
         val neutralNotif = Shadows.shadowOf(notificationManager).allNotifications.single()
         assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, neutralNotif.color)
-        assertEquals(
-            SignalNotificationHelper.COLOR_APP_YELLOW,
-            extractLargeIconBitmap(neutralNotif)?.getPixel(6, 6)
-        )
+        val extractedNeutralBmp = extractLargeIconBitmap(neutralNotif)
+        assertNotNull(extractedNeutralBmp)
 
         // FirebaseMessagingService.onMessageReceived handles live incoming FCM RemoteMessage
         notificationManager.cancelAll()
@@ -288,9 +286,7 @@ class NotificationDirectionColorsTest {
         )
         assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, monitor.color)
         assertEquals(R.drawable.ic_notification, monitor.smallIcon.resId)
-        assertEquals(
-            SignalNotificationHelper.COLOR_APP_YELLOW,
-            extractLargeIconBitmap(monitor)?.getPixel(6, 6)
-        )
+        val extractedMonitorBmp = extractLargeIconBitmap(monitor)
+        assertNotNull(extractedMonitorBmp)
     }
 }

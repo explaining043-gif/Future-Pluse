@@ -1312,8 +1312,10 @@ object HighAccuracySignalEngine {
 
         val lastClosed = closedEntryCandles.last()
         val candleClosedOk = allowStaleHistorical || lastClosed.closeTime <= nowMillis
-        val directionalClose = if (!isShort) lastClosed.isBullish || entryMetrics.closePrice > entry.ema21
-        else !lastClosed.isBullish || entryMetrics.closePrice < entry.ema21
+        val isStrictBullBar = lastClosed.close > lastClosed.open
+        val isStrictBearBar = lastClosed.close < lastClosed.open
+        val directionalClose = if (!isShort) isStrictBullBar || entryMetrics.closePrice > entry.ema21
+        else isStrictBearBar || entryMetrics.closePrice < entry.ema21
         val timingTf = stack.optionalTimingTf
         val timingLast = timingCandles?.lastOrNull()
         val timingOk = if (timingTf == null || timingTf == entry.timeframe) {

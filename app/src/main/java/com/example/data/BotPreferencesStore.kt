@@ -378,7 +378,7 @@ class BotPreferencesStore(private val context: Context) {
     suspend fun getCloudSignalsCacheSnapshot(): List<CloudTradingSignalDto> = cloudSignalsCacheFlow.first()
 
     suspend fun mergeAndSaveCloudSignalsCache(incoming: List<CloudTradingSignalDto>): List<CloudTradingSignalDto> {
-        val maxAgeMillis = 24L * 60L * 60L * 1000L
+        val maxAgeMillis = 7L * 24L * 60L * 60L * 1000L // Retain archive for 7 days
         val now = System.currentTimeMillis()
         var mergedResult: List<CloudTradingSignalDto> = emptyList()
         context.botDataStore.edit { prefs ->
@@ -401,14 +401,19 @@ class BotPreferencesStore(private val context: Context) {
             }
             for (item in validIncoming) {
                 val prev = byId[item.signalId]
-                byId[item.signalId] = if (prev != null && item.outboxEventId == null && prev.outboxEventId != null) {
-                    item.copy(outboxEventId = prev.outboxEventId, outboxStatus = prev.outboxStatus)
+                // Merge lifecycle state and preserve outbox states
+                val resolvedLifecycle = item.lifecycleStatus?.takeIf { it.isNotBlank() } ?: prev?.lifecycleStatus ?: "ACTIVE"
+                val mergedItem = item.copy(lifecycleStatus = resolvedLifecycle)
+
+                byId[item.signalId] = if (prev != null && mergedItem.outboxEventId == null && prev.outboxEventId != null) {
+                    mergedItem.copy(outboxEventId = prev.outboxEventId, outboxStatus = prev.outboxStatus)
                 } else {
-                    item
+                    mergedItem
                 }
             }
             val sorted = byId.values.sortedWith(
-                compareByDescending<CloudTradingSignalDto> { it.candleConfirmationTimeMs }
+                compareByDescending<CloudTradingSignalDto> { it.isLiveActive(now) }
+                    .thenByDescending { it.candleConfirmationTimeMs }
                     .thenByDescending { it.createdAt }
             )
             mergedResult = sorted

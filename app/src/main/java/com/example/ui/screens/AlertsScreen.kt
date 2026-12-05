@@ -1123,6 +1123,15 @@ private fun CloudSignalsFeedCard(
     onRefresh: () -> Unit,
     onOpenChart: (String, Timeframe) -> Unit
 ) {
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(15_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
     val healthStatus = healthSummary?.healthStatus?.uppercase(java.util.Locale.US)?.takeIf { it.isNotBlank() }
     val healthColor = when (healthStatus) {
         "HEALTHY", "COMPLETED", "OK" -> BullEmerald
@@ -1130,6 +1139,15 @@ private fun CloudSignalsFeedCard(
         "FAILED" -> BearCrimson
         else -> InfoCyan
     }
+
+    val liveSignals = remember(cloudSignals, nowMs) {
+        cloudSignals.filter { it.isLiveActive(nowMs) }
+    }
+    val expiredSignals = remember(cloudSignals, nowMs) {
+        cloudSignals.filter { !it.isLiveActive(nowMs) }
+    }
+
+    var expiredExpanded by remember { mutableStateOf(false) }
 
     Surface(
         color = TerminalSurface,
@@ -1184,11 +1202,11 @@ private fun CloudSignalsFeedCard(
                         text = when {
                             isLoading -> "SYNCING"
                             errorMessage != null && cloudSignals.isEmpty() -> "SETUP"
-                            else -> "${cloudSignals.size}"
+                            else -> "${liveSignals.size} LIVE"
                         },
                         fgColor = when {
                             errorMessage != null && cloudSignals.isEmpty() -> BearCrimson
-                            cloudSignals.isNotEmpty() -> BullEmerald
+                            liveSignals.isNotEmpty() -> BullEmerald
                             else -> TextSecondary
                         },
                         bgColor = TerminalSurfaceHigh,
@@ -1245,25 +1263,48 @@ private fun CloudSignalsFeedCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-            if (errorMessage != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // LIVE SIGNALS SECTION
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("live_signals_section"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "ACTIVE LIVE SIGNALS (${liveSignals.size})",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = BullEmerald
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            if (errorMessage != null && cloudSignals.isEmpty()) {
                 Text(
                     text = errorMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = BearCrimson
                 )
-            } else if (cloudSignals.isEmpty()) {
+            } else if (liveSignals.isEmpty()) {
                 Text(
                     text = stringResource(R.string.cloud_signals_empty),
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
             } else {
-                cloudSignals.forEachIndexed { idx, sig ->
+                liveSignals.forEachIndexed { idx, sig ->
                     val isLong = sig.direction.contains("LONG", ignoreCase = true)
                     val direction = if (isLong) SignalDirection.STRONG_LONG else SignalDirection.STRONG_SHORT
                     val parts = splitPerpSymbol(sig.symbol)
-                    val expired = sig.isExpired()
+                    val remainingMs = (sig.expiresAtMs - nowMs).coerceAtLeast(0L)
+                    val remainingMin = remainingMs / 60_000L
+                    val countdownStr = if (remainingMin > 0) "${remainingMin}m left" else "< 1m left"
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1280,10 +1321,7 @@ private fun CloudSignalsFeedCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            CoinLogo(
-                                symbol = sig.symbol,
-                                size = 24.dp
-                            )
+                            CoinLogo(symbol = sig.symbol, size = 24.dp)
                             Text(
                                 text = "${parts.first}/${parts.second}",
                                 style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Bold),
@@ -1297,14 +1335,12 @@ private fun CloudSignalsFeedCard(
                                 borderColor = BinanceGold.copy(alpha = 0.45f)
                             )
                             com.example.ui.components.InstitutionalAiStatusBadge(signal = sig)
-                            if (expired) {
-                                V2Badge(
-                                    text = "EXPIRED",
-                                    fgColor = BinanceGold,
-                                    bgColor = TerminalSurfaceHigh,
-                                    borderColor = BinanceGold.copy(alpha = 0.45f)
-                                )
-                            }
+                            V2Badge(
+                                text = countdownStr,
+                                fgColor = InfoCyan,
+                                bgColor = TerminalSurfaceHigh,
+                                borderColor = InfoCyan.copy(alpha = 0.45f)
+                            )
                             Spacer(modifier = Modifier.weight(1f))
                             Text(
                                 text = sig.entryTimeframe,
@@ -1330,11 +1366,129 @@ private fun CloudSignalsFeedCard(
                             initiallyExpanded = false
                         )
                     }
-                    if (idx < cloudSignals.lastIndex) {
+                    if (idx < liveSignals.lastIndex) {
                         HorizontalDivider(
                             color = TerminalBorder.copy(alpha = 0.55f),
                             modifier = Modifier.padding(vertical = 6.dp)
                         )
+                    }
+                }
+            }
+
+            // EXPIRED / ARCHIVED SIGNALS ACCORDION
+            if (expiredSignals.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Surface(
+                    color = TerminalSurfaceHigh,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = BadgeShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(BadgeShape)
+                        .clickable { expiredExpanded = !expiredExpanded }
+                        .testTag("expired_signals_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "EXPIRED & ARCHIVED SIGNALS",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = TextSecondary
+                            )
+                            V2Badge(
+                                text = "${expiredSignals.size}",
+                                fgColor = TextSecondary,
+                                bgColor = TerminalSurface,
+                                borderColor = TerminalBorder
+                            )
+                        }
+                        Icon(
+                            imageVector = if (expiredExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (expiredExpanded) "Collapse Expired Archive" else "Expand Expired Archive",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = expiredExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                            .testTag("expired_signals_section"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        expiredSignals.forEachIndexed { idx, sig ->
+                            val isLong = sig.direction.contains("LONG", ignoreCase = true)
+                            val direction = if (isLong) SignalDirection.STRONG_LONG else SignalDirection.STRONG_SHORT
+                            val parts = splitPerpSymbol(sig.symbol)
+                            val badgeLabel = sig.lifecycleStatus?.uppercase()?.takeIf { it.isNotBlank() } ?: "EXPIRED"
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(BadgeShape)
+                                    .clickable {
+                                        onOpenChart(sig.symbol, Timeframe.fromCode(sig.entryTimeframe))
+                                    }
+                                    .background(ObsidianBg.copy(alpha = 0.4f))
+                                    .padding(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CoinLogo(symbol = sig.symbol, size = 22.dp)
+                                    Text(
+                                        text = "${parts.first}/${parts.second}",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                        color = TextSecondary
+                                    )
+                                    SignalBadge(direction = direction, compact = true, filled = false)
+                                    V2Badge(
+                                        text = badgeLabel,
+                                        fgColor = BinanceGold,
+                                        bgColor = TerminalSurfaceHigh,
+                                        borderColor = BinanceGold.copy(alpha = 0.45f)
+                                    )
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    Text(
+                                        text = sig.entryTimeframe,
+                                        style = MonoCaption.copy(fontSize = 11.sp),
+                                        color = TextMuted
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = buildAnnotatedString {
+                                        withStyle(SpanStyle(color = TextSecondary)) { append("Entry ") }
+                                        withStyle(SpanStyle(color = TextSecondary)) { append(formatPrice(sig.entryPrice)) }
+                                        withStyle(SpanStyle(color = TextSecondary)) { append(" · SL ") }
+                                        withStyle(SpanStyle(color = TextSecondary)) { append(formatPrice(sig.stopLoss)) }
+                                        withStyle(SpanStyle(color = TextSecondary)) { append(" · TP1 ") }
+                                        withStyle(SpanStyle(color = TextSecondary)) { append(formatPrice(sig.tp1)) }
+                                    },
+                                    style = MonoCaption.copy(fontSize = 11.sp)
+                                )
+                            }
+                            if (idx < expiredSignals.lastIndex) {
+                                HorizontalDivider(
+                                    color = TerminalBorder.copy(alpha = 0.35f),
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }

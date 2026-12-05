@@ -64,11 +64,22 @@ export async function evaluateZoneConfirmation(params: {
 
     const latestClosedCandle = c15m.length > 0 ? c15m[c15m.length - 1] : null;
     const currentPrice = markInfo?.markPrice ?? latestClosedCandle?.close ?? params.setup.preferredEntryPrice;
-    const atr14 = computeAtr(c15m, 14);
-    const rsi14 = computeRsi(c15m, 14);
-    const macd = computeMacd(c15m);
-    const structure = analyzeMarketStructure(c15m, atr14);
-    const liquidity = analyzeLiquidity(c15m, structure, atr14);
+    
+    // Ensure unclosed current 15m candle is stripped if present
+    const nowMsLocal = Date.now();
+    const closedCandles15m = c15m.filter(c => c.closeTime <= nowMsLocal - 5000);
+    const effectiveCandles = closedCandles15m.length >= 10 ? closedCandles15m : c15m;
+    const effectiveLatest = effectiveCandles.length > 0 ? effectiveCandles[effectiveCandles.length - 1] : latestClosedCandle;
+
+    const closes = effectiveCandles.map(c => c.close);
+    const atr14Array = computeAtr(effectiveCandles, 14);
+    const latestAtr = atr14Array[atr14Array.length - 1] ?? (currentPrice * 0.01);
+    const rsi14 = computeRsi(closes, 14);
+    const macdResult = computeMacd(closes);
+    const latestMacdHist = macdResult.macdHist[macdResult.macdHist.length - 1] ?? 0;
+
+    const structure = analyzeMarketStructure(effectiveCandles, latestAtr);
+    const liquidity = analyzeLiquidity(effectiveCandles, structure.analysis.pivotHighs, structure.analysis.pivotLows, latestAtr, effectiveCandles.length - 1);
 
     const auditDetails: string[] = [];
     let passedCount = 0;
@@ -83,10 +94,10 @@ export async function evaluateZoneConfirmation(params: {
     // Check 2: Has support/resistance zone held?
     const zoneLow = params.setup.entryZoneLow;
     const zoneHigh = params.setup.entryZoneHigh;
-    const zoneHeld = latestClosedCandle != null && (
+    const zoneHeld = effectiveLatest != null && (
         isLong
-            ? latestClosedCandle.close >= zoneLow
-            : latestClosedCandle.close <= zoneHigh
+            ? effectiveLatest.close >= zoneLow
+            : effectiveLatest.close <= zoneHigh
     );
     if (zoneHeld) { passedCount++; auditDetails.push("Entry zone boundaries held on closed candle"); }
     else { auditDetails.push("Price closed outside planned zone boundaries"); }
@@ -111,32 +122,32 @@ export async function evaluateZoneConfirmation(params: {
     else { auditDetails.push("No fresh BOS/CHoCH break event; relying on zone reaction"); }
 
     // Check 6: Is the relevant candle closed in or near zone?
-    const candleClosedInZone = latestClosedCandle != null && (
+    const candleClosedInZone = effectiveLatest != null && (
         isLong
-            ? latestClosedCandle.low <= zoneHigh && latestClosedCandle.close >= zoneLow
-            : latestClosedCandle.high >= zoneLow && latestClosedCandle.close <= zoneHigh
+            ? effectiveLatest.low <= zoneHigh && effectiveLatest.close >= zoneLow
+            : effectiveLatest.high >= zoneLow && effectiveLatest.close <= zoneHigh
     );
     if (candleClosedInZone) { passedCount++; auditDetails.push("15m candle closed inside or reacting from zone"); }
     else { auditDetails.push("Candle not closed within zone bounds"); }
 
     // Check 7: Is momentum confirming?
     const momentumConfirming = isLong
-        ? (rsi14 > 40 && macd.histogram > -0.001)
-        : (rsi14 < 60 && macd.histogram < 0.001);
-    if (momentumConfirming) { passedCount++; auditDetails.push(`Momentum confirming: RSI=${rsi14.toFixed(1)}, MACD Hist=${macd.histogram.toFixed(4)}`); }
+        ? (rsi14 > 40 && latestMacdHist > -0.001)
+        : (rsi14 < 60 && latestMacdHist < 0.001);
+    if (momentumConfirming) { passedCount++; auditDetails.push(`Momentum confirming: RSI=${rsi14.toFixed(1)}, MACD Hist=${latestMacdHist.toFixed(4)}`); }
     else { auditDetails.push(`Momentum divergence: RSI=${rsi14.toFixed(1)}`); }
 
     // Check 8: Is volume supportive?
-    const avgVol = c15m.slice(-21, -1).reduce((s, x) => s + x.volume, 0) / Math.max(1, c15m.length - 1);
-    const volumeSupportive = latestClosedCandle != null && latestClosedCandle.volume >= avgVol * 0.8;
+    const avgVol = effectiveCandles.slice(-21, -1).reduce((s, x) => s + x.volume, 0) / Math.max(1, effectiveCandles.length - 1);
+    const volumeSupportive = effectiveLatest != null && effectiveLatest.volume >= avgVol * 0.8;
     if (volumeSupportive) { passedCount++; auditDetails.push("Volume supportive on reaction bar"); }
     else { auditDetails.push("Low volume reaction; participation moderate"); }
 
     // Check 9: No opposing structural obstacle nearby?
-    const obstacles = assessStructuralObstacles(c15m, currentPrice, direction, atr14, 0.03);
-    const noOpposingObstacle = obstacles.nearestOpposingDistancePct >= 0.8;
-    if (noOpposingObstacle) { passedCount++; auditDetails.push(`Target path clear (nearest obstacle: ${obstacles.nearestOpposingDistancePct.toFixed(2)}% away)`); }
-    else { auditDetails.push(`Major opposing obstacle nearby: ${obstacles.nearestObstacleDescription}`); }
+    const obstacles = assessStructuralObstacles(effectiveCandles, currentPrice, direction, latestAtr, 0.03);
+    const noOpposingObstacle = obstacles.distancePct >= 0.8;
+    if (noOpposingObstacle) { passedCount++; auditDetails.push(`Target path clear (nearest obstacle: ${obstacles.distancePct.toFixed(2)}% away)`); }
+    else { auditDetails.push(`Major opposing obstacle nearby: ${obstacles.reason}`); }
 
     // Check 10: Not invalidated?
     const notInvalidated = isLong

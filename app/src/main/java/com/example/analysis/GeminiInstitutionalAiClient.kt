@@ -3,6 +3,7 @@ package com.example.analysis
 import android.content.Context
 import android.util.Log
 import com.example.ai.configureAppCheck
+import com.example.ai.ensureFirebaseApp
 import com.example.model.ChartAnalysis
 import com.example.model.CloudInstitutionalAiSummaryDto
 import com.example.model.CloudInstitutionalMtfAssessmentDto
@@ -80,16 +81,7 @@ class GeminiInstitutionalAiClient(context: Context) {
     private val appContext: Context = context.applicationContext ?: context
 
     private fun ensureFirebaseInitialized(): FirebaseApp {
-        FirebaseApp.getApps(appContext).firstOrNull()?.let { return it }
-        val initialized = FirebaseApp.initializeApp(appContext)
-        if (initialized != null) {
-            configureAppCheck(appContext, null)
-            return initialized
-        }
-        FirebaseApp.getApps(appContext).firstOrNull()?.let { return it }
-        throw IllegalStateException(
-            "Firebase is not initialized in this APK build (missing google-services.json / google_app_id). Ensure app/google-services.json is included and rebuild the APK."
-        )
+        return ensureFirebaseApp(appContext)
     }
 
     private val institutionalResponseSchema by lazy {

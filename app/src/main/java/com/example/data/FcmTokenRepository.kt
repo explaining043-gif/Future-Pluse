@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
 import com.example.notifications.SignalNotificationHelper
+import com.example.ai.ensureFirebaseApp
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.squareup.moshi.Moshi
@@ -257,9 +258,7 @@ class FcmTokenRepository(private val context: Context) {
     private suspend fun fetchFirebaseTokenOrNull(): String? = suspendCancellableCoroutine { cont ->
         runCatching {
             val appContext = context.applicationContext ?: context
-            if (FirebaseApp.getApps(appContext).isEmpty()) {
-                FirebaseApp.initializeApp(appContext)
-            }
+            ensureFirebaseApp(appContext)
             FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
                 if (cont.isActive) {
                     cont.resume(if (task.isSuccessful) task.result else null)

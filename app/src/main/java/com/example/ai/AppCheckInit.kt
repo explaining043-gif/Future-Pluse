@@ -16,16 +16,34 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+fun ensureFirebaseApp(context: Context): FirebaseApp {
+    val appContext = context.applicationContext ?: context
+    FirebaseApp.getApps(appContext).firstOrNull()?.let { return it }
+
+    try {
+        val app = FirebaseApp.initializeApp(appContext)
+        if (app != null) return app
+    } catch (e: Exception) {
+        Log.w(TAG, "Standard FirebaseApp.initializeApp failed, trying explicit options", e)
+    }
+
+    FirebaseApp.getApps(appContext).firstOrNull()?.let { return it }
+
+    val options = com.google.firebase.FirebaseOptions.Builder()
+        .setApplicationId("1:388566585772:android:b02160c8fd651dfe8eea09")
+        .setApiKey("AIzaSyC2M6BFFOxQ7YYCsr45DdKgwiv-ILuEg8s")
+        .setProjectId("futurespulse-1cf9b")
+        .setStorageBucket("futurespulse-1cf9b.firebasestorage.app")
+        .setGcmSenderId("388566585772")
+        .build()
+
+    return FirebaseApp.initializeApp(appContext, options)
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         val appContext = context.applicationContext ?: context
-        if (FirebaseApp.getApps(appContext).isEmpty()) {
-            val initialized = FirebaseApp.initializeApp(appContext)
-            if (initialized == null && FirebaseApp.getApps(appContext).isEmpty()) {
-                Log.e(TAG, "FirebaseApp.initializeApp returned null — ensure app/google-services.json is included in the build.")
-                return
-            }
-        }
+        ensureFirebaseApp(appContext)
 
         if (BuildConfig.DEBUG) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)

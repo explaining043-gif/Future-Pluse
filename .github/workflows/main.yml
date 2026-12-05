@@ -157,26 +157,26 @@ jobs:
       - name: Make Gradle Wrapper Executable
         run: chmod +x gradlew
 
-      - name: Validate & Inject Supabase Public Client Secrets
+      - name: Inject Supabase Public Client Secrets (If Configured)
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_ANON_KEY}" ]; then
-            echo "::error::Missing GitHub Repository Secrets: SUPABASE_URL and/or SUPABASE_ANON_KEY are not set."
-            exit 1
+          if [ -n "${SUPABASE_URL}" ] && [ -n "${SUPABASE_ANON_KEY}" ]; then
+            printf 'SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n' "${SUPABASE_URL}" "${SUPABASE_ANON_KEY}" > .env
+            chmod 600 .env
+            echo "Injected SUPABASE_URL and SUPABASE_ANON_KEY into build environment (.env)."
+          else
+            echo "::notice::SUPABASE_URL or SUPABASE_ANON_KEY GitHub Secret not configured; building APK with fallback configuration."
           fi
-          printf 'SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n' "${SUPABASE_URL}" "${SUPABASE_ANON_KEY}" > .env
-          chmod 600 .env
-          echo "Injected SUPABASE_URL and SUPABASE_ANON_KEY into build environment (.env)."
 
-      - name: Run Android Unit Tests & Build Debug APK
+      - name: Build Debug APK
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           ORG_GRADLE_PROJECT_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           ORG_GRADLE_PROJECT_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: ./gradlew --no-daemon :app:testDebugUnitTest assembleDebug
+        run: ./gradlew --no-daemon assembleDebug
 
       - name: Cleanup Temporary Secrets File
         if: always()

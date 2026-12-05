@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { isServiceRoleAuthorized } from "../_shared/auth.ts";
+import { authorizeDispatcherCaller } from "../_shared/auth.ts";
 import { fetchBinanceUsdtPerps } from "../_shared/binance.ts";
 import { expectedLatestClosedTimeMs } from "../_shared/validator.ts";
 
@@ -40,9 +40,14 @@ async function triggerWorkers(
 }
 
 Deno.serve(async (req) => {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    const dispatcherId = `dispatcher_${crypto.randomUUID().slice(0, 8)}`;
+    let acquiredNewLock = false;
+    let createdCycleId: string | null = null;
+    let supabase: ReturnType<typeof createClient> | null = null;
+
     try {
-        const supabaseUrl = Deno.env.get("SUPABASE_URL");
-        const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
         if (!supabaseUrl || !supabaseServiceKey) {
             return new Response(JSON.stringify({ error: "Missing Supabase environment variables" }), {
                 status: 500,
@@ -50,8 +55,9 @@ Deno.serve(async (req) => {
             });
         }
 
-        if (!(await isServiceRoleAuthorized(req, supabaseUrl, supabaseServiceKey))) {
-            return new Response(JSON.stringify({ error: "Unauthorized: service_role authorization required" }), {
+        const auth = await authorizeDispatcherCaller(req, supabaseUrl, supabaseServiceKey);
+        if (!auth.authorized) {
+            return new Response(JSON.stringify({ error: "Unauthorized: valid service_role or project client key required" }), {
                 status: 401,
                 headers: { "Content-Type": "application/json" }
             });
@@ -67,11 +73,13 @@ Deno.serve(async (req) => {
             // Ignore empty/malformed JSON body
         }
 
-        const force = body.force === true;
+        // Only service_role callers may force-bypass the 210s cooldown lock
+        const force = auth.role === "service_role" && body.force === true;
         const maxWorkers = Math.max(1, Math.min(4, Number(body.maxWorkers ?? DEFAULT_MAX_WORKERS) || DEFAULT_MAX_WORKERS));
-        const triggerSource = (body.triggerSource ?? "pg_cron").slice(0, 40);
-        const dispatcherId = `dispatcher_${crypto.randomUUID().slice(0, 8)}`;
-        const supabase = createClient(supabaseUrl, supabaseServiceKey);
+        const triggerSource = auth.role === "service_role"
+            ? (body.triggerSource ?? "pg_cron").slice(0, 40)
+            : "android_client";
+        supabase = createClient(supabaseUrl, supabaseServiceKey);
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
         const latest15mClosedMs = expectedLatestClosedTimeMs("15m", nowMs);
@@ -138,6 +146,8 @@ Deno.serve(async (req) => {
             }), { headers: { "Content-Type": "application/json" }, status: 200 });
         }
 
+        acquiredNewLock = true;
+
         // 2. Dynamically discover ALL active Binance USD-M USDT perpetuals (no hardcoded universe cap)
         const perps = await fetchBinanceUsdtPerps();
         if (perps.length === 0) {
@@ -146,6 +156,7 @@ Deno.serve(async (req) => {
                 .update({ locked_by: null, lease_expires_at: null, active_cycle_id: null, updated_at: nowIso })
                 .eq("lock_name", "global_mtf_5m")
                 .eq("locked_by", dispatcherId);
+            acquiredNewLock = false;
 
             return new Response(JSON.stringify({ error: "No eligible USDT-M perpetuals fetched from Binance" }), {
                 status: 502,
@@ -214,6 +225,7 @@ Deno.serve(async (req) => {
         if (cycleErr || !cycle) {
             throw new Error(`Failed to create cycle: ${cycleErr?.message}`);
         }
+        createdCycleId = cycle.cycle_id;
 
         await supabase
             .from("scanner_scheduler_lock")
@@ -245,6 +257,7 @@ Deno.serve(async (req) => {
                 throw new Error(`Failed to insert batches: ${batchErr.message}`);
             }
         }
+        acquiredNewLock = false;
 
         await supabase.from("scanner_execution_logs").insert({
             cycle_id: cycle.cycle_id,
@@ -295,7 +308,28 @@ Deno.serve(async (req) => {
             workersTriggered: kicked
         }), { headers: { "Content-Type": "application/json" }, status: 200 });
     } catch (err: any) {
-        return new Response(JSON.stringify({ error: err.message }), {
+        if (supabase && acquiredNewLock) {
+            const cleanupIso = new Date().toISOString();
+            if (createdCycleId) {
+                await supabase
+                    .from("scanner_cycles")
+                    .update({
+                        status: "FAILED",
+                        completed_at: cleanupIso,
+                        pending_batches: 0,
+                        error_summary: err?.message ?? String(err)
+                    })
+                    .eq("cycle_id", createdCycleId)
+                    .then(() => null, () => null);
+            }
+            await supabase
+                .from("scanner_scheduler_lock")
+                .update({ locked_by: null, lease_expires_at: null, active_cycle_id: null, updated_at: cleanupIso })
+                .eq("lock_name", "global_mtf_5m")
+                .eq("locked_by", dispatcherId)
+                .then(() => null, () => null);
+        }
+        return new Response(JSON.stringify({ error: err?.message ?? String(err) }), {
             status: 500,
             headers: { "Content-Type": "application/json" }
         });

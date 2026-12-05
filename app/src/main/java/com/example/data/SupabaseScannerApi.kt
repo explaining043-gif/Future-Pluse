@@ -57,4 +57,18 @@ interface SupabaseScannerApi {
         @Header("apikey") apiKey: String,
         @Header("Authorization") authorization: String? = null
     ): List<CloudScannerHealthSummaryDto>
+
+    @POST("functions/v1/scanner-dispatcher")
+    suspend fun triggerScannerDispatcher(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") authorization: String? = null,
+        @Body body: Map<String, Boolean> = emptyMap()
+    ): Response<Map<String, Any?>>
+
+    @POST("rest/v1/rpc/recover_stalled_scanner_cycle")
+    suspend fun recoverStalledScannerCycle(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") authorization: String? = null,
+        @Body body: Map<String, String> = emptyMap()
+    ): Response<Map<String, Any?>>
 }

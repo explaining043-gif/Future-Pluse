@@ -2,7 +2,6 @@ package com.example.analysis
 
 import android.content.Context
 import android.util.Log
-import com.example.ai.configureAppCheck
 import com.example.ai.ensureFirebaseApp
 import com.example.model.ChartAnalysis
 import com.example.model.CloudInstitutionalAiSummaryDto
@@ -20,6 +19,7 @@ import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.UnknownException
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -29,11 +29,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.IOException
 import java.util.Locale
 
 private const val TAG = "GeminiInstitutionalAi"
-private const val PRIMARY_MODEL = "gemini-3.5-flash-lite"
-private const val FALLBACK_MODEL = "gemini-4-hydrogen"
+private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 
@@ -163,28 +164,85 @@ class GeminiInstitutionalAiClient(context: Context) {
     }
 
     private val primaryModel by lazy {
-        // Lowest-cost / lowest-latency Flash-Lite primary model with MINIMAL thinking.
-        buildModel(PRIMARY_MODEL, ThinkingLevel.MINIMAL)
+        // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400; LOW minimizes latency safely.
+        buildModel(PRIMARY_MODEL, ThinkingLevel.LOW)
     }
 
     private val fallbackModel by lazy {
-        // gemini-4-hydrogen rejects MINIMAL thinking with HTTP 400; LOW minimizes latency safely.
-        buildModel(FALLBACK_MODEL, ThinkingLevel.LOW)
+        // Ultra-fast fallback model with MINIMAL thinking.
+        buildModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
     }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
+    internal companion object {
+        internal fun collectCauseChainMessages(t: Throwable): String {
+            val parts = mutableListOf<String>()
+            var cur: Throwable? = t
+            var depth = 0
+            while (cur != null && depth < 6) {
+                val msg = cur.message?.trim().orEmpty()
+                val label = if (msg.isNotBlank()) "${cur::class.java.simpleName}: $msg" else cur::class.java.simpleName
+                parts.add(label)
+                cur = cur.cause
+                depth++
+            }
+            return parts.joinToString(" <- ")
         }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase(Locale.US)
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+
+        internal fun hasCauseOfType(t: Throwable, vararg classes: Class<out Throwable>): Boolean {
+            var cur: Throwable? = t
+            var depth = 0
+            while (cur != null && depth < 6) {
+                if (classes.any { cls -> cls.isInstance(cur) }) return true
+                cur = cur.cause
+                depth++
+            }
+            return false
+        }
+
+        internal fun isTransientAiFailure(e: Exception): Boolean {
+            if (e is RequestTimeoutException || e is QuotaExceededException) {
+                return true
+            }
+            val combinedLower = collectCauseChainMessages(e).lowercase(Locale.US)
+            if ("app check" in combinedLower ||
+                "attestation" in combinedLower ||
+                NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedLower)
+            ) {
                 return false
             }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+            if (e is ServerException) {
+                return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedLower) ||
+                    TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in combinedLower }
+            }
+            if (e is UnknownException) {
+                return hasCauseOfType(e, IOException::class.java) ||
+                    TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedLower) ||
+                    TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in combinedLower }
+            }
+            return false
         }
-        return false
+
+        internal fun formatUserFacingError(e: Exception): String {
+            val rawMessage = e.localizedMessage?.trim().orEmpty()
+            val causesAfterSelf = generateSequence(e.cause) { it.cause }.take(5).toList()
+            val deepestCauseMsg = causesAfterSelf
+                .lastOrNull { !it.localizedMessage.isNullOrBlank() }
+                ?.localizedMessage
+                ?.trim()
+                .orEmpty()
+            val combinedLower = collectCauseChainMessages(e).lowercase(Locale.US)
+
+            return when {
+                "app check" in combinedLower || "attestation" in combinedLower ->
+                    "Firebase App Check verification failed. Rebuild and ensure Firebase AI Logic is active for this app."
+                hasCauseOfType(e, IOException::class.java) ->
+                    "Network error contacting Gemini AI${if (deepestCauseMsg.isNotBlank()) ": $deepestCauseMsg" else ". Check internet connection and retry."}"
+                e is UnknownException && deepestCauseMsg.isNotBlank() && !deepestCauseMsg.equals(rawMessage, ignoreCase = true) ->
+                    "Gemini AI error: $deepestCauseMsg"
+                rawMessage.isNotBlank() -> rawMessage
+                else -> "Gemini AI analysis failed."
+            }
+        }
     }
 
     private suspend fun <T> runWithFallback(
@@ -201,7 +259,11 @@ class GeminiInstitutionalAiClient(context: Context) {
             if (!isTransientAiFailure(e)) {
                 throw e
             }
-            Log.w(TAG, "Primary model hit transient failure; falling back to $FALLBACK_MODEL", e)
+            Log.w(
+                TAG,
+                "Primary model ($PRIMARY_MODEL) hit transient failure; falling back to $FALLBACK_MODEL: ${collectCauseChainMessages(e)}",
+                e
+            )
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel, FALLBACK_MODEL) }
     }

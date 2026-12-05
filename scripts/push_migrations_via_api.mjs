@@ -38,12 +38,21 @@ async function runSqlQuery(query) {
 async function detectPreexistingLiveState() {
     const rows = await runSqlQuery(`
         SELECT
-            (to_regclass('public.scanner_cycles') IS NOT NULL) AS has_v1,
+            (to_regclass('public.scanner_cycles') IS NOT NULL
+             AND to_regclass('public.scanner_batches') IS NOT NULL
+             AND to_regclass('public.trading_signals') IS NOT NULL) AS has_v1,
             (EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'trigger_scanner_dispatcher')) AS has_cron,
-            (EXISTS (
+            (to_regclass('public.scanner_scheduler_lock') IS NOT NULL
+             AND to_regclass('public.notification_outbox') IS NOT NULL
+             AND EXISTS (
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'engine_version'
-            )) AS has_v2,
+             )
+             AND to_regprocedure('public.acquire_scanner_cycle_or_recover(text, integer, integer, boolean)') IS NOT NULL
+             AND to_regprocedure('public.claim_scanner_batch(text, integer, uuid)') IS NOT NULL
+             AND to_regprocedure('public.complete_scanner_batch(uuid, integer, integer, text, integer)') IS NOT NULL
+             AND to_regprocedure('public.get_scanner_health_summary()') IS NOT NULL
+             AND to_regprocedure('public.sync_cloud_signals_cursor(text, timestamp with time zone, uuid, integer)') IS NOT NULL) AS has_v2,
             (EXISTS (
                 SELECT 1 FROM pg_policies
                 WHERE schemaname = 'public' AND tablename = 'fcm_device_tokens'
@@ -57,7 +66,11 @@ async function detectPreexistingLiveState() {
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'institutional_ai_summary'
             )) AS has_institutional_ai,
-            (to_regclass('public.ai_entry_setups') IS NOT NULL) AS has_chief_trader;
+            (to_regclass('public.ai_entry_setups') IS NOT NULL) AS has_chief_trader,
+            (EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'lifecycle_status'
+            ) AND to_regprocedure('public.sync_signal_lifecycle_updates(timestamp with time zone)') IS NOT NULL) AS has_lifecycle;
     `);
     return Array.isArray(rows) && rows.length > 0 ? rows[0] : {};
 }
@@ -80,6 +93,8 @@ function isAlreadyPresentInLiveDb(version, liveState) {
             return Boolean(liveState.has_institutional_ai);
         case "20261205000000":
             return Boolean(liveState.has_chief_trader);
+        case "20261206000000":
+            return Boolean(liveState.has_lifecycle);
         default:
             return false;
     }

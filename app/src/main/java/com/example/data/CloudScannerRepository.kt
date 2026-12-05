@@ -434,6 +434,40 @@ class CloudScannerRepository(
         }.getOrElse { prefsStore.getCloudSignalsCacheSnapshot() }
     }
 
+    suspend fun triggerCloudScan(force: Boolean = false): Boolean {
+        if (currentConfigurationError() != null) return false
+        return runCatching {
+            val resp = api.triggerScannerDispatcher(
+                apiKey = anonKey,
+                authorization = authHeader,
+                body = mapOf("force" to force)
+            )
+            if (resp.isSuccessful) return true
+            val recoverResp = api.recoverStalledScannerCycle(
+                apiKey = anonKey,
+                authorization = authHeader
+            )
+            if (!recoverResp.isSuccessful) return false
+            val retryResp = api.triggerScannerDispatcher(
+                apiKey = anonKey,
+                authorization = authHeader,
+                body = mapOf("force" to force)
+            )
+            retryResp.isSuccessful
+        }.getOrDefault(false)
+    }
+
+    suspend fun recoverStalledCycle(): Boolean {
+        if (currentConfigurationError() != null) return false
+        return runCatching {
+            val resp = api.recoverStalledScannerCycle(
+                apiKey = anonKey,
+                authorization = authHeader
+            )
+            resp.isSuccessful
+        }.getOrDefault(false)
+    }
+
     private fun formatSyncError(err: Throwable): String = when (err) {
         is HttpException -> "Supabase sync error (HTTP ${err.code()}). Verify SUPABASE_ANON_KEY & RLS policies."
         else -> "Cloud scanner offline: ${err.localizedMessage ?: "network error"}"

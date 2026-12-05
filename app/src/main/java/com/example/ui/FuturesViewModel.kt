@@ -315,7 +315,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             repository.ensureStabilityRestored()
             refreshActiveChart(showLoading = true)
             scanCurrentUniverse()
-            refreshCloudScanner()
+            launchCloudScannerSync(force = false)
             startAutoRefreshLoop()
             startTradeTrackingLoop()
 
@@ -323,7 +323,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 connectivityObserver.reconnectedEvents.collect {
                     CloudSignalSyncWorker.enqueueReconnectSync(appContext, "connectivity_restored")
                     syncFcmToken()
-                    refreshCloudScanner()
+                    launchCloudScannerSync(force = false)
                 }
             }
             launch {
@@ -398,7 +398,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     userAccessToken = token
                 )
                 if (auth.isSignedIn) {
-                    refreshCloudScanner()
+                    launchCloudScannerSync(force = false)
                 }
             }
         }
@@ -697,11 +697,15 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("FuturesViewModel", "Gemini AI failed for ${analysis.symbol}", e)
+                Log.e(
+                    "FuturesViewModel",
+                    "Gemini AI failed for ${analysis.symbol}: ${GeminiInstitutionalAiClient.collectCauseChainMessages(e)}",
+                    e
+                )
                 _geminiAiState.value = GeminiAiUiState.Error(
                     symbol = analysis.symbol,
                     timeframe = analysis.timeframe,
-                    message = e.localizedMessage ?: "Gemini AI analysis failed."
+                    message = GeminiInstitutionalAiClient.formatUserFacingError(e)
                 )
             } finally {
                 if (inFlightAiKey == key) {
@@ -714,14 +718,19 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     fun onAppResumed() {
         val now = System.currentTimeMillis()
         if (now - lastCloudSyncAttemptMs < 5_000L) return
-        refreshCloudScanner()
+        launchCloudScannerSync(force = false)
     }
 
     fun refreshCloudScanner() {
+        launchCloudScannerSync(force = true)
+    }
+
+    private fun launchCloudScannerSync(force: Boolean) {
         lastCloudSyncAttemptMs = System.currentTimeMillis()
         viewModelScope.launch {
             _isCloudScannerLoading.value = true
             syncFcmToken()
+            cloudScannerRepo.triggerCloudScan(force = force)
             val result = cloudScannerRepo.fetchAllCloudState(
                 syncMissedSignals = true,
                 recordSyncedAlerts = true
@@ -1549,7 +1558,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                         statusMessage = "Signed in as ${result.state.email}"
                     )
                     syncFcmToken()
-                    refreshCloudScanner()
+                    launchCloudScannerSync(force = false)
                 }
                 is AuthOperationResult.PendingConfirmation -> {
                     _authState.update {
@@ -1587,7 +1596,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                         statusMessage = "Account created & signed in as ${result.state.email}"
                     )
                     syncFcmToken()
-                    refreshCloudScanner()
+                    launchCloudScannerSync(force = false)
                 }
                 is AuthOperationResult.PendingConfirmation -> {
                     _authState.update {
@@ -1722,7 +1731,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 prefsStore.markSignalsNotified(listOf(cleanSignalId))
             }
             if (_cloudSignals.value.none { it.signalId == cleanSignalId }) {
-                refreshCloudScanner()
+                launchCloudScannerSync(force = false)
             }
         }
         if (cleanTradeId != null) {

@@ -91,8 +91,11 @@ class AutonomousCloudSyncTest {
     ) : com.example.data.SupabaseScannerApi {
         val ackCalls = mutableListOf<AckNotificationOutboxRequestDto>()
         val cursorRequests = mutableListOf<SyncCloudSignalsCursorRequestDto>()
+        var dispatcherCalls: Int = 0
+        var recoverCalls: Int = 0
         var failAckCalls: Boolean = false
         var failHealthCalls: Boolean = false
+        var failFirstDispatcherCall: Boolean = false
 
         override suspend fun getLatestCycles(apiKey: String, authorization: String?, order: String, limit: Int) =
             listOfNotNull(latestCycle)
@@ -140,6 +143,31 @@ class AutonomousCloudSyncTest {
         override suspend fun getScannerHealthSummary(apiKey: String, authorization: String?): List<CloudScannerHealthSummaryDto> {
             if (failHealthCalls) throw IOException("offline")
             return listOfNotNull(healthSummary)
+        }
+
+        override suspend fun triggerScannerDispatcher(
+            apiKey: String,
+            authorization: String?,
+            body: Map<String, Boolean>
+        ): Response<Map<String, Any?>> {
+            dispatcherCalls++
+            if (failFirstDispatcherCall && dispatcherCalls == 1) {
+                return Response.error(
+                    500,
+                    "{\"error\":\"acquire_scanner_cycle_or_recover RPC failed\"}"
+                        .toResponseBody("application/json".toMediaType())
+                )
+            }
+            return Response.success(mapOf("success" to true, "action" to "START_NEW"))
+        }
+
+        override suspend fun recoverStalledScannerCycle(
+            apiKey: String,
+            authorization: String?,
+            body: Map<String, String>
+        ): Response<Map<String, Any?>> {
+            recoverCalls++
+            return Response.success(mapOf("recovered_cycles" to 1, "lock_released" to true))
         }
     }
 
@@ -275,5 +303,24 @@ class AutonomousCloudSyncTest {
         assertTrue(posted)
         val shadowNm = Shadows.shadowOf(context.getSystemService(NotificationManager::class.java))
         assertTrue(shadowNm.allNotifications.any { it.extras.getString("android.title")?.contains("3 Missed Cloud Signals") == true })
+    }
+
+    @Test
+    fun cloudScannerRepository_triggerCloudScanRecoversStalledCycleAndRetriesDispatcher() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fakeApi = FakeSupabaseScannerApi().apply {
+            failFirstDispatcherCall = true
+        }
+        val repo = CloudScannerRepository(
+            context = context,
+            injectedApi = fakeApi,
+            supabaseUrlOverride = "https://lfvwimnopnjprtexdsga.supabase.co",
+            supabaseAnonKeyOverride = "sb_publishable_test_key_0123456789"
+        )
+
+        val triggered = repo.triggerCloudScan(force = false)
+        assertTrue(triggered)
+        assertEquals(1, fakeApi.recoverCalls)
+        assertEquals(2, fakeApi.dispatcherCalls)
     }
 }

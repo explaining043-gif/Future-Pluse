@@ -22,6 +22,7 @@ import com.example.data.LocalDataBackupManager
 import com.example.data.NetworkConnectivityObserver
 import com.example.data.SupabaseAuthRepository
 import com.example.data.SupabaseAuthState
+import com.example.data.BybitTradingApiClient
 import com.example.data.TrackedTradesStore
 import com.example.model.AlertPreferences
 import com.example.model.AlertTriggerCondition
@@ -910,6 +911,22 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                                 syncStreamSubscriptions(nextSnapshot)
                                 dispatchTradeNotifications(outcome.notifications)
                                 FuturesMonitorService.startSafely(appContext)
+
+                                if (latestConfig.exchangeApiKey.isNotBlank() && latestConfig.exchangeApiSecret.isNotBlank()) {
+                                    val isLong = ha.decision == HighAccuracyDecision.CONFIRMED_LONG
+                                    val symbol = analysis.symbol
+                                    val qty = draft.initialQuantity.toString()
+                                    val lev = latestConfig.leverage
+                                    val sl = draft.stopLoss
+                                    val tp = draft.tp1
+                                    val testnet = latestConfig.autoTradingTestnet
+                                    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        val client = BybitTradingApiClient(latestConfig.exchangeApiKey, latestConfig.exchangeApiSecret, testnet)
+                                        client.executeOrder(symbol, isLong, qty, lev, sl, tp)
+                                            .onSuccess { msg -> Log.i("AutoTrading", "Bybit Order Success: $msg") }
+                                            .onFailure { err -> Log.e("AutoTrading", "Bybit Order Failed: ${err.message}", err) }
+                                    }
+                                }
                             }
                         }
                     }

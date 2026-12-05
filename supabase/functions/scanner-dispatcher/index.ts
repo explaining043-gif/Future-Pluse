@@ -1,6 +1,13 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { authorizeDispatcherCaller } from "../_shared/auth.ts";
+import { authorizeDispatcherCaller, buildInternalServiceHeaders } from "../_shared/auth.ts";
 import { fetchBinanceUsdtPerps } from "../_shared/binance.ts";
+import {
+    raceWorkerInvocationsWithWindow,
+    summarizeBatchStates,
+    type DurableBatchStateCounts,
+    type WorkerDispatchSummary
+} from "../_shared/dispatcherStats.ts";
+import { createFunctionLogger, persistExecutionLog, sanitizeLogMessage } from "../_shared/logger.ts";
 import { expectedLatestClosedTimeMs } from "../_shared/validator.ts";
 
 const BATCH_SIZE = 6;
@@ -13,35 +20,117 @@ function scheduleBackground(promise: Promise<unknown>) {
     }
 }
 
-async function triggerWorkers(
-    supabaseUrl: string,
-    serviceKey: string,
-    workerCount: number,
-    cycleId: string
-): Promise<number> {
-    if (workerCount <= 0) return 0;
-    const url = `${supabaseUrl}/functions/v1/scanner-worker`;
-    const tasks = Array.from({ length: workerCount }, (_, idx) =>
-        fetch(url, {
+async function invokeInternalEdgeFunction(params: {
+    supabaseUrl: string;
+    serviceKey: string;
+    functionName: string;
+    body: Record<string, unknown>;
+    logger: ReturnType<typeof createFunctionLogger>;
+    operation: string;
+    supabase: ReturnType<typeof createClient> | null;
+    cycleId?: string | null;
+    timeoutMs?: number;
+}): Promise<{ ok: boolean; status: number | null; errorMessage?: string }> {
+    const targetUrl = `${params.supabaseUrl}/functions/v1/${params.functionName}`;
+    try {
+        const resp = await fetch(targetUrl, {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                "Authorization": `Bearer ${serviceKey}`,
-                "apikey": serviceKey
-            },
-            body: JSON.stringify({ cycleId, chainDepth: 0, slot: idx }),
-            signal: AbortSignal.timeout(8000)
-        }).catch(() => null)
+            headers: buildInternalServiceHeaders(params.serviceKey, params.logger.requestId),
+            body: JSON.stringify(params.body),
+            signal: AbortSignal.timeout(params.timeoutMs ?? 8000)
+        });
+        const respBody = await resp.text().catch(() => "");
+        if (!resp.ok) {
+            const entry = params.logger.error(
+                params.operation,
+                "INTERNAL_EDGE_HTTP_ERROR",
+                `${params.functionName} returned HTTP ${resp.status}: ${respBody.slice(0, 240)}`,
+                { httpStatus: resp.status, details: { targetFunction: params.functionName, cycleId: params.cycleId ?? null } }
+            );
+            await persistExecutionLog(params.supabase, {
+                cycleId: params.cycleId ?? null,
+                level: "ERROR",
+                entry
+            });
+            return { ok: false, status: resp.status, errorMessage: entry.message };
+        }
+        return { ok: true, status: resp.status };
+    } catch (err: any) {
+        const entry = params.logger.error(
+            params.operation,
+            "INTERNAL_EDGE_FETCH_FAILED",
+            `${params.functionName} request failed: ${sanitizeLogMessage(err)}`,
+            { httpStatus: 502, details: { targetFunction: params.functionName, cycleId: params.cycleId ?? null } }
+        );
+        await persistExecutionLog(params.supabase, {
+            cycleId: params.cycleId ?? null,
+            level: "ERROR",
+            entry
+        });
+        return { ok: false, status: null, errorMessage: entry.message };
+    }
+}
+
+async function loadDurableBatchStates(
+    supabase: ReturnType<typeof createClient>,
+    cycleId: string,
+    logger: ReturnType<typeof createFunctionLogger>
+): Promise<DurableBatchStateCounts | null> {
+    const { data, error } = await supabase
+        .from("scanner_batches")
+        .select("status")
+        .eq("cycle_id", cycleId);
+    if (error) {
+        logger.warn("query_batch_states", "BATCH_STATE_QUERY_WARN", error.message, {
+            details: { cycleId }
+        });
+        return null;
+    }
+    return summarizeBatchStates(data);
+}
+
+async function triggerWorkers(params: {
+    supabaseUrl: string;
+    serviceKey: string;
+    workerCount: number;
+    cycleId: string;
+    logger: ReturnType<typeof createFunctionLogger>;
+    supabase: ReturnType<typeof createClient>;
+}): Promise<WorkerDispatchSummary> {
+    if (params.workerCount <= 0) {
+        return {
+            attempted: 0,
+            accepted: 0,
+            inFlight: 0,
+            completed: 0,
+            failed: 0,
+            outcomes: []
+        };
+    }
+
+    const tasks = Array.from({ length: params.workerCount }, (_, idx) =>
+        invokeInternalEdgeFunction({
+            supabaseUrl: params.supabaseUrl,
+            serviceKey: params.serviceKey,
+            functionName: "scanner-worker",
+            body: { cycleId: params.cycleId, chainDepth: 0, slot: idx },
+            logger: params.logger,
+            operation: "trigger_worker",
+            supabase: params.supabase,
+            cycleId: params.cycleId,
+            timeoutMs: 8000
+        })
     );
-    const race = Promise.allSettled(tasks);
-    scheduleBackground(race);
-    await Promise.race([race, new Promise((r) => setTimeout(r, 1200))]);
-    return workerCount;
+
+    const { summary, backgroundPromise } = await raceWorkerInvocationsWithWindow(tasks, 1500);
+    scheduleBackground(backgroundPromise);
+    return summary;
 }
 
 Deno.serve(async (req) => {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    const logger = createFunctionLogger("scanner-dispatcher", req);
+    const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim().replace(/\/+$/, "");
+    const supabaseServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
     const dispatcherId = `dispatcher_${crypto.randomUUID().slice(0, 8)}`;
     let acquiredNewLock = false;
     let createdCycleId: string | null = null;
@@ -49,17 +138,43 @@ Deno.serve(async (req) => {
 
     try {
         if (!supabaseUrl || !supabaseServiceKey) {
-            return new Response(JSON.stringify({ error: "Missing Supabase environment variables" }), {
+            logger.error("env_check", "MISSING_ENV_VARS", "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY", {
+                httpStatus: 500
+            });
+            return new Response(JSON.stringify({
+                error: "Missing Supabase environment variables",
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
                 status: 500,
-                headers: { "Content-Type": "application/json" }
+                headers: logger.responseHeaders()
             });
         }
 
         const auth = await authorizeDispatcherCaller(req, supabaseUrl, supabaseServiceKey);
         if (!auth.authorized) {
-            return new Response(JSON.stringify({ error: "Unauthorized: valid service_role or project client key required" }), {
+            const hasAuthHeader = Boolean(req.headers.get("authorization") ?? req.headers.get("Authorization"));
+            const hasApiKeyHeader = Boolean(req.headers.get("apikey") ?? req.headers.get("x-api-key"));
+            logger.warn(
+                "authorize_caller",
+                "UNAUTHORIZED_CALLER",
+                "Rejected scanner-dispatcher caller: valid service_role or project client key required",
+                {
+                    httpStatus: 401,
+                    details: {
+                        method: req.method,
+                        hasAuthHeader,
+                        hasApiKeyHeader
+                    }
+                }
+            );
+            return new Response(JSON.stringify({
+                error: "Unauthorized: valid service_role or project client key required",
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
                 status: 401,
-                headers: { "Content-Type": "application/json" }
+                headers: logger.responseHeaders()
             });
         }
 
@@ -69,8 +184,10 @@ Deno.serve(async (req) => {
                 const raw = await req.text();
                 if (raw.trim().length > 0) body = JSON.parse(raw);
             }
-        } catch {
-            // Ignore empty/malformed JSON body
+        } catch (parseErr) {
+            logger.warn("parse_body", "INVALID_JSON_BODY", `Ignored malformed JSON body: ${sanitizeLogMessage(parseErr)}`, {
+                httpStatus: 200
+            });
         }
 
         // Only service_role callers may force-bypass the 210s cooldown lock
@@ -92,6 +209,13 @@ Deno.serve(async (req) => {
             p_force: force
         });
         if (lockErr) {
+            const entry = logger.error(
+                "acquire_cycle_lock",
+                "RPC_ACQUIRE_CYCLE_FAILED",
+                `acquire_scanner_cycle_or_recover RPC failed: ${lockErr.message}`,
+                { httpStatus: 500, details: { pgCode: lockErr.code ?? null, triggerSource, callerRole: auth.role } }
+            );
+            await persistExecutionLog(supabase, { level: "ERROR", entry });
             throw new Error(`acquire_scanner_cycle_or_recover RPC failed: ${lockErr.message}`);
         }
 
@@ -101,40 +225,108 @@ Deno.serve(async (req) => {
         }
 
         if (lockDecision.action === "SKIP_LOCKED" || lockDecision.action === "SKIP_RECENT") {
+            logger.info("dispatch_skipped", `Dispatcher skipped (${lockDecision.action})`, {
+                httpStatus: 200,
+                details: { action: lockDecision.action, cycleId: lockDecision.active_cycle_id, callerRole: auth.role }
+            });
             return new Response(JSON.stringify({
                 skipped: true,
                 action: lockDecision.action,
                 cycleId: lockDecision.active_cycle_id,
-                latestCycleStatus: lockDecision.latest_cycle_status
-            }), { headers: { "Content-Type": "application/json" }, status: 200 });
+                latestCycleStatus: lockDecision.latest_cycle_status,
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), { headers: logger.responseHeaders(), status: 200 });
         }
 
         if (lockDecision.action === "RESUME_ACTIVE" && lockDecision.active_cycle_id) {
             const pendingCount = Number(lockDecision.queued_batches ?? 0) + Number(lockDecision.retry_batches ?? 0);
             const workersToWake = pendingCount > 0 ? Math.min(maxWorkers, pendingCount) : 0;
-            if (workersToWake > 0) {
-                await triggerWorkers(supabaseUrl, supabaseServiceKey, workersToWake, lockDecision.active_cycle_id);
-            }
+            const workerStats = await triggerWorkers({
+                supabaseUrl,
+                serviceKey: supabaseServiceKey,
+                workerCount: workersToWake,
+                cycleId: lockDecision.active_cycle_id,
+                logger,
+                supabase
+            });
+            const batchStates = await loadDurableBatchStates(supabase, lockDecision.active_cycle_id, logger);
+
             scheduleBackground(
-                fetch(`${supabaseUrl}/functions/v1/fcm-notifier`, {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "Authorization": `Bearer ${supabaseServiceKey}`,
-                        "apikey": supabaseServiceKey
-                    },
-                    body: JSON.stringify({ mode: "retry_flush" }),
-                    signal: AbortSignal.timeout(8000)
-                }).catch(() => null)
+                invokeInternalEdgeFunction({
+                    supabaseUrl,
+                    serviceKey: supabaseServiceKey,
+                    functionName: "fcm-notifier",
+                    body: { mode: "retry_flush" },
+                    logger,
+                    operation: "trigger_fcm_retry_flush",
+                    supabase,
+                    cycleId: lockDecision.active_cycle_id
+                })
             );
+
             if ((lockDecision.expired_leases ?? 0) > 0) {
-                await supabase.from("scanner_execution_logs").insert({
+                const { error: logErr } = await supabase.from("scanner_execution_logs").insert({
                     cycle_id: lockDecision.active_cycle_id,
                     level: "WARN",
-                    message: `Dispatcher recovered ${lockDecision.expired_leases} expired worker leases and re-triggered ${workersToWake} workers`,
-                    details: lockDecision
+                    message: `Dispatcher recovered ${lockDecision.expired_leases} expired worker leases and dispatched ${workerStats.accepted}/${workerStats.attempted} workers`,
+                    details: { ...lockDecision, workerStats, batchStates, executionId: logger.executionId, requestId: logger.requestId }
                 });
+                if (logErr) {
+                    logger.error("log_lease_recovery", "EXECUTION_LOG_INSERT_FAILED", logErr.message);
+                }
             }
+
+            if (workerStats.attempted > 0 && workerStats.accepted === 0) {
+                const entry = logger.error(
+                    "resume_active_cycle",
+                    "ALL_WORKERS_FAILED",
+                    `All ${workerStats.attempted} worker triggers failed while resuming cycle ${lockDecision.active_cycle_id}`,
+                    {
+                        httpStatus: 502,
+                        details: {
+                            cycleId: lockDecision.active_cycle_id,
+                            workersAttempted: workerStats.attempted,
+                            workersAccepted: workerStats.accepted,
+                            workersInFlight: workerStats.inFlight,
+                            workersCompleted: workerStats.completed,
+                            workersFailed: workerStats.failed,
+                            batchStates
+                        }
+                    }
+                );
+                await persistExecutionLog(supabase, { cycleId: lockDecision.active_cycle_id, level: "ERROR", entry });
+                return new Response(JSON.stringify({
+                    error: entry.message,
+                    resumed: false,
+                    action: lockDecision.action,
+                    cycleId: lockDecision.active_cycle_id,
+                    queuedBatches: lockDecision.queued_batches,
+                    retryBatches: lockDecision.retry_batches,
+                    expiredLeases: lockDecision.expired_leases,
+                    workersAttempted: workerStats.attempted,
+                    workersAccepted: workerStats.accepted,
+                    workersInFlight: workerStats.inFlight,
+                    workersCompleted: workerStats.completed,
+                    workersFailed: workerStats.failed,
+                    batchStates,
+                    requestId: logger.requestId,
+                    executionId: logger.executionId
+                }), { headers: logger.responseHeaders(), status: 502 });
+            }
+
+            logger.info("resume_active_cycle", `Resumed active cycle ${lockDecision.active_cycle_id}`, {
+                httpStatus: 200,
+                details: {
+                    workersAttempted: workerStats.attempted,
+                    workersAccepted: workerStats.accepted,
+                    workersInFlight: workerStats.inFlight,
+                    workersCompleted: workerStats.completed,
+                    workersFailed: workerStats.failed,
+                    batchStates
+                }
+            });
+
             return new Response(JSON.stringify({
                 resumed: true,
                 action: lockDecision.action,
@@ -142,25 +334,47 @@ Deno.serve(async (req) => {
                 queuedBatches: lockDecision.queued_batches,
                 retryBatches: lockDecision.retry_batches,
                 expiredLeases: lockDecision.expired_leases,
-                workersTriggered: workersToWake
-            }), { headers: { "Content-Type": "application/json" }, status: 200 });
+                workersAttempted: workerStats.attempted,
+                workersAccepted: workerStats.accepted,
+                workersInFlight: workerStats.inFlight,
+                workersCompleted: workerStats.completed,
+                workersFailed: workerStats.failed,
+                batchStates,
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), { headers: logger.responseHeaders(), status: 200 });
         }
 
         acquiredNewLock = true;
 
-        // 2. Dynamically discover ALL active Binance USD-M USDT perpetuals (no hardcoded universe cap)
+        // 2. Dynamically discover ALL active Binance USD-M USDT perpetuals
         const perps = await fetchBinanceUsdtPerps();
         if (perps.length === 0) {
-            await supabase
+            const { error: unlockErr } = await supabase
                 .from("scanner_scheduler_lock")
                 .update({ locked_by: null, lease_expires_at: null, active_cycle_id: null, updated_at: nowIso })
                 .eq("lock_name", "global_mtf_5m")
                 .eq("locked_by", dispatcherId);
+            if (unlockErr) {
+                logger.error("release_lock_empty_perps", "LOCK_RELEASE_FAILED", unlockErr.message);
+            }
             acquiredNewLock = false;
 
-            return new Response(JSON.stringify({ error: "No eligible USDT-M perpetuals fetched from Binance" }), {
+            const entry = logger.error(
+                "fetch_binance_universe",
+                "EMPTY_PERPS_UNIVERSE",
+                "No eligible USDT-M perpetuals fetched from Binance",
+                { httpStatus: 502 }
+            );
+            await persistExecutionLog(supabase, { level: "ERROR", entry });
+
+            return new Response(JSON.stringify({
+                error: "No eligible USDT-M perpetuals fetched from Binance",
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
                 status: 502,
-                headers: { "Content-Type": "application/json" }
+                headers: logger.responseHeaders()
             });
         }
 
@@ -183,18 +397,24 @@ Deno.serve(async (req) => {
             if (upErr) throw new Error(`scanner_symbols upsert failed: ${upErr.message}`);
         }
 
-        const { data: existingActiveRows } = await supabase
+        const { data: existingActiveRows, error: activeQueryErr } = await supabase
             .from("scanner_symbols")
             .select("symbol")
             .eq("is_active", true);
+        if (activeQueryErr) {
+            logger.warn("query_active_symbols", "ACTIVE_SYMBOLS_QUERY_WARN", activeQueryErr.message);
+        }
         const delistedSymbols = (existingActiveRows ?? [])
             .map((r: any) => r.symbol)
             .filter((sym: string) => !activeSymbolSet.has(sym));
         for (let i = 0; i < delistedSymbols.length; i += 100) {
-            await supabase
+            const { error: delistErr } = await supabase
                 .from("scanner_symbols")
                 .update({ is_active: false, updated_at: nowIso })
                 .in("symbol", delistedSymbols.slice(i, i + 100));
+            if (delistErr) {
+                logger.warn("delist_symbols", "SYMBOL_DELIST_UPDATE_WARN", delistErr.message);
+            }
         }
 
         // 4. Create cycle with full batch tracking metadata
@@ -227,7 +447,7 @@ Deno.serve(async (req) => {
         }
         createdCycleId = cycle.cycle_id;
 
-        await supabase
+        const { error: lockUpdateErr } = await supabase
             .from("scanner_scheduler_lock")
             .update({
                 active_cycle_id: cycle.cycle_id,
@@ -236,6 +456,11 @@ Deno.serve(async (req) => {
             })
             .eq("lock_name", "global_mtf_5m")
             .eq("locked_by", dispatcherId);
+        if (lockUpdateErr) {
+            logger.warn("update_lock_cycle", "LOCK_CYCLE_UPDATE_WARN", lockUpdateErr.message, {
+                details: { cycleId: cycle.cycle_id }
+            });
+        }
 
         // 5. Chunk symbols into small indexed batches respecting Supabase free-tier worker budget
         const batchesToInsert = [];
@@ -259,13 +484,16 @@ Deno.serve(async (req) => {
         }
         acquiredNewLock = false;
 
-        await supabase.from("scanner_execution_logs").insert({
+        const { error: dispatchLogErr } = await supabase.from("scanner_execution_logs").insert({
             cycle_id: cycle.cycle_id,
             level: "INFO",
             message: `Dispatched global MTF v2 scan cycle across ${perps.length} active USD-M USDT perpetuals (${totalBatches} batches x ${BATCH_SIZE})`,
             details: {
+                executionId: logger.executionId,
+                requestId: logger.requestId,
                 dispatcherId,
                 triggerSource,
+                callerRole: auth.role,
                 engineVersion: "v2-parity",
                 totalSymbols: perps.length,
                 delistedMarkedInactive: delistedSymbols.length,
@@ -275,27 +503,87 @@ Deno.serve(async (req) => {
                 latest15mClosedMs
             }
         });
+        if (dispatchLogErr) {
+            logger.warn("insert_dispatch_log", "DISPATCH_LOG_WARN", dispatchLogErr.message);
+        }
 
         // 6. Trigger bounded initial workers (self-chaining handles the queue)
-        const kicked = await triggerWorkers(
+        const workerStats = await triggerWorkers({
             supabaseUrl,
-            supabaseServiceKey,
-            Math.min(maxWorkers, totalBatches),
-            cycle.cycle_id
-        );
+            serviceKey: supabaseServiceKey,
+            workerCount: Math.min(maxWorkers, totalBatches),
+            cycleId: cycle.cycle_id,
+            logger,
+            supabase
+        });
+        const batchStates = await loadDurableBatchStates(supabase, cycle.cycle_id, logger);
 
         scheduleBackground(
-            fetch(`${supabaseUrl}/functions/v1/price-watcher`, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${supabaseServiceKey}`,
-                    "apikey": supabaseServiceKey
-                },
-                body: JSON.stringify({ triggerSource: "scanner-dispatcher" }),
-                signal: AbortSignal.timeout(8000)
-            }).catch(() => null)
+            invokeInternalEdgeFunction({
+                supabaseUrl,
+                serviceKey: supabaseServiceKey,
+                functionName: "price-watcher",
+                body: { triggerSource: "scanner-dispatcher" },
+                logger,
+                operation: "trigger_price_watcher",
+                supabase,
+                cycleId: cycle.cycle_id
+            })
         );
+
+        if (workerStats.attempted > 0 && workerStats.accepted === 0) {
+            const entry = logger.error(
+                "dispatch_cycle_workers",
+                "ALL_WORKERS_FAILED",
+                `All ${workerStats.attempted} initial worker triggers failed for cycle ${cycle.cycle_id}; batches remain queued for recovery`,
+                {
+                    httpStatus: 502,
+                    details: {
+                        cycleId: cycle.cycle_id,
+                        totalBatches,
+                        workersAttempted: workerStats.attempted,
+                        workersAccepted: workerStats.accepted,
+                        workersInFlight: workerStats.inFlight,
+                        workersCompleted: workerStats.completed,
+                        workersFailed: workerStats.failed,
+                        batchStates
+                    }
+                }
+            );
+            await persistExecutionLog(supabase, { cycleId: cycle.cycle_id, level: "ERROR", entry });
+            return new Response(JSON.stringify({
+                success: false,
+                error: entry.message,
+                action: "START_NEW",
+                cycleId: cycle.cycle_id,
+                engineVersion: "v2-parity",
+                totalSymbols: perps.length,
+                totalBatches,
+                batchSize: BATCH_SIZE,
+                workersAttempted: workerStats.attempted,
+                workersAccepted: workerStats.accepted,
+                workersInFlight: workerStats.inFlight,
+                workersCompleted: workerStats.completed,
+                workersFailed: workerStats.failed,
+                batchStates,
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), { headers: logger.responseHeaders(), status: 502 });
+        }
+
+        logger.info("dispatch_cycle_started", `Cycle ${cycle.cycle_id} started across ${perps.length} symbols`, {
+            httpStatus: 200,
+            details: {
+                cycleId: cycle.cycle_id,
+                totalBatches,
+                workersAttempted: workerStats.attempted,
+                workersAccepted: workerStats.accepted,
+                workersInFlight: workerStats.inFlight,
+                workersCompleted: workerStats.completed,
+                workersFailed: workerStats.failed,
+                batchStates
+            }
+        });
 
         return new Response(JSON.stringify({
             success: true,
@@ -305,33 +593,65 @@ Deno.serve(async (req) => {
             totalSymbols: perps.length,
             totalBatches,
             batchSize: BATCH_SIZE,
-            workersTriggered: kicked
-        }), { headers: { "Content-Type": "application/json" }, status: 200 });
+            workersAttempted: workerStats.attempted,
+            workersAccepted: workerStats.accepted,
+            workersInFlight: workerStats.inFlight,
+            workersCompleted: workerStats.completed,
+            workersFailed: workerStats.failed,
+            batchStates,
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), { headers: logger.responseHeaders(), status: 200 });
     } catch (err: any) {
+        const entry = logger.error(
+            "scanner_dispatcher_unhandled",
+            "DISPATCHER_INTERNAL_ERROR",
+            err,
+            { httpStatus: 500, details: { cycleId: createdCycleId, acquiredNewLock } }
+        );
+
+        if (supabase) {
+            await persistExecutionLog(supabase, {
+                cycleId: createdCycleId,
+                level: "ERROR",
+                entry
+            });
+        }
+
         if (supabase && acquiredNewLock) {
             const cleanupIso = new Date().toISOString();
             if (createdCycleId) {
-                await supabase
+                const { error: failCycleErr } = await supabase
                     .from("scanner_cycles")
                     .update({
                         status: "FAILED",
                         completed_at: cleanupIso,
                         pending_batches: 0,
-                        error_summary: err?.message ?? String(err)
+                        error_summary: entry.message
                     })
-                    .eq("cycle_id", createdCycleId)
-                    .then(() => null, () => null);
+                    .eq("cycle_id", createdCycleId);
+                if (failCycleErr) {
+                    logger.error("cleanup_failed_cycle", "CYCLE_CLEANUP_FAILED", failCycleErr.message);
+                }
             }
-            await supabase
+            const { error: releaseLockErr } = await supabase
                 .from("scanner_scheduler_lock")
                 .update({ locked_by: null, lease_expires_at: null, active_cycle_id: null, updated_at: cleanupIso })
                 .eq("lock_name", "global_mtf_5m")
-                .eq("locked_by", dispatcherId)
-                .then(() => null, () => null);
+                .eq("locked_by", dispatcherId);
+            if (releaseLockErr) {
+                logger.error("cleanup_release_lock", "LOCK_CLEANUP_FAILED", releaseLockErr.message);
+            }
         }
-        return new Response(JSON.stringify({ error: err?.message ?? String(err) }), {
+
+        return new Response(JSON.stringify({
+            error: entry.message,
+            errorCode: entry.errorCode,
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), {
             status: 500,
-            headers: { "Content-Type": "application/json" }
+            headers: logger.responseHeaders()
         });
     }
 });

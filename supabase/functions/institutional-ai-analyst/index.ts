@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { isServiceRoleAuthorized } from "../_shared/auth.ts";
 import { fetchBinanceKlines } from "../_shared/binance.ts";
+import { createFunctionLogger, persistExecutionLog, sanitizeLogMessage } from "../_shared/logger.ts";
 import { evaluateCloudSymbolWithCache } from "../_shared/mtfEngine.ts";
 import {
     analyzeCandidateWithInstitutionalGemini,
@@ -12,19 +13,35 @@ import { runGeminiChiefTraderAnalysis } from "../_shared/geminiChiefTrader.ts";
 import { validateTradeWithRiskFirewall } from "../_shared/riskFirewall.ts";
 
 Deno.serve(async (req) => {
+    const logger = createFunctionLogger("institutional-ai-analyst", req);
+    let supabase: ReturnType<typeof createClient> | null = null;
     try {
-        const supabaseUrl = Deno.env.get("SUPABASE_URL");
-        const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+        const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim().replace(/\/+$/, "");
+        const supabaseServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
         if (!supabaseUrl || !supabaseServiceKey) {
-            return new Response(JSON.stringify({ error: "Missing Supabase environment variables" }), {
-                headers: { "Content-Type": "application/json" },
+            logger.error("env_check", "MISSING_ENV_VARS", "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY", {
+                httpStatus: 500
+            });
+            return new Response(JSON.stringify({
+                error: "Missing Supabase environment variables",
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
+                headers: logger.responseHeaders(),
                 status: 500
             });
         }
 
         if (!(await isServiceRoleAuthorized(req, supabaseUrl, supabaseServiceKey))) {
-            return new Response(JSON.stringify({ error: "Unauthorized: service_role authorization required" }), {
-                headers: { "Content-Type": "application/json" },
+            logger.warn("authorize_caller", "UNAUTHORIZED_CALLER", "Rejected institutional-ai-analyst caller: service_role authorization required", {
+                httpStatus: 401
+            });
+            return new Response(JSON.stringify({
+                error: "Unauthorized: service_role authorization required",
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
+                headers: logger.responseHeaders(),
                 status: 401
             });
         }
@@ -32,8 +49,12 @@ Deno.serve(async (req) => {
         const body: any = await req.json().catch(() => ({}));
         const symbol = sanitizeSymbol(body?.symbol ?? "");
         if (!symbol || !symbol.endsWith("USDT")) {
-            return new Response(JSON.stringify({ error: "Valid USD-M USDT perpetual symbol is required" }), {
-                headers: { "Content-Type": "application/json" },
+            return new Response(JSON.stringify({
+                error: "Valid USD-M USDT perpetual symbol is required",
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
+                headers: logger.responseHeaders(),
                 status: 400
             });
         }
@@ -63,7 +84,7 @@ Deno.serve(async (req) => {
             false
         );
 
-        const supabase = createClient(supabaseUrl, supabaseServiceKey);
+        supabase = createClient(supabaseUrl, supabaseServiceKey);
         const cacheRepo = createSupabaseInstitutionalCacheRepo(supabase);
         const budgetRepo = createSupabaseBudgetRepo(supabase);
 
@@ -75,7 +96,7 @@ Deno.serve(async (req) => {
             budgetRepo
         });
 
-        await supabase
+        const { error: revErr } = await supabase
             .from("institutional_ai_reviews")
             .upsert({
                 symbol,
@@ -105,20 +126,29 @@ Deno.serve(async (req) => {
                 cache_hit: review.cacheHit,
                 ai_execution_status: review.aiExecutionStatus,
                 analysis_payload_json: review.summary
-            }, { onConflict: "symbol,candle_confirmation_time_ms,prompt_version" })
-            .then(() => null, () => null);
+            }, { onConflict: "symbol,candle_confirmation_time_ms,prompt_version" });
+        if (revErr) {
+            logger.warn("upsert_ai_review", "AI_REVIEW_UPSERT_WARN", revErr.message, { details: { symbol } });
+        }
 
         let chiefTraderForecast = null;
         if (body?.includeChiefTrader !== false) {
             const lastPrice = c15m[c15m.length - 1]?.close ?? analysis.entryPrice ?? 0;
             if (lastPrice > 0) {
-                chiefTraderForecast = await runGeminiChiefTraderAnalysis({
-                    symbol,
-                    currentPrice: lastPrice,
-                    analysisResult: analysis,
-                    fundingRate: typeof body?.fundingRate === "number" ? body.fundingRate : null,
-                    nowMs
-                }).catch(() => null);
+                try {
+                    chiefTraderForecast = await runGeminiChiefTraderAnalysis({
+                        symbol,
+                        currentPrice: lastPrice,
+                        analysisResult: analysis,
+                        fundingRate: typeof body?.fundingRate === "number" ? body.fundingRate : null,
+                        nowMs
+                    });
+                } catch (ctErr) {
+                    logger.warn("chief_trader_analysis", "CHIEF_TRADER_WARN", sanitizeLogMessage(ctErr), {
+                        details: { symbol }
+                    });
+                    chiefTraderForecast = null;
+                }
 
                 const zone = chiefTraderForecast?.predictiveEntryZone;
                 if (chiefTraderForecast && zone && zone.direction !== "NO_TRADE") {
@@ -134,7 +164,7 @@ Deno.serve(async (req) => {
                         nowMs
                     });
                     if (firewall.passed) {
-                        await supabase
+                        const { error: setupErr } = await supabase
                             .from("ai_entry_setups")
                             .insert({
                                 forecast_id: chiefTraderForecast.forecastId,
@@ -154,8 +184,12 @@ Deno.serve(async (req) => {
                                 status_reason: chiefTraderForecast.decisionReason,
                                 expires_at_ms: zone.expiresAtMs,
                                 setup_payload_json: chiefTraderForecast
-                            })
-                            .then(() => null, () => null);
+                            });
+                        if (setupErr) {
+                            logger.warn("insert_ai_entry_setup", "AI_ENTRY_SETUP_WARN", setupErr.message, {
+                                details: { symbol }
+                            });
+                        }
                     }
                 }
             }
@@ -168,14 +202,23 @@ Deno.serve(async (req) => {
             review: review.summary,
             aiResult: review.aiResult,
             chiefTraderForecast,
-            errorDetail: review.errorDetail
+            errorDetail: review.errorDetail,
+            requestId: logger.requestId,
+            executionId: logger.executionId
         }), {
-            headers: { "Content-Type": "application/json" },
+            headers: logger.responseHeaders(),
             status: 200
         });
     } catch (err: any) {
-        return new Response(JSON.stringify({ error: err?.message ?? String(err) }), {
-            headers: { "Content-Type": "application/json" },
+        const entry = logger.error("institutional_ai_unhandled", "INSTITUTIONAL_AI_ERROR", err, { httpStatus: 500 });
+        await persistExecutionLog(supabase, { level: "ERROR", entry });
+        return new Response(JSON.stringify({
+            error: entry.message,
+            errorCode: entry.errorCode,
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), {
+            headers: logger.responseHeaders(),
             status: 500
         });
     }

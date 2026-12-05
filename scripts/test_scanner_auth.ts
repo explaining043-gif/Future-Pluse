@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
     authorizeDispatcherCaller,
+    buildInternalServiceHeaders,
     isServiceRoleAuthorized,
     resetAuthCachesForTest
 } from "../supabase/functions/_shared/auth.ts";
@@ -173,6 +174,39 @@ await test("authorizeDispatcherCaller identifies service_role vs client_anon vs 
         return new Response("{}", { status: 401 });
     });
     assert.deepEqual(badRes, { authorized: false, role: "none" });
+});
+
+await test("buildInternalServiceHeaders formats sb_secret_ vs JWT internal function headers", async () => {
+    const secretHeaders = buildInternalServiceHeaders(ENV_SERVICE_KEY, "req_12345");
+    assert.equal(secretHeaders.apikey, ENV_SERVICE_KEY);
+    assert.equal(secretHeaders.Authorization, undefined);
+    assert.equal(secretHeaders["x-request-id"], "req_12345");
+
+    const jwtHeaders = buildInternalServiceHeaders(ROTATED_SERVICE_JWT, "req_67890");
+    assert.equal(jwtHeaders.apikey, ROTATED_SERVICE_JWT);
+    assert.equal(jwtHeaders.Authorization, `Bearer ${ROTATED_SERVICE_JWT}`);
+    assert.equal(jwtHeaders["x-request-id"], "req_67890");
+});
+
+await test("All 5 privileged Edge Functions require isServiceRoleAuthorized while scanner-dispatcher uses authorizeDispatcherCaller", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+
+    const privilegedFunctions = [
+        "scanner-worker",
+        "fcm-notifier",
+        "price-watcher",
+        "elliott-ai-analyzer",
+        "institutional-ai-analyst"
+    ];
+    for (const fn of privilegedFunctions) {
+        const src = fs.readFileSync(path.resolve(process.cwd(), "supabase/functions", fn, "index.ts"), "utf8");
+        assert.ok(src.includes("isServiceRoleAuthorized("), `${fn} must call isServiceRoleAuthorized()`);
+        assert.ok(!src.includes("authorizeDispatcherCaller("), `${fn} must NOT accept client anon keys`);
+    }
+
+    const dispatcherSrc = fs.readFileSync(path.resolve(process.cwd(), "supabase/functions/scanner-dispatcher/index.ts"), "utf8");
+    assert.ok(dispatcherSrc.includes("authorizeDispatcherCaller("), "scanner-dispatcher must use authorizeDispatcherCaller()");
 });
 
 console.log(`\nScanner Auth Tests Summary: ${passed} PASSED, ${failed} FAILED`);

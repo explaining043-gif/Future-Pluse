@@ -178,26 +178,25 @@ class FcmTokenRepository(private val context: Context) {
         val authHeader = buildAuthorizationHeader(anonKey, userAccessToken)
         val result = runCatching {
             val api = createSupabaseApi(normalizedUrl)
-            val payload = SupabaseFcmTokenUpsertDto(
+            val rpcPayload = SupabaseFcmTokenRpcRequestDto(
                 deviceId = deviceId,
-                userId = userId,
                 fcmToken = token,
                 platform = "android",
                 appId = BuildConfig.APPLICATION_ID,
                 appVersion = BuildConfig.VERSION_NAME,
                 notificationsEnabled = notificationsEnabled,
-                updatedAtIso = formatIso8601Utc(System.currentTimeMillis())
+                userId = userId
             )
-            val firstResp = api.upsertDeviceToken(
+            val firstResp = api.upsertDeviceTokenRpc(
                 apiKey = anonKey,
                 authorization = authHeader,
-                body = payload
+                body = rpcPayload
             )
-            if (!firstResp.isSuccessful && userId != null && (firstResp.code() == 400 || firstResp.code() == 404)) {
-                api.upsertDeviceToken(
+            if (!firstResp.isSuccessful && userId != null && (firstResp.code() == 400 || firstResp.code() == 401 || firstResp.code() == 403)) {
+                api.upsertDeviceTokenRpc(
                     apiKey = anonKey,
                     authorization = buildAuthorizationHeader(anonKey, null),
-                    body = payload.copy(userId = null)
+                    body = rpcPayload.copy(userId = null)
                 )
             } else {
                 firstResp

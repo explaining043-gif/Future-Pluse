@@ -31,6 +31,7 @@ ALTER TABLE public.fcm_device_tokens ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Allow service role full access on fcm device tokens" ON public.fcm_device_tokens;
 DROP POLICY IF EXISTS "Allow public write on fcm device tokens" ON public.fcm_device_tokens;
+DROP POLICY IF EXISTS "Allow authenticated or anon upsert own device token" ON public.fcm_device_tokens;
 
 CREATE POLICY "Allow service role full access on fcm device tokens"
     ON public.fcm_device_tokens

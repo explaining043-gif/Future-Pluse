@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { isServiceRoleAuthorized } from "../_shared/auth.ts";
 import { fetchBinanceKlines } from "../_shared/binance.ts";
+import { createFunctionLogger, persistExecutionLog } from "../_shared/logger.ts";
 import { evaluateCloudSymbol } from "../_shared/mtfEngine.ts";
 import {
     analyzeElliottCandidateWithGemini,
@@ -9,18 +10,33 @@ import {
 } from "../_shared/elliottGemini.ts";
 
 Deno.serve(async (req) => {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    const logger = createFunctionLogger("elliott-ai-analyzer", req);
+    const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim().replace(/\/+$/, "");
+    const supabaseServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
     if (!supabaseUrl || !supabaseServiceKey) {
-        return new Response(JSON.stringify({ error: "Missing Supabase environment variables" }), {
-            headers: { "Content-Type": "application/json" },
+        logger.error("env_check", "MISSING_ENV_VARS", "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY", {
+            httpStatus: 500
+        });
+        return new Response(JSON.stringify({
+            error: "Missing Supabase environment variables",
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), {
+            headers: logger.responseHeaders(),
             status: 500
         });
     }
 
     if (!(await isServiceRoleAuthorized(req, supabaseUrl, supabaseServiceKey))) {
-        return new Response(JSON.stringify({ error: "Unauthorized: service_role authorization required" }), {
-            headers: { "Content-Type": "application/json" },
+        logger.warn("authorize_caller", "UNAUTHORIZED_CALLER", "Rejected elliott-ai-analyzer caller: service_role authorization required", {
+            httpStatus: 401
+        });
+        return new Response(JSON.stringify({
+            error: "Unauthorized: service_role authorization required",
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), {
+            headers: logger.responseHeaders(),
             status: 401
         });
     }
@@ -37,8 +53,12 @@ Deno.serve(async (req) => {
 
     const cleanSymbol = (body.symbol ?? "").trim().toUpperCase();
     if (!cleanSymbol || !/^[A-Z0-9]{4,24}$/.test(cleanSymbol)) {
-        return new Response(JSON.stringify({ error: "Valid USD-M Futures symbol is required" }), {
-            headers: { "Content-Type": "application/json" },
+        return new Response(JSON.stringify({
+            error: "Valid USD-M Futures symbol is required",
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), {
+            headers: logger.responseHeaders(),
             status: 400
         });
     }
@@ -81,8 +101,13 @@ Deno.serve(async (req) => {
 
         const analysis = evaluateCloudSymbol(cleanSymbol, c15m, c1h, c4h, c1d, null, nowMs, false);
         if (!analysis.elliottWave) {
-            return new Response(JSON.stringify({ symbol: cleanSymbol, error: "Elliott Wave unavailable" }), {
-                headers: { "Content-Type": "application/json" },
+            return new Response(JSON.stringify({
+                symbol: cleanSymbol,
+                error: "Elliott Wave unavailable",
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
+                headers: logger.responseHeaders(),
                 status: 422
             });
         }
@@ -106,14 +131,26 @@ Deno.serve(async (req) => {
             decision: analysis.decision,
             confluenceScore: analysis.confluenceScore,
             elliottWaveSummary: analysis.elliottWaveSummary ?? null,
-            elliottAiInsight: aiInsight
+            elliottAiInsight: aiInsight,
+            requestId: logger.requestId,
+            executionId: logger.executionId
         }), {
-            headers: { "Content-Type": "application/json" },
+            headers: logger.responseHeaders(),
             status: 200
         });
     } catch (err: any) {
-        return new Response(JSON.stringify({ error: err?.message ?? String(err) }), {
-            headers: { "Content-Type": "application/json" },
+        const entry = logger.error("elliott_analyzer_unhandled", "ELLIOTT_ANALYZER_ERROR", err, {
+            httpStatus: 500,
+            details: { symbol: cleanSymbol }
+        });
+        await persistExecutionLog(supabase, { level: "ERROR", entry });
+        return new Response(JSON.stringify({
+            error: entry.message,
+            errorCode: entry.errorCode,
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), {
+            headers: logger.responseHeaders(),
             status: 500
         });
     }

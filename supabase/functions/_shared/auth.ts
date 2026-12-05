@@ -145,12 +145,13 @@ export async function isServiceRoleAuthorized(
         }
 
         try {
+            const headers: Record<string, string> = { "apikey": candidate };
+            if (candidate.startsWith("eyJ")) {
+                headers["Authorization"] = `Bearer ${candidate}`;
+            }
             const resp = await fetchFn(`${cleanUrl}/auth/v1/admin/users?per_page=1`, {
                 method: "GET",
-                headers: {
-                    "apikey": candidate,
-                    "Authorization": `Bearer ${candidate}`
-                },
+                headers,
                 signal: AbortSignal.timeout(5000)
             });
             await resp.body?.cancel?.();
@@ -260,3 +261,22 @@ export async function authorizeDispatcherCaller(
 
     return { authorized: false, role: "none" };
 }
+
+export function buildInternalServiceHeaders(
+    serviceKey: string,
+    requestId?: string
+): Record<string, string> {
+    const cleanKey = serviceKey.trim();
+    const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "apikey": cleanKey
+    };
+    if (!cleanKey.startsWith("sb_secret_")) {
+        headers["Authorization"] = `Bearer ${cleanKey}`;
+    }
+    if (requestId && requestId.trim().length > 0) {
+        headers["x-request-id"] = requestId.trim();
+    }
+    return headers;
+}
+

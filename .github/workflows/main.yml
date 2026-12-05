@@ -1,4 +1,4 @@
-name: FuturesPulse Android APK Build
+name: FuturesPulse CI/CD (Supabase Backend & Android APK)
 
 on:
   workflow_dispatch:
@@ -12,89 +12,132 @@ on:
       - 'gradlew'
       - '.env.example'
       - 'supabase/**'
-      - 'scripts/push_migrations_via_api.mjs'
+      - 'scripts/**'
       - '.github/workflows/main.yml'
 
 permissions:
   contents: read
 
 jobs:
-  deploy-supabase:
-    name: Deploy Supabase Backend (Migrations & Edge Functions)
+  verify-tests:
+    name: Verify Backend & Parity Tests
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Check Supabase Access Token
-        id: check_token
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run Scanner Auth, E2E, Parity & AI Tests
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types scripts/test_scanner_auth.ts
+          node --experimental-strip-types scripts/test_cloud_scanner_e2e.ts
+          node --experimental-strip-types scripts/test_parity.ts
+          node --experimental-strip-types scripts/test_gemini_chief_trader.ts
+
+  deploy-supabase:
+    name: Deploy Supabase Backend (Migrations & Edge Functions)
+    runs-on: ubuntu-latest
+    needs: verify-tests
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Require Supabase Access Token
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: |
           if [ -z "${SUPABASE_ACCESS_TOKEN}" ]; then
-            echo "::notice::Skipping Supabase backend deploy because SUPABASE_ACCESS_TOKEN is not set in GitHub Repository Secrets."
-            echo "has_token=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_token=true" >> "$GITHUB_OUTPUT"
+            echo "::error::Missing required GitHub Repository Secret: SUPABASE_ACCESS_TOKEN. Production backend deployment cannot proceed silently without Supabase credentials."
+            exit 1
           fi
 
       - name: Setup Node.js
-        if: steps.check_token.outputs.has_token == 'true'
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Setup Supabase CLI
-        if: steps.check_token.outputs.has_token == 'true'
         uses: supabase/setup-cli@v1
         with:
           version: latest
 
-      - name: Push Database Migrations (CLI or Management API Fallback)
-        if: steps.check_token.outputs.has_token == 'true'
+      - name: Push Database Migrations (Chronological CLI or Management API)
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
         run: |
+          set -euo pipefail
           PROJECT_REF="${SUPABASE_PROJECT_REF:-lfvwimnopnjprtexdsga}"
           supabase link --project-ref "${PROJECT_REF}" --skip-pooler --yes
 
           if [ -n "${SUPABASE_DB_PASSWORD}" ]; then
-            echo "Attempting supabase db push using SUPABASE_DB_PASSWORD..."
+            echo "Attempting chronological supabase db push to ${PROJECT_REF}..."
             if supabase db push --remote="${PROJECT_REF}" --password "${SUPABASE_DB_PASSWORD}" --include-all --yes; then
               echo "supabase db push succeeded."
               exit 0
             fi
-            echo "::warning::supabase db push failed (e.g., invalid/outdated SUPABASE_DB_PASSWORD). Falling back to Supabase Management API using SUPABASE_ACCESS_TOKEN..."
+            echo "::warning::supabase db push failed; falling back to verified Management API migration runner..."
           else
-            echo "SUPABASE_DB_PASSWORD secret not set; pushing migrations via Supabase Management API using SUPABASE_ACCESS_TOKEN..."
+            echo "SUPABASE_DB_PASSWORD not configured; pushing migrations via Supabase Management API..."
           fi
 
           node scripts/push_migrations_via_api.mjs
 
-      - name: Sync Edge Function GEMINI_API_KEY Secret (If Configured)
-        if: steps.check_token.outputs.has_token == 'true'
+      - name: Sync Edge Function GEMINI_API_KEY Secret (Optional)
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
+          set -euo pipefail
+          PROJECT_REF="${SUPABASE_PROJECT_REF:-lfvwimnopnjprtexdsga}"
           if [ -n "${GEMINI_API_KEY}" ]; then
-            supabase secrets set "GEMINI_API_KEY=${GEMINI_API_KEY}" --yes
+            supabase secrets set --project-ref "${PROJECT_REF}" "GEMINI_API_KEY=${GEMINI_API_KEY}" --yes
             echo "Synced GEMINI_API_KEY secret to Supabase Edge Functions."
           else
-            echo "::warning::GitHub Secret GEMINI_API_KEY is not set; deterministic Elliott Wave insight fallback remains active."
+            echo "::notice::Optional GEMINI_API_KEY secret is not configured; deterministic Elliott Wave insight fallback remains active."
           fi
 
-      - name: Deploy Edge Functions
-        if: steps.check_token.outputs.has_token == 'true'
+      - name: Deploy & Verify All 6 Edge Functions
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
         run: |
-          supabase functions deploy scanner-dispatcher scanner-worker fcm-notifier price-watcher elliott-ai-analyzer institutional-ai-analyst --no-verify-jwt --use-api --yes
+          set -euo pipefail
+          PROJECT_REF="${SUPABASE_PROJECT_REF:-lfvwimnopnjprtexdsga}"
+          FUNCTIONS=(
+            "scanner-dispatcher"
+            "scanner-worker"
+            "fcm-notifier"
+            "price-watcher"
+            "elliott-ai-analyzer"
+            "institutional-ai-analyst"
+          )
 
-  build:
+          for fn in "${FUNCTIONS[@]}"; do
+            echo "Deploying Edge Function: ${fn}..."
+            supabase functions deploy "${fn}" --project-ref "${PROJECT_REF}" --no-verify-jwt --use-api --yes
+          done
+
+          echo "Verifying deployed Edge Functions on ${PROJECT_REF}..."
+          DEPLOYED_LIST="$(supabase functions list --project-ref "${PROJECT_REF}")"
+          echo "${DEPLOYED_LIST}"
+          for fn in "${FUNCTIONS[@]}"; do
+            if ! echo "${DEPLOYED_LIST}" | grep -q "${fn}"; then
+              echo "::error::Deployed Edge Function verification failed: ${fn} was not listed for ${PROJECT_REF}."
+              exit 1
+            fi
+          done
+
+  build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
 
@@ -114,26 +157,26 @@ jobs:
       - name: Make Gradle Wrapper Executable
         run: chmod +x gradlew
 
-      - name: Validate & Inject Supabase Secrets
+      - name: Validate & Inject Supabase Public Client Secrets
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_ANON_KEY}" ]; then
-            echo "::error::Missing GitHub Repository Secrets: SUPABASE_URL and/or SUPABASE_ANON_KEY are not set. Add both under Settings -> Secrets and variables -> Actions -> Repository secrets."
+            echo "::error::Missing GitHub Repository Secrets: SUPABASE_URL and/or SUPABASE_ANON_KEY are not set."
             exit 1
           fi
           printf 'SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n' "${SUPABASE_URL}" "${SUPABASE_ANON_KEY}" > .env
           chmod 600 .env
           echo "Injected SUPABASE_URL and SUPABASE_ANON_KEY into build environment (.env)."
 
-      - name: Build Debug APK
+      - name: Run Android Unit Tests & Build Debug APK
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           ORG_GRADLE_PROJECT_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           ORG_GRADLE_PROJECT_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: ./gradlew --no-daemon assembleDebug
+        run: ./gradlew --no-daemon :app:testDebugUnitTest assembleDebug
 
       - name: Cleanup Temporary Secrets File
         if: always()

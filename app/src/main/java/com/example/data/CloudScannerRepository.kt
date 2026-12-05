@@ -80,6 +80,15 @@ class CloudScannerRepository(
     private val authHeader: String?
         get() = FcmTokenRepository.buildAuthorizationHeader(anonKey)
 
+    private val authRepo: SupabaseAuthRepository? by lazy {
+        if (injectedApi == null) SupabaseAuthRepository(context) else null
+    }
+
+    private suspend fun resolveAuthHeader(): String? {
+        val userToken = runCatching { authRepo?.getValidAccessToken() }.getOrNull()
+        return FcmTokenRepository.buildAuthorizationHeader(anonKey, userToken)
+    }
+
     fun currentConfigurationError(): String? =
         FcmTokenRepository.configurationErrorMessage(
             url = supabaseUrlOverride ?: BuildConfig.SUPABASE_URL,
@@ -178,9 +187,10 @@ class CloudScannerRepository(
         }
 
         val deviceId = fcmTokenRepo.getOrCreateDeviceId()
+        val effectiveAuthHeader = resolveAuthHeader()
 
         // 1. Flush any offline queued DELIVERED / ACKNOWLEDGED acks first
-        val flushedCount = flushPendingOutboxAcksInternal(deviceId)
+        val flushedCount = flushPendingOutboxAcksInternal(deviceId, effectiveAuthHeader)
 
         // 2. Paginate keyset cursor forward until caught up completely
         val previousCursor = prefsStore.getCloudSyncCursor()
@@ -195,7 +205,7 @@ class CloudScannerRepository(
             val pageRes = runCatching {
                 api.syncCloudSignalsCursor(
                     apiKey = anonKey,
-                    authorization = authHeader,
+                    authorization = effectiveAuthHeader,
                     body = SyncCloudSignalsCursorRequestDto(
                         deviceId = deviceId,
                         afterCreatedAt = cursorCreatedAt,
@@ -309,7 +319,7 @@ class CloudScannerRepository(
     suspend fun flushPendingOutboxAcks(): Int {
         if (currentConfigurationError() != null) return 0
         val deviceId = fcmTokenRepo.getOrCreateDeviceId()
-        return flushPendingOutboxAcksInternal(deviceId)
+        return flushPendingOutboxAcksInternal(deviceId, resolveAuthHeader())
     }
 
     private suspend fun sendOrQueueOutboxAcks(
@@ -322,10 +332,11 @@ class CloudScannerRepository(
             prefsStore.enqueuePendingOutboxAcks(eventIds.map { PendingOutboxAck(it, status) })
             return 0
         }
+        val effectiveAuthHeader = resolveAuthHeader()
         val res = runCatching {
             api.ackNotificationOutbox(
                 apiKey = anonKey,
-                authorization = authHeader,
+                authorization = effectiveAuthHeader,
                 body = AckNotificationOutboxRequestDto(
                     deviceId = deviceId,
                     eventIds = eventIds,
@@ -343,7 +354,10 @@ class CloudScannerRepository(
         }
     }
 
-    private suspend fun flushPendingOutboxAcksInternal(deviceId: String): Int {
+    private suspend fun flushPendingOutboxAcksInternal(
+        deviceId: String,
+        effectiveAuthHeader: String? = authHeader
+    ): Int {
         val pending = prefsStore.getPendingOutboxAcksSnapshot()
         if (pending.isEmpty()) return 0
 
@@ -354,7 +368,7 @@ class CloudScannerRepository(
             val res = runCatching {
                 api.ackNotificationOutbox(
                     apiKey = anonKey,
-                    authorization = authHeader,
+                    authorization = effectiveAuthHeader,
                     body = AckNotificationOutboxRequestDto(
                         deviceId = deviceId,
                         eventIds = ids,
@@ -439,30 +453,8 @@ class CloudScannerRepository(
         return runCatching {
             val resp = api.triggerScannerDispatcher(
                 apiKey = anonKey,
-                authorization = authHeader,
+                authorization = resolveAuthHeader(),
                 body = mapOf("force" to force)
-            )
-            if (resp.isSuccessful) return true
-            val recoverResp = api.recoverStalledScannerCycle(
-                apiKey = anonKey,
-                authorization = authHeader
-            )
-            if (!recoverResp.isSuccessful) return false
-            val retryResp = api.triggerScannerDispatcher(
-                apiKey = anonKey,
-                authorization = authHeader,
-                body = mapOf("force" to force)
-            )
-            retryResp.isSuccessful
-        }.getOrDefault(false)
-    }
-
-    suspend fun recoverStalledCycle(): Boolean {
-        if (currentConfigurationError() != null) return false
-        return runCatching {
-            val resp = api.recoverStalledScannerCycle(
-                apiKey = anonKey,
-                authorization = authHeader
             )
             resp.isSuccessful
         }.getOrDefault(false)

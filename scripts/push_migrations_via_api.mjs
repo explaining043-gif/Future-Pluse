@@ -39,9 +39,16 @@ async function detectPreexistingLiveState() {
     const rows = await runSqlQuery(`
         SELECT
             (to_regclass('public.scanner_cycles') IS NOT NULL
+             AND to_regclass('public.scanner_symbols') IS NOT NULL
+             AND to_regclass('public.scanner_tf_state') IS NOT NULL
              AND to_regclass('public.scanner_batches') IS NOT NULL
-             AND to_regclass('public.trading_signals') IS NOT NULL) AS has_v1,
-            (EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'trigger_scanner_dispatcher')) AS has_cron,
+             AND to_regclass('public.trading_signals') IS NOT NULL
+             AND to_regclass('public.scanner_execution_logs') IS NOT NULL
+             AND to_regprocedure('public.complete_scanner_batch(uuid, integer, integer, text, integer)') IS NOT NULL) AS has_v1,
+            (to_regprocedure('public.claim_scanner_batch(text, integer, uuid)') IS NOT NULL
+             AND NOT has_function_privilege('anon', 'public.claim_scanner_batch(text, integer, uuid)', 'EXECUTE')) AS has_v1_revoked,
+            (to_regprocedure('public.trigger_scanner_dispatcher()') IS NOT NULL
+             AND EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'futurespulse-scanner-5m')) AS has_cron,
             (to_regclass('public.scanner_scheduler_lock') IS NOT NULL
              AND to_regclass('public.notification_outbox') IS NOT NULL
              AND EXISTS (
@@ -53,24 +60,54 @@ async function detectPreexistingLiveState() {
              AND to_regprocedure('public.complete_scanner_batch(uuid, integer, integer, text, integer)') IS NOT NULL
              AND to_regprocedure('public.get_scanner_health_summary()') IS NOT NULL
              AND to_regprocedure('public.sync_cloud_signals_cursor(text, timestamp with time zone, uuid, integer)') IS NOT NULL) AS has_v2,
-            (EXISTS (
+            (to_regclass('public.fcm_device_tokens') IS NOT NULL
+             AND EXISTS (
                 SELECT 1 FROM pg_policies
                 WHERE schemaname = 'public' AND tablename = 'fcm_device_tokens'
-                  AND policyname = 'Allow public device token upsert and select'
+                  AND policyname IN (
+                      'Allow public device token upsert and select',
+                      'Allow authenticated owner access on fcm device tokens'
+                  )
             )) AS has_fcm_rls,
-            (to_regclass('public.elliott_wave_analyses') IS NOT NULL AND EXISTS (
+            (to_regclass('public.elliott_wave_analyses') IS NOT NULL
+             AND to_regclass('public.elliott_wave_events') IS NOT NULL
+             AND to_regclass('public.elliott_ai_cache') IS NOT NULL
+             AND EXISTS (
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'elliott_wave_summary'
-            )) AS has_elliott,
-            (to_regclass('public.institutional_ai_reviews') IS NOT NULL AND EXISTS (
+             )
+             AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'elliott_ai_insight'
+             )) AS has_elliott,
+            (to_regclass('public.institutional_ai_usage') IS NOT NULL
+             AND to_regclass('public.institutional_ai_cache') IS NOT NULL
+             AND to_regclass('public.institutional_ai_reviews') IS NOT NULL
+             AND EXISTS (
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'institutional_ai_summary'
-            )) AS has_institutional_ai,
-            (to_regclass('public.ai_entry_setups') IS NOT NULL) AS has_chief_trader,
+             )
+             AND to_regprocedure('public.reserve_institutional_ai_budget(text, text, integer)') IS NOT NULL) AS has_institutional_ai,
+            (to_regclass('public.ai_model_versions') IS NOT NULL
+             AND to_regclass('public.ai_market_analyses') IS NOT NULL
+             AND to_regclass('public.ai_forecast_scenarios') IS NOT NULL
+             AND to_regclass('public.ai_entry_setups') IS NOT NULL
+             AND to_regclass('public.ai_confirmation_checks') IS NOT NULL
+             AND to_regclass('public.ai_tool_call_logs') IS NOT NULL
+             AND to_regclass('public.ai_decision_history') IS NOT NULL
+             AND to_regclass('public.ai_forecast_performance') IS NOT NULL) AS has_chief_trader,
             (EXISTS (
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'lifecycle_status'
-            ) AND to_regprocedure('public.sync_signal_lifecycle_updates(timestamp with time zone)') IS NOT NULL) AS has_lifecycle;
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'trading_signals' AND column_name = 'expired_at'
+            )
+            AND to_regprocedure('public.upsert_fcm_device_token(text, text, text, text, text, boolean, uuid)') IS NOT NULL
+            AND to_regprocedure('public.expire_overdue_trading_signals(bigint)') IS NOT NULL
+            AND to_regprocedure('public.enqueue_signal_outbox_events(uuid[])') IS NOT NULL
+            AND to_regprocedure('public.sync_signal_lifecycle_updates(timestamp with time zone)') IS NOT NULL) AS has_lifecycle;
     `);
     return Array.isArray(rows) && rows.length > 0 ? rows[0] : {};
 }
@@ -78,9 +115,10 @@ async function detectPreexistingLiveState() {
 function isAlreadyPresentInLiveDb(version, liveState) {
     switch (version) {
         case "20261201000000":
-        case "20261201000001":
         case "20261201000002":
             return Boolean(liveState.has_v1);
+        case "20261201000001":
+            return Boolean(liveState.has_v1 && liveState.has_v1_revoked);
         case "20261201000003":
             return Boolean(liveState.has_cron);
         case "20261202000000":

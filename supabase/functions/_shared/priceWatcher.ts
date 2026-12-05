@@ -4,9 +4,11 @@
  * triggers Gemini re-analysis and fresh confirmation, and transitions state safely.
  */
 
+import { buildInternalServiceHeaders } from "./auth.ts";
 import { fetchBinanceMarkPrice } from "./binance.ts";
 import { evaluateZoneConfirmation, type ZoneConfirmationOutcome } from "./geminiConfirmationEngine.ts";
 import type { PredictiveEntryZone } from "./geminiChiefTrader.ts";
+import { sanitizeLogMessage } from "./logger.ts";
 
 export interface ActiveSetupRow {
     id: string;
@@ -38,7 +40,11 @@ export interface PriceWatcherCycleResult {
     outboxEnqueuedCount: number;
 }
 
-export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): Promise<PriceWatcherCycleResult> {
+export async function runPriceWatcherCycle(
+    supabase: any,
+    nowMs = Date.now(),
+    requestId?: string
+): Promise<PriceWatcherCycleResult> {
     const result: PriceWatcherCycleResult = {
         scannedCount: 0,
         expiredCount: 0,
@@ -52,7 +58,7 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
 
     // 0. Sweep bulk overdue WATCHING_ZONE setups to EXPIRED first
     const nowIso = new Date(nowMs).toISOString();
-    const { count: bulkExpiredCount } = await supabase
+    const { count: bulkExpiredCount, error: expireSweepErr } = await supabase
         .from("ai_entry_setups")
         .update({
             setup_status: "EXPIRED",
@@ -63,6 +69,9 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
         .gt("expires_at_ms", 0)
         .lte("expires_at_ms", nowMs);
 
+    if (expireSweepErr) {
+        console.warn(`[price-watcher] expire sweep warning: ${sanitizeLogMessage(expireSweepErr.message)}`);
+    }
     result.expiredCount += Number(bulkExpiredCount ?? 0);
 
     // 1. Fetch active setups in WATCHING_ZONE state
@@ -74,7 +83,10 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
         .order("created_at", { ascending: false })
         .limit(30);
 
-    if (error || !Array.isArray(setups) || setups.length === 0) {
+    if (error) {
+        throw new Error(`Failed to load active ai_entry_setups: ${error.message}`);
+    }
+    if (!Array.isArray(setups) || setups.length === 0) {
         return result;
     }
 
@@ -87,7 +99,10 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
         const isLong = direction === "LONG";
 
         // Fetch current live mark price
-        const markInfo = await fetchBinanceMarkPrice(symbol).catch(() => null);
+        const markInfo = await fetchBinanceMarkPrice(symbol).catch((priceErr) => {
+            console.warn(`[price-watcher] mark price fetch warning (${symbol}): ${sanitizeLogMessage(priceErr)}`);
+            return null;
+        });
         if (!markInfo) continue;
 
         const currentPrice = markInfo.markPrice;
@@ -169,7 +184,7 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
         });
 
         // Record confirmation check in ai_confirmation_checks table
-        await supabase.from("ai_confirmation_checks").insert({
+        const { error: checkInsErr } = await supabase.from("ai_confirmation_checks").insert({
             setup_id: setup.id,
             symbol,
             direction,
@@ -180,23 +195,29 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
             reason: confirmationOutcome.reason,
             passed_checks: confirmationOutcome.audit.passedCheckCount,
             checked_at: nowIso
-        }).then(() => null, () => null);
+        });
+        if (checkInsErr) {
+            console.warn(`[price-watcher] ai_confirmation_checks insert warning (${symbol}): ${sanitizeLogMessage(checkInsErr.message)}`);
+        }
 
         if (confirmationOutcome.decision === "CONFIRM_LONG" || confirmationOutcome.decision === "CONFIRM_SHORT") {
             const confirmedStatus = confirmationOutcome.decision;
             result.confirmedTradesCount++;
 
             // Update setup status to CONFIRMED
-            await supabase.from("ai_entry_setups").update({
+            const { error: updErr } = await supabase.from("ai_entry_setups").update({
                 setup_status: confirmedStatus,
                 status_reason: confirmationOutcome.reason,
                 confirmed_at: nowIso,
                 updated_at: nowIso
             }).eq("id", setup.id);
+            if (updErr) {
+                console.warn(`[price-watcher] ai_entry_setups confirm update warning (${symbol}): ${sanitizeLogMessage(updErr.message)}`);
+            }
 
             // Insert into trading_signals with deterministic dedupe_key based on setup id
             const dedupeKey = `ai_setup_${setup.id}_${confirmationOutcome.decision}`;
-            const { data: insertedSignals } = await supabase.from("trading_signals").upsert({
+            const { data: insertedSignals, error: sigErr } = await supabase.from("trading_signals").upsert({
                 symbol,
                 direction: confirmationOutcome.decision,
                 entry_timeframe: "15m",
@@ -222,12 +243,18 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
                 dedupe_key: dedupeKey
             }, { onConflict: "dedupe_key", ignoreDuplicates: true }).select("signal_id");
 
-            if (Array.isArray(insertedSignals) && insertedSignals.length > 0) {
+            if (sigErr) {
+                console.error(`[price-watcher] trading_signals upsert error (${symbol}): ${sanitizeLogMessage(sigErr.message)}`);
+            } else if (Array.isArray(insertedSignals) && insertedSignals.length > 0) {
                 const signalIds = insertedSignals.map((s: any) => s.signal_id).filter(Boolean);
-                const { data: outboxCount } = await supabase.rpc("enqueue_signal_outbox_events", {
+                const { data: outboxCount, error: enqErr } = await supabase.rpc("enqueue_signal_outbox_events", {
                     p_signal_ids: signalIds
                 });
-                result.outboxEnqueuedCount += Number(outboxCount ?? 0);
+                if (enqErr) {
+                    console.error(`[price-watcher] enqueue_signal_outbox_events error (${symbol}): ${sanitizeLogMessage(enqErr.message)}`);
+                } else {
+                    result.outboxEnqueuedCount += Number(outboxCount ?? 0);
+                }
 
                 const envGet = (k: string): string | undefined => {
                     try {
@@ -236,19 +263,25 @@ export async function runPriceWatcherCycle(supabase: any, nowMs = Date.now()): P
                         return undefined;
                     }
                 };
-                const supabaseUrl = envGet("SUPABASE_URL");
-                const supabaseServiceKey = envGet("SUPABASE_SERVICE_ROLE_KEY");
+                const supabaseUrl = (envGet("SUPABASE_URL") ?? "").trim().replace(/\/+$/, "");
+                const supabaseServiceKey = (envGet("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
                 if (supabaseUrl && supabaseServiceKey && signalIds.length > 0) {
-                    await fetch(`${supabaseUrl}/functions/v1/fcm-notifier`, {
-                        method: "POST",
-                        headers: {
-                            "Content-Type": "application/json",
-                            "Authorization": `Bearer ${supabaseServiceKey}`,
-                            "apikey": supabaseServiceKey
-                        },
-                        body: JSON.stringify({ signalIds }),
-                        signal: AbortSignal.timeout(8000)
-                    }).catch(() => null);
+                    try {
+                        const fcmResp = await fetch(`${supabaseUrl}/functions/v1/fcm-notifier`, {
+                            method: "POST",
+                            headers: buildInternalServiceHeaders(supabaseServiceKey, requestId),
+                            body: JSON.stringify({ signalIds }),
+                            signal: AbortSignal.timeout(8000)
+                        });
+                        if (!fcmResp.ok) {
+                            const fcmBody = await fcmResp.text().catch(() => "");
+                            console.error(`[price-watcher] fcm-notifier HTTP ${fcmResp.status}: ${sanitizeLogMessage(fcmBody)}`);
+                        } else {
+                            await fcmResp.body?.cancel?.();
+                        }
+                    } catch (fcmErr) {
+                        console.error(`[price-watcher] fcm-notifier fetch error: ${sanitizeLogMessage(fcmErr)}`);
+                    }
                 }
             }
         } else if (confirmationOutcome.decision === "WAIT") {

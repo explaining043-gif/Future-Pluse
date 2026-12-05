@@ -4,6 +4,7 @@ import {
     buildHighPriorityDataFcmPayload,
     checkFcmSignalEligibility
 } from "../_shared/fcmPayload.ts";
+import { createFunctionLogger, persistExecutionLog, sanitizeLogMessage } from "../_shared/logger.ts";
 
 function base64url(input: Uint8Array | string): string {
     const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
@@ -77,29 +78,50 @@ async function getGoogleAccessToken(clientEmail: string, privateKeyPem: string):
 }
 
 Deno.serve(async (req) => {
+    const logger = createFunctionLogger("fcm-notifier", req);
+    let supabase: ReturnType<typeof createClient> | null = null;
     try {
-        const supabaseUrl = Deno.env.get("SUPABASE_URL");
-        const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+        const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim().replace(/\/+$/, "");
+        const supabaseServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
         if (!supabaseUrl || !supabaseServiceKey) {
-            return new Response(JSON.stringify({ error: "Missing Supabase environment variables" }), {
-                headers: { "Content-Type": "application/json" },
+            logger.error("env_check", "MISSING_ENV_VARS", "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY", {
+                httpStatus: 500
+            });
+            return new Response(JSON.stringify({
+                error: "Missing Supabase environment variables",
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
+                headers: logger.responseHeaders(),
                 status: 500
             });
         }
 
         if (!(await isServiceRoleAuthorized(req, supabaseUrl, supabaseServiceKey))) {
-            return new Response(JSON.stringify({ error: "Unauthorized: service_role authorization required" }), {
-                headers: { "Content-Type": "application/json" },
+            logger.warn("authorize_caller", "UNAUTHORIZED_CALLER", "Rejected fcm-notifier caller: service_role authorization required", {
+                httpStatus: 401
+            });
+            return new Response(JSON.stringify({
+                error: "Unauthorized: service_role authorization required",
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
+                headers: logger.responseHeaders(),
                 status: 401
             });
         }
 
         const saEnv = Deno.env.get("FIREBASE_SERVICE_ACCOUNT");
         if (!saEnv || !saEnv.trim()) {
+            logger.warn("fcm_credentials", "MISSING_FIREBASE_SERVICE_ACCOUNT", "FIREBASE_SERVICE_ACCOUNT secret not configured; outbox events retained in PENDING/RETRY", {
+                httpStatus: 503
+            });
             return new Response(JSON.stringify({
-                error: "FIREBASE_SERVICE_ACCOUNT secret not configured; outbox events retained in PENDING/RETRY"
+                error: "FIREBASE_SERVICE_ACCOUNT secret not configured; outbox events retained in PENDING/RETRY",
+                requestId: logger.requestId,
+                executionId: logger.executionId
             }), {
-                headers: { "Content-Type": "application/json" },
+                headers: logger.responseHeaders(),
                 status: 503
             });
         }
@@ -114,15 +136,20 @@ Deno.serve(async (req) => {
             projectId = sa.project_id || projectId;
             accessToken = await getGoogleAccessToken(sa.client_email, sa.private_key);
         } catch (authErr: any) {
+            logger.error("fcm_oauth", "FIREBASE_OAUTH_FAILED", `FIREBASE_SERVICE_ACCOUNT OAuth failed: ${sanitizeLogMessage(authErr)}`, {
+                httpStatus: 503
+            });
             return new Response(JSON.stringify({
-                error: `FIREBASE_SERVICE_ACCOUNT OAuth failed: ${authErr.message}`
+                error: `FIREBASE_SERVICE_ACCOUNT OAuth failed: ${sanitizeLogMessage(authErr)}`,
+                requestId: logger.requestId,
+                executionId: logger.executionId
             }), {
-                headers: { "Content-Type": "application/json" },
+                headers: logger.responseHeaders(),
                 status: 503
             });
         }
 
-        const supabase = createClient(supabaseUrl, supabaseServiceKey);
+        supabase = createClient(supabaseUrl, supabaseServiceKey);
 
         let body: { signalIds?: string[]; mode?: string; limit?: number } = {};
         try {
@@ -130,8 +157,10 @@ Deno.serve(async (req) => {
                 const raw = await req.text();
                 if (raw.trim().length > 0) body = JSON.parse(raw);
             }
-        } catch {
-            // Ignore empty/non-JSON body
+        } catch (parseErr) {
+            logger.warn("parse_body", "INVALID_JSON_BODY", `Ignored malformed JSON body: ${sanitizeLogMessage(parseErr)}`, {
+                httpStatus: 200
+            });
         }
 
         const nowMs = Date.now();
@@ -139,17 +168,25 @@ Deno.serve(async (req) => {
 
         // 0. If explicit signalIds are provided, ensure outbox rows exist idempotently first
         if (Array.isArray(body.signalIds) && body.signalIds.length > 0) {
-            await supabase.rpc("enqueue_signal_outbox_events", {
+            const { error: enqErr } = await supabase.rpc("enqueue_signal_outbox_events", {
                 p_signal_ids: body.signalIds.slice(0, 100)
             });
+            if (enqErr) {
+                logger.warn("enqueue_signal_outbox", "RPC_ENQUEUE_OUTBOX_WARN", enqErr.message, {
+                    httpStatus: 500
+                });
+            }
         }
 
         // 1. Mark overdue PENDING/RETRY rows EXPIRED so expired setups are not pushed stale
-        await supabase
+        const { error: expireErr } = await supabase
             .from("notification_outbox")
             .update({ status: "EXPIRED", updated_at: nowIso })
             .in("status", ["PENDING", "RETRY"])
             .lte("expires_at", nowIso);
+        if (expireErr) {
+            logger.warn("expire_outbox_rows", "OUTBOX_EXPIRE_WARN", expireErr.message);
+        }
 
         // 2. Load due PENDING/RETRY outbox rows
         const maxBatch = Math.max(1, Math.min(100, Number(body.limit ?? 50) || 50));
@@ -171,8 +208,14 @@ Deno.serve(async (req) => {
             throw new Error(`Failed to fetch notification_outbox: ${outboxErr.message}`);
         }
         if (!dueEvents || dueEvents.length === 0) {
-            return new Response(JSON.stringify({ message: "No due notification outbox events", sentCount: 0 }), {
-                headers: { "Content-Type": "application/json" },
+            logger.info("fetch_due_outbox", "No due notification outbox events", { httpStatus: 200 });
+            return new Response(JSON.stringify({
+                message: "No due notification outbox events",
+                sentCount: 0,
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
+                headers: logger.responseHeaders(),
                 status: 200
             });
         }
@@ -181,10 +224,19 @@ Deno.serve(async (req) => {
         const signalIds = [...new Set(dueEvents.map((e: any) => e.signal_id))];
         const deviceIds = [...new Set(dueEvents.map((e: any) => e.device_id))];
 
-        const [{ data: signalRows }, { data: tokenRows }] = await Promise.all([
+        const [
+            { data: signalRows, error: sigLoadErr },
+            { data: tokenRows, error: tokLoadErr }
+        ] = await Promise.all([
             supabase.from("trading_signals").select("*").in("signal_id", signalIds),
             supabase.from("fcm_device_tokens").select("device_id, fcm_token, notifications_enabled").in("device_id", deviceIds)
         ]);
+        if (sigLoadErr) {
+            throw new Error(`Failed to load trading_signals for outbox: ${sigLoadErr.message}`);
+        }
+        if (tokLoadErr) {
+            throw new Error(`Failed to load fcm_device_tokens for outbox: ${tokLoadErr.message}`);
+        }
 
         const signalMap = new Map<string, any>((signalRows ?? []).map((s: any) => [s.signal_id, s]));
         const tokenMap = new Map<string, any>((tokenRows ?? []).map((t: any) => [t.device_id, t]));
@@ -223,7 +275,7 @@ Deno.serve(async (req) => {
                     ? (eligibility.reason ?? "Signal ineligible")
                     : "Device token missing or notifications disabled";
                 const finalBlockStatus = !eligibility.eligible ? (eligibility.suppressStatus ?? "FAILED") : "FAILED";
-                await supabase
+                const { error: blockUpdErr } = await supabase
                     .from("notification_outbox")
                     .update({
                         status: finalBlockStatus,
@@ -231,6 +283,12 @@ Deno.serve(async (req) => {
                         updated_at: new Date().toISOString()
                     })
                     .eq("event_id", ev.event_id);
+                if (blockUpdErr) {
+                    logger.warn("update_blocked_outbox", "OUTBOX_BLOCK_UPDATE_WARN", blockUpdErr.message, {
+                        retryCount: nextAttempt,
+                        details: { eventId: ev.event_id }
+                    });
+                }
                 failedCount++;
                 continue;
             }
@@ -272,10 +330,15 @@ Deno.serve(async (req) => {
                         errorMsg.includes("SENDER_ID_MISMATCH");
 
                     if (isUnregistered) {
-                        await supabase
+                        const { error: disErr } = await supabase
                             .from("fcm_device_tokens")
                             .update({ notifications_enabled: false, updated_at: new Date().toISOString() })
                             .eq("device_id", tok.device_id);
+                        if (disErr) {
+                            logger.warn("disable_unregistered_device", "DEVICE_DISABLE_WARN", disErr.message, {
+                                retryCount: nextAttempt
+                            });
+                        }
                         finalOutboxStatus = "FAILED";
                         failedCount++;
                     } else if (nextAttempt >= maxAttempts) {
@@ -285,9 +348,14 @@ Deno.serve(async (req) => {
                         finalOutboxStatus = "RETRY";
                         retryCount++;
                     }
+                    logger.warn("fcm_send", "FCM_HTTP_ERROR", `FCM send failed with HTTP ${fcmRes.status}: ${errorMsg}`, {
+                        httpStatus: fcmRes.status,
+                        retryCount: nextAttempt,
+                        details: { eventId: ev.event_id, signalId: sig.signal_id, finalOutboxStatus }
+                    });
                 }
             } catch (e: any) {
-                errorMsg = e?.message ?? String(e);
+                errorMsg = sanitizeLogMessage(e);
                 if (nextAttempt >= maxAttempts) {
                     finalOutboxStatus = "FAILED";
                     failedCount++;
@@ -295,13 +363,18 @@ Deno.serve(async (req) => {
                     finalOutboxStatus = "RETRY";
                     retryCount++;
                 }
+                logger.error("fcm_send", "FCM_REQUEST_EXCEPTION", errorMsg, {
+                    httpStatus: 502,
+                    retryCount: nextAttempt,
+                    details: { eventId: ev.event_id, signalId: sig.signal_id, finalOutboxStatus }
+                });
             }
 
             const updateTimeIso = new Date().toISOString();
             const backoffSec = Math.min(600, 30 * Math.pow(2, Math.max(0, nextAttempt - 1)));
             const nextRetryIso = new Date(Date.now() + backoffSec * 1000).toISOString();
 
-            await supabase
+            const { error: obUpdErr } = await supabase
                 .from("notification_outbox")
                 .update({
                     status: finalOutboxStatus,
@@ -313,8 +386,14 @@ Deno.serve(async (req) => {
                     updated_at: updateTimeIso
                 })
                 .eq("event_id", ev.event_id);
+            if (obUpdErr) {
+                logger.error("update_outbox_status", "OUTBOX_UPDATE_ERROR", obUpdErr.message, {
+                    retryCount: nextAttempt,
+                    details: { eventId: ev.event_id }
+                });
+            }
 
-            await supabase.from("signal_notification_logs").insert({
+            const { error: logInsErr } = await supabase.from("signal_notification_logs").insert({
                 signal_id: sig.signal_id,
                 device_id: tok.device_id,
                 status: finalOutboxStatus,
@@ -322,7 +401,17 @@ Deno.serve(async (req) => {
                 error_message: errorMsg,
                 sent_at: finalOutboxStatus === "SENT" ? updateTimeIso : null
             });
+            if (logInsErr) {
+                logger.warn("insert_notification_log", "NOTIFICATION_LOG_WARN", logInsErr.message, {
+                    retryCount: nextAttempt
+                });
+            }
         }
+
+        logger.info("fcm_batch_complete", `Processed ${dueEvents.length} outbox events`, {
+            httpStatus: 200,
+            details: { sentCount, retryCount, failedCount, skippedCount }
+        });
 
         return new Response(JSON.stringify({
             success: true,
@@ -330,14 +419,23 @@ Deno.serve(async (req) => {
             sentCount,
             retryCount,
             failedCount,
-            skippedCount
+            skippedCount,
+            requestId: logger.requestId,
+            executionId: logger.executionId
         }), {
-            headers: { "Content-Type": "application/json" },
+            headers: logger.responseHeaders(),
             status: 200
         });
     } catch (err: any) {
-        return new Response(JSON.stringify({ error: err?.message ?? String(err) }), {
-            headers: { "Content-Type": "application/json" },
+        const entry = logger.error("fcm_notifier_unhandled", "FCM_NOTIFIER_ERROR", err, { httpStatus: 500 });
+        await persistExecutionLog(supabase, { level: "ERROR", entry });
+        return new Response(JSON.stringify({
+            error: entry.message,
+            errorCode: entry.errorCode,
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), {
+            headers: logger.responseHeaders(),
             status: 500
         });
     }

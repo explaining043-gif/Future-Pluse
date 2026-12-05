@@ -268,6 +268,93 @@ DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'fcm_device_tokens' AND policyname = 'Allow service role full access on fcm device tokens') THEN
         CREATE POLICY "Allow service role full access on fcm device tokens" ON public.fcm_device_tokens USING (auth.role() = 'service_role') WITH CHECK (auth.role() = 'service_role');
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'fcm_device_tokens' AND policyname = 'Allow authenticated owner access on fcm device tokens') THEN
+        CREATE POLICY "Allow authenticated owner access on fcm device tokens" ON public.fcm_device_tokens
+            FOR ALL TO authenticated
+            USING (auth.uid() IS NOT NULL AND user_id = auth.uid())
+            WITH CHECK (auth.uid() IS NOT NULL AND user_id = auth.uid());
+    END IF;
+END $$;
+
+-- Drop legacy overly-permissive public FOR ALL policies on fcm_device_tokens
+DROP POLICY IF EXISTS "Allow public device token upsert and select" ON public.fcm_device_tokens;
+DROP POLICY IF EXISTS "Allow authenticated or anon upsert own device token" ON public.fcm_device_tokens;
+DROP POLICY IF EXISTS "Allow public write on fcm device tokens" ON public.fcm_device_tokens;
+
+-- Widen status CHECK constraints on scanner_cycles & scanner_batches so DEGRADED / RETRY are permitted
+DO $$
+DECLARE
+    v_con RECORD;
+BEGIN
+    FOR v_con IN
+        SELECT c.conname
+        FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = 'public'
+          AND t.relname = 'scanner_cycles'
+          AND c.contype = 'c'
+          AND (
+              c.conname = 'scanner_cycles_status_check'
+              OR pg_get_constraintdef(c.oid) ~* '\mstatus\M'
+          )
+    LOOP
+        EXECUTE format('ALTER TABLE public.scanner_cycles DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+    END LOOP;
+
+    UPDATE public.scanner_cycles
+    SET status = UPPER(btrim(status))
+    WHERE status IS NOT NULL AND status <> UPPER(btrim(status));
+
+    UPDATE public.scanner_cycles
+    SET status = CASE
+        WHEN status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'DEGRADED', 'FAILED') THEN status
+        WHEN status IN ('SUCCESS', 'DONE', 'FINISHED') THEN 'COMPLETED'
+        WHEN status IN ('RUNNING', 'ACTIVE', 'IN_PROGRESS') THEN 'PROCESSING'
+        WHEN status IN ('PARTIAL', 'WARN', 'WARNING') THEN 'DEGRADED'
+        ELSE 'FAILED'
+    END
+    WHERE status IS NULL
+       OR status NOT IN ('PENDING', 'PROCESSING', 'COMPLETED', 'DEGRADED', 'FAILED');
+
+    ALTER TABLE public.scanner_cycles
+        ADD CONSTRAINT scanner_cycles_status_check
+        CHECK (status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'DEGRADED', 'FAILED'));
+
+    FOR v_con IN
+        SELECT c.conname
+        FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = 'public'
+          AND t.relname = 'scanner_batches'
+          AND c.contype = 'c'
+          AND (
+              c.conname = 'scanner_batches_status_check'
+              OR pg_get_constraintdef(c.oid) ~* '\mstatus\M'
+          )
+    LOOP
+        EXECUTE format('ALTER TABLE public.scanner_batches DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+    END LOOP;
+
+    UPDATE public.scanner_batches
+    SET status = UPPER(btrim(status))
+    WHERE status IS NOT NULL AND status <> UPPER(btrim(status));
+
+    UPDATE public.scanner_batches
+    SET status = CASE
+        WHEN status IN ('QUEUED', 'CLAIMED', 'RETRY', 'COMPLETED', 'FAILED') THEN status
+        WHEN status IN ('PENDING') THEN 'QUEUED'
+        WHEN status IN ('PROCESSING', 'RUNNING') THEN 'CLAIMED'
+        WHEN status IN ('SUCCESS', 'DONE') THEN 'COMPLETED'
+        ELSE 'FAILED'
+    END
+    WHERE status IS NULL
+       OR status NOT IN ('QUEUED', 'CLAIMED', 'RETRY', 'COMPLETED', 'FAILED');
+
+    ALTER TABLE public.scanner_batches
+        ADD CONSTRAINT scanner_batches_status_check
+        CHECK (status IN ('QUEUED', 'CLAIMED', 'RETRY', 'COMPLETED', 'FAILED'));
 END $$;
 
 -- Clean up any stalled PROCESSING cycles older than 6 minutes and orphaned lock
@@ -305,6 +392,8 @@ WHERE ssl.lock_name = 'global_mtf_5m'
 -- ============================================================================
 -- 2. RPC: acquire_scanner_cycle_or_recover (Hardened against missing lock row)
 -- ============================================================================
+
+DROP FUNCTION IF EXISTS public.acquire_scanner_cycle_or_recover(TEXT, INTEGER, INTEGER, BOOLEAN);
 
 CREATE OR REPLACE FUNCTION public.acquire_scanner_cycle_or_recover(
     p_dispatcher_id TEXT,
@@ -514,6 +603,7 @@ GRANT EXECUTE ON FUNCTION public.acquire_scanner_cycle_or_recover(TEXT, INTEGER,
 -- ============================================================================
 
 DROP FUNCTION IF EXISTS public.claim_scanner_batch(TEXT, INTEGER);
+DROP FUNCTION IF EXISTS public.claim_scanner_batch(TEXT, INTEGER, UUID);
 
 CREATE OR REPLACE FUNCTION public.claim_scanner_batch(
     p_worker_id TEXT,
@@ -642,6 +732,7 @@ REVOKE ALL ON FUNCTION public.heartbeat_scanner_batch(UUID, TEXT, INTEGER) FROM 
 GRANT EXECUTE ON FUNCTION public.heartbeat_scanner_batch(UUID, TEXT, INTEGER) TO postgres, service_role;
 
 DROP FUNCTION IF EXISTS public.complete_scanner_batch(UUID, INTEGER, INTEGER, TEXT);
+DROP FUNCTION IF EXISTS public.complete_scanner_batch(UUID, INTEGER, INTEGER, TEXT, INTEGER);
 
 CREATE OR REPLACE FUNCTION public.complete_scanner_batch(
     p_batch_id UUID,
@@ -695,7 +786,10 @@ BEGIN
         heartbeat_at = v_now,
         completed_at = CASE WHEN v_new_batch_status IN ('COMPLETED', 'FAILED') THEN v_now ELSE NULL END,
         next_retry_at = CASE
-            WHEN v_new_batch_status = 'RETRY' THEN v_now + (GREATEST(5, COALESCE(p_retry_backoff_seconds, 30) * GREATEST(1, v_batch.retry_count)) || ' seconds')::INTERVAL
+            WHEN v_new_batch_status = 'RETRY' THEN v_now + (
+                LEAST(300, GREATEST(5, (COALESCE(p_retry_backoff_seconds, 30) * POWER(2, GREATEST(0, v_batch.retry_count - 1)))::INTEGER))
+                || ' seconds'
+            )::INTERVAL
             ELSE sb.next_retry_at
         END,
         updated_at = v_now
@@ -758,8 +852,90 @@ REVOKE ALL ON FUNCTION public.complete_scanner_batch(UUID, INTEGER, INTEGER, TEX
 GRANT EXECUTE ON FUNCTION public.complete_scanner_batch(UUID, INTEGER, INTEGER, TEXT, INTEGER) TO postgres, service_role;
 
 -- ============================================================================
--- 4. Signal Expiry & Outbox Enqueue RPCs
+-- 4. Signal Expiry, Outbox Enqueue & Hardened Device Token RPCs
 -- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.upsert_fcm_device_token(
+    p_device_id TEXT,
+    p_fcm_token TEXT,
+    p_platform TEXT DEFAULT 'android',
+    p_app_id TEXT DEFAULT NULL,
+    p_app_version TEXT DEFAULT NULL,
+    p_notifications_enabled BOOLEAN DEFAULT true,
+    p_user_id UUID DEFAULT NULL
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_device_id TEXT := btrim(COALESCE(p_device_id, ''));
+    v_fcm_token TEXT := btrim(COALESCE(p_fcm_token, ''));
+    v_caller_role TEXT := COALESCE(auth.role(), '');
+    v_effective_user_id UUID;
+    v_existing_user_id UUID;
+BEGIN
+    IF v_device_id = '' OR v_device_id !~ '^[A-Za-z0-9._:-]{8,128}$' THEN
+        RAISE EXCEPTION 'Invalid device_id format' USING ERRCODE = '22023';
+    END IF;
+    IF length(v_fcm_token) < 10 OR length(v_fcm_token) > 4096 THEN
+        RAISE EXCEPTION 'Invalid fcm_token length' USING ERRCODE = '22023';
+    END IF;
+
+    IF v_caller_role = 'service_role' THEN
+        v_effective_user_id := p_user_id;
+    ELSE
+        v_effective_user_id := auth.uid();
+        IF p_user_id IS NOT NULL AND v_effective_user_id IS DISTINCT FROM p_user_id THEN
+            RAISE EXCEPTION 'Forbidden: caller cannot bind device token to another user_id' USING ERRCODE = '42501';
+        END IF;
+    END IF;
+
+    SELECT tok.user_id INTO v_existing_user_id
+    FROM public.fcm_device_tokens tok
+    WHERE tok.device_id = v_device_id
+    FOR UPDATE;
+
+    IF FOUND AND v_caller_role <> 'service_role' AND v_existing_user_id IS NOT NULL AND auth.uid() IS DISTINCT FROM v_existing_user_id THEN
+        RAISE EXCEPTION 'Forbidden: device_id is owned by another user' USING ERRCODE = '42501';
+    END IF;
+
+    INSERT INTO public.fcm_device_tokens (
+        device_id,
+        user_id,
+        fcm_token,
+        platform,
+        app_id,
+        app_version,
+        notifications_enabled,
+        updated_at
+    )
+    VALUES (
+        v_device_id,
+        v_effective_user_id,
+        v_fcm_token,
+        COALESCE(NULLIF(btrim(p_platform), ''), 'android'),
+        NULLIF(btrim(p_app_id), ''),
+        NULLIF(btrim(p_app_version), ''),
+        COALESCE(p_notifications_enabled, true),
+        timezone('utc'::text, now())
+    )
+    ON CONFLICT (device_id) DO UPDATE
+    SET user_id = COALESCE(EXCLUDED.user_id, public.fcm_device_tokens.user_id),
+        fcm_token = EXCLUDED.fcm_token,
+        platform = EXCLUDED.platform,
+        app_id = COALESCE(EXCLUDED.app_id, public.fcm_device_tokens.app_id),
+        app_version = COALESCE(EXCLUDED.app_version, public.fcm_device_tokens.app_version),
+        notifications_enabled = EXCLUDED.notifications_enabled,
+        updated_at = timezone('utc'::text, now());
+
+    RETURN TRUE;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.upsert_fcm_device_token(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.upsert_fcm_device_token(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, UUID) TO anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.expire_overdue_trading_signals(
     p_now_ms BIGINT DEFAULT NULL
@@ -787,8 +963,9 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.expire_overdue_trading_signals(BIGINT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.expire_overdue_trading_signals(BIGINT) TO anon, authenticated, service_role;
+-- Privileged state-mutating expiry sweep: restricted strictly to postgres & service_role
+REVOKE ALL ON FUNCTION public.expire_overdue_trading_signals(BIGINT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.expire_overdue_trading_signals(BIGINT) TO postgres, service_role;
 
 CREATE OR REPLACE FUNCTION public.enqueue_signal_outbox_events(
     p_signal_ids UUID[]
@@ -831,7 +1008,7 @@ REVOKE ALL ON FUNCTION public.enqueue_signal_outbox_events(UUID[]) FROM PUBLIC, 
 GRANT EXECUTE ON FUNCTION public.enqueue_signal_outbox_events(UUID[]) TO postgres, service_role;
 
 -- ============================================================================
--- 5. Client-Safe Sync, Ack, Health & Safe Stall Recovery RPCs
+-- 5. Client-Safe Sync, Ack, Health & Privileged Stall Recovery RPCs
 -- ============================================================================
 
 DROP FUNCTION IF EXISTS public.sync_cloud_signals_cursor(TEXT, TIMESTAMPTZ, UUID, INTEGER);
@@ -886,7 +1063,25 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_safe_limit INTEGER := LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500);
+    v_clean_device_id TEXT := NULLIF(btrim(COALESCE(p_device_id, '')), '');
+    v_caller_role TEXT := COALESCE(auth.role(), '');
+    v_can_read_outbox BOOLEAN := FALSE;
 BEGIN
+    -- Global confirmed trading_signals sync is intentionally readable to Android clients.
+    -- Device-specific notification_outbox metadata is strictly gated by device registration & user_id ownership.
+    IF v_clean_device_id IS NOT NULL AND v_clean_device_id ~ '^[A-Za-z0-9._:-]{8,128}$' THEN
+        IF v_caller_role = 'service_role' THEN
+            v_can_read_outbox := TRUE;
+        ELSE
+            v_can_read_outbox := EXISTS (
+                SELECT 1
+                FROM public.fcm_device_tokens tok
+                WHERE tok.device_id = v_clean_device_id
+                  AND (tok.user_id IS NULL OR tok.user_id = auth.uid())
+            );
+        END IF;
+    END IF;
+
     RETURN QUERY
     SELECT
         ts.signal_id,
@@ -923,13 +1118,13 @@ BEGIN
         ts.completed_at,
         ts.updated_at,
         ts.created_at,
-        ob.event_id AS outbox_event_id,
-        ob.status AS outbox_status
+        CASE WHEN v_can_read_outbox THEN ob.event_id ELSE NULL END AS outbox_event_id,
+        CASE WHEN v_can_read_outbox THEN ob.status ELSE NULL END AS outbox_status
     FROM public.trading_signals ts
     LEFT JOIN public.notification_outbox ob
-        ON ob.signal_id = ts.signal_id
-       AND p_device_id IS NOT NULL
-       AND ob.device_id = p_device_id
+        ON v_can_read_outbox
+       AND ob.signal_id = ts.signal_id
+       AND ob.device_id = v_clean_device_id
     WHERE (
         p_after_created_at IS NULL
         OR ts.created_at > p_after_created_at
@@ -959,19 +1154,45 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_now TIMESTAMPTZ := timezone('utc'::text, now());
+    v_clean_device_id TEXT := btrim(COALESCE(p_device_id, ''));
+    v_caller_role TEXT := COALESCE(auth.role(), '');
+    v_token_user_id UUID;
     v_updated INTEGER := 0;
 BEGIN
-    IF p_device_id IS NULL OR trim(p_device_id) = '' THEN
-        RETURN 0;
+    IF v_clean_device_id = '' OR v_clean_device_id !~ '^[A-Za-z0-9._:-]{8,128}$' THEN
+        RAISE EXCEPTION 'Invalid device_id format' USING ERRCODE = '22023';
     END IF;
     IF p_event_ids IS NULL OR array_length(p_event_ids, 1) IS NULL THEN
         RETURN 0;
     END IF;
-    IF p_status NOT IN ('DELIVERED', 'ACKNOWLEDGED') THEN
-        RAISE EXCEPTION 'Invalid client ack status: %', p_status;
+    IF array_length(p_event_ids, 1) > 250 THEN
+        RAISE EXCEPTION 'Too many event_ids in single ack batch (max 250)' USING ERRCODE = '22023';
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM public.fcm_device_tokens tok WHERE tok.device_id = p_device_id) THEN
+    IF p_status NOT IN ('DELIVERED', 'ACKNOWLEDGED') THEN
+        RAISE EXCEPTION 'Invalid client ack status: %', p_status USING ERRCODE = '22023';
+    END IF;
+
+    SELECT tok.user_id INTO v_token_user_id
+    FROM public.fcm_device_tokens tok
+    WHERE tok.device_id = v_clean_device_id;
+
+    IF NOT FOUND THEN
         RETURN 0;
+    END IF;
+
+    -- Enforce user ownership when device token is bound to an authenticated user_id
+    IF v_caller_role <> 'service_role' AND v_token_user_id IS NOT NULL AND auth.uid() IS DISTINCT FROM v_token_user_id THEN
+        RAISE EXCEPTION 'Forbidden: notification outbox ownership mismatch for device %', v_clean_device_id USING ERRCODE = '42501';
+    END IF;
+
+    -- Reject attempts to acknowledge another device's outbox events
+    IF v_caller_role <> 'service_role' AND EXISTS (
+        SELECT 1
+        FROM public.notification_outbox ob
+        WHERE ob.event_id = ANY(p_event_ids)
+          AND ob.device_id <> v_clean_device_id
+    ) THEN
+        RAISE EXCEPTION 'Forbidden: cross-device notification outbox acknowledgment rejected' USING ERRCODE = '42501';
     END IF;
 
     UPDATE public.notification_outbox ob
@@ -984,7 +1205,7 @@ BEGIN
         delivered_at = COALESCE(ob.delivered_at, v_now),
         acknowledged_at = CASE WHEN p_status = 'ACKNOWLEDGED' THEN COALESCE(ob.acknowledged_at, v_now) ELSE ob.acknowledged_at END,
         updated_at = v_now
-    WHERE ob.device_id = p_device_id
+    WHERE ob.device_id = v_clean_device_id
       AND ob.event_id = ANY(p_event_ids);
 
     GET DIAGNOSTICS v_updated = ROW_COUNT;
@@ -994,6 +1215,8 @@ $$;
 
 REVOKE ALL ON FUNCTION public.ack_notification_outbox(TEXT, UUID[], TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.ack_notification_outbox(TEXT, UUID[], TEXT) TO anon, authenticated, service_role;
+
+DROP FUNCTION IF EXISTS public.get_scanner_health_summary();
 
 CREATE OR REPLACE FUNCTION public.get_scanner_health_summary()
 RETURNS TABLE (
@@ -1097,6 +1320,7 @@ BEGIN
 END;
 $$;
 
+-- Read-only aggregate telemetry summary (no PII/tokens returned) for Android Cloud Scanner screen
 REVOKE ALL ON FUNCTION public.get_scanner_health_summary() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_scanner_health_summary() TO anon, authenticated, service_role;
 
@@ -1122,7 +1346,7 @@ BEGIN
         SET status = CASE WHEN COALESCE(sc.completed_symbols, 0) > 0 THEN 'DEGRADED' ELSE 'FAILED' END,
             completed_at = v_now,
             pending_batches = 0,
-            error_summary = COALESCE(sc.error_summary, 'Auto-recovered stalled cycle by client trigger')
+            error_summary = COALESCE(sc.error_summary, 'Auto-recovered stalled cycle by privileged server maintenance')
         WHERE sc.cycle_id = v_stalled_id;
 
         UPDATE public.scanner_batches sb
@@ -1165,8 +1389,11 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.recover_stalled_scanner_cycle() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.recover_stalled_scanner_cycle() TO anon, authenticated, service_role;
+-- Privileged global lock & cycle state mutator: strictly restricted to postgres & service_role
+REVOKE ALL ON FUNCTION public.recover_stalled_scanner_cycle() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.recover_stalled_scanner_cycle() TO postgres, service_role;
+
+DROP FUNCTION IF EXISTS public.sync_signal_lifecycle_updates(TIMESTAMPTZ);
 
 CREATE OR REPLACE FUNCTION public.sync_signal_lifecycle_updates(
     p_since_updated_at TIMESTAMPTZ
@@ -1199,12 +1426,235 @@ BEGIN
 END;
 $$;
 
+-- Read-only global signal lifecycle feed matching public trading_signals SELECT policy
 REVOKE ALL ON FUNCTION public.sync_signal_lifecycle_updates(TIMESTAMPTZ) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.sync_signal_lifecycle_updates(TIMESTAMPTZ) TO anon, authenticated, service_role;
 
 -- ============================================================================
--- 6. Hardened pg_cron Helpers (Trim Vault Secrets + Safe Error Logging)
+-- 6. Hardened pg_cron + pg_net Observability & HTTP Response Reconciliation
 -- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.cron_http_dispatch_log (
+    dispatch_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    job_name TEXT NOT NULL,
+    target_function TEXT NOT NULL,
+    pg_net_request_id BIGINT,
+    request_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (
+        request_status IN ('PENDING', 'SUCCEEDED', 'HTTP_ERROR', 'TIMEOUT_OR_NET_ERROR', 'SKIPPED', 'SQL_ERROR')
+    ),
+    http_status_code INTEGER,
+    response_snippet TEXT,
+    reconciled_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+CREATE INDEX IF NOT EXISTS idx_cron_http_dispatch_pending
+    ON public.cron_http_dispatch_log(request_status, created_at DESC);
+
+ALTER TABLE public.cron_http_dispatch_log ENABLE ROW LEVEL SECURITY;
+
+DO $$ BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_policies
+        WHERE schemaname = 'public' AND tablename = 'cron_http_dispatch_log'
+          AND policyname = 'Allow service role full access on cron http dispatch log'
+    ) THEN
+        CREATE POLICY "Allow service role full access on cron http dispatch log"
+            ON public.cron_http_dispatch_log
+            USING (auth.role() = 'service_role')
+            WITH CHECK (auth.role() = 'service_role');
+    END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.reconcile_cron_http_responses()
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, net, cron, pg_temp
+AS $$
+DECLARE
+    v_now TIMESTAMPTZ := timezone('utc'::text, now());
+    v_row RECORD;
+    v_resp RECORD;
+    v_cron_err RECORD;
+    v_reconciled INTEGER := 0;
+    v_failures INTEGER := 0;
+BEGIN
+    FOR v_row IN
+        SELECT d.dispatch_id, d.job_name, d.target_function, d.pg_net_request_id, d.created_at
+        FROM public.cron_http_dispatch_log d
+        WHERE d.request_status = 'PENDING'
+          AND d.pg_net_request_id IS NOT NULL
+        ORDER BY d.created_at ASC
+        LIMIT 50
+    LOOP
+        SELECT r.status_code, left(COALESCE(r.content, r.error_msg, ''), 300) AS body_snippet, r.timed_out, r.error_msg
+        INTO v_resp
+        FROM net._http_response r
+        WHERE r.id = v_row.pg_net_request_id
+        LIMIT 1;
+
+        IF FOUND THEN
+            IF COALESCE(v_resp.timed_out, false) OR v_resp.status_code IS NULL THEN
+                UPDATE public.cron_http_dispatch_log d
+                SET request_status = 'TIMEOUT_OR_NET_ERROR',
+                    http_status_code = v_resp.status_code,
+                    response_snippet = COALESCE(NULLIF(v_resp.error_msg, ''), v_resp.body_snippet, 'pg_net timeout or network failure'),
+                    reconciled_at = v_now
+                WHERE d.dispatch_id = v_row.dispatch_id;
+
+                INSERT INTO public.scanner_execution_logs (level, message, details)
+                VALUES (
+                    'ERROR',
+                    format('pg_cron HTTP dispatch to %s timed out or failed (req_id=%s)', v_row.target_function, v_row.pg_net_request_id),
+                    jsonb_build_object(
+                        'jobName', v_row.job_name,
+                        'targetFunction', v_row.target_function,
+                        'pgNetRequestId', v_row.pg_net_request_id,
+                        'timedOut', v_resp.timed_out,
+                        'errorMsg', v_resp.error_msg
+                    )
+                );
+                v_failures := v_failures + 1;
+            ELSIF v_resp.status_code >= 400 THEN
+                UPDATE public.cron_http_dispatch_log d
+                SET request_status = 'HTTP_ERROR',
+                    http_status_code = v_resp.status_code,
+                    response_snippet = v_resp.body_snippet,
+                    reconciled_at = v_now
+                WHERE d.dispatch_id = v_row.dispatch_id;
+
+                INSERT INTO public.scanner_execution_logs (level, message, details)
+                VALUES (
+                    'ERROR',
+                    format('pg_cron HTTP dispatch to %s returned HTTP %s', v_row.target_function, v_resp.status_code),
+                    jsonb_build_object(
+                        'jobName', v_row.job_name,
+                        'targetFunction', v_row.target_function,
+                        'pgNetRequestId', v_row.pg_net_request_id,
+                        'httpStatus', v_resp.status_code,
+                        'responseSnippet', v_resp.body_snippet
+                    )
+                );
+                v_failures := v_failures + 1;
+            ELSE
+                UPDATE public.cron_http_dispatch_log d
+                SET request_status = 'SUCCEEDED',
+                    http_status_code = v_resp.status_code,
+                    response_snippet = v_resp.body_snippet,
+                    reconciled_at = v_now
+                WHERE d.dispatch_id = v_row.dispatch_id;
+            END IF;
+            v_reconciled := v_reconciled + 1;
+        ELSIF v_row.created_at < v_now - INTERVAL '45 seconds' THEN
+            UPDATE public.cron_http_dispatch_log d
+            SET request_status = 'TIMEOUT_OR_NET_ERROR',
+                response_snippet = 'No net._http_response recorded within 45s window',
+                reconciled_at = v_now
+            WHERE d.dispatch_id = v_row.dispatch_id;
+
+            INSERT INTO public.scanner_execution_logs (level, message, details)
+            VALUES (
+                'WARN',
+                format('pg_cron HTTP dispatch to %s had no net._http_response after 45s (req_id=%s)', v_row.target_function, v_row.pg_net_request_id),
+                jsonb_build_object(
+                    'jobName', v_row.job_name,
+                    'targetFunction', v_row.target_function,
+                    'pgNetRequestId', v_row.pg_net_request_id
+                )
+            );
+            v_reconciled := v_reconciled + 1;
+            v_failures := v_failures + 1;
+        END IF;
+    END LOOP;
+
+    -- Check recent pg_cron SQL execution failures in cron.job_run_details
+    FOR v_cron_err IN
+        SELECT j.jobname, rd.runid, rd.status, rd.return_message, rd.start_time
+        FROM cron.job_run_details rd
+        JOIN cron.job j ON j.jobid = rd.jobid
+        WHERE j.jobname IN ('futurespulse-scanner-5m', 'futurespulse-outbox-retry-2m')
+          AND rd.status = 'failed'
+          AND rd.start_time > v_now - INTERVAL '30 minutes'
+          AND NOT EXISTS (
+              SELECT 1 FROM public.scanner_execution_logs sel
+              WHERE sel.details ->> 'cronRunId' = rd.runid::TEXT
+          )
+    LOOP
+        INSERT INTO public.scanner_execution_logs (level, message, details)
+        VALUES (
+            'ERROR',
+            format('pg_cron SQL job %s failed (runid=%s)', v_cron_err.jobname, v_cron_err.runid),
+            jsonb_build_object(
+                'cronRunId', v_cron_err.runid::TEXT,
+                'jobName', v_cron_err.jobname,
+                'status', v_cron_err.status,
+                'returnMessage', left(COALESCE(v_cron_err.return_message, ''), 300),
+                'startTime', v_cron_err.start_time
+            )
+        );
+        v_failures := v_failures + 1;
+    END LOOP;
+
+    RETURN jsonb_build_object(
+        'reconciled_count', v_reconciled,
+        'failure_count', v_failures,
+        'reconciled_at', v_now
+    );
+EXCEPTION WHEN OTHERS THEN
+    RETURN jsonb_build_object(
+        'reconciled_count', v_reconciled,
+        'failure_count', v_failures,
+        'error', SQLERRM
+    );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.reconcile_cron_http_responses() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.reconcile_cron_http_responses() TO postgres, service_role;
+
+CREATE OR REPLACE FUNCTION public.get_cron_execution_diagnostics(
+    p_limit INTEGER DEFAULT 25
+)
+RETURNS TABLE (
+    dispatch_id UUID,
+    job_name TEXT,
+    target_function TEXT,
+    pg_net_request_id BIGINT,
+    request_status TEXT,
+    http_status_code INTEGER,
+    response_snippet TEXT,
+    reconciled_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_safe_limit INTEGER := LEAST(GREATEST(COALESCE(p_limit, 25), 1), 100);
+BEGIN
+    PERFORM public.reconcile_cron_http_responses();
+
+    RETURN QUERY
+    SELECT
+        d.dispatch_id,
+        d.job_name,
+        d.target_function,
+        d.pg_net_request_id,
+        d.request_status,
+        d.http_status_code,
+        d.response_snippet,
+        d.reconciled_at,
+        d.created_at
+    FROM public.cron_http_dispatch_log d
+    ORDER BY d.created_at DESC
+    LIMIT v_safe_limit;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_cron_execution_diagnostics(INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_cron_execution_diagnostics(INTEGER) TO postgres, service_role;
 
 CREATE OR REPLACE FUNCTION public.trigger_scanner_dispatcher()
 RETURNS BIGINT
@@ -1215,19 +1665,26 @@ AS $$
 DECLARE
     v_supabase_url TEXT;
     v_service_role_key TEXT;
+    v_headers JSONB;
     v_request_id BIGINT;
 BEGIN
-    SELECT NULLIF(btrim(ds.decrypted_secret), '') INTO v_supabase_url
+    -- Reconcile previous pg_net HTTP status codes & cron.job_run_details failures before firing next request
+    PERFORM public.reconcile_cron_http_responses();
+
+    SELECT NULLIF(btrim(ds.decrypted_secret, E' \t\r\n"'''), '') INTO v_supabase_url
     FROM vault.decrypted_secrets ds
     WHERE ds.name = 'supabase_url'
     LIMIT 1;
 
-    SELECT NULLIF(btrim(ds.decrypted_secret), '') INTO v_service_role_key
+    SELECT NULLIF(btrim(ds.decrypted_secret, E' \t\r\n"'''), '') INTO v_service_role_key
     FROM vault.decrypted_secrets ds
     WHERE ds.name = 'service_role_key'
     LIMIT 1;
 
     IF v_supabase_url IS NULL OR v_service_role_key IS NULL THEN
+        INSERT INTO public.cron_http_dispatch_log (job_name, target_function, request_status, response_snippet, reconciled_at)
+        VALUES ('futurespulse-scanner-5m', 'scanner-dispatcher', 'SKIPPED', 'Missing Vault secrets supabase_url or service_role_key', timezone('utc'::text, now()));
+
         INSERT INTO public.scanner_execution_logs (level, message, details)
         VALUES (
             'WARN',
@@ -1240,19 +1697,33 @@ BEGIN
         RETURN NULL;
     END IF;
 
-    SELECT net.http_post(
-        url := rtrim(v_supabase_url, '/') || '/functions/v1/scanner-dispatcher',
-        headers := jsonb_build_object(
+    v_headers := CASE
+        WHEN v_service_role_key LIKE 'sb_secret_%' THEN jsonb_build_object(
+            'Content-Type', 'application/json',
+            'apikey', v_service_role_key
+        )
+        ELSE jsonb_build_object(
             'Content-Type', 'application/json',
             'Authorization', 'Bearer ' || v_service_role_key,
             'apikey', v_service_role_key
-        ),
+        )
+    END;
+
+    SELECT net.http_post(
+        url := rtrim(v_supabase_url, '/') || '/functions/v1/scanner-dispatcher',
+        headers := v_headers,
         body := '{"triggerSource":"pg_cron"}'::jsonb,
         timeout_milliseconds := 10000
     ) INTO v_request_id;
 
+    INSERT INTO public.cron_http_dispatch_log (job_name, target_function, pg_net_request_id, request_status)
+    VALUES ('futurespulse-scanner-5m', 'scanner-dispatcher', v_request_id, 'PENDING');
+
     RETURN v_request_id;
 EXCEPTION WHEN OTHERS THEN
+    INSERT INTO public.cron_http_dispatch_log (job_name, target_function, request_status, response_snippet, reconciled_at)
+    VALUES ('futurespulse-scanner-5m', 'scanner-dispatcher', 'SQL_ERROR', left(SQLSTATE || ': ' || SQLERRM, 300), timezone('utc'::text, now()));
+
     INSERT INTO public.scanner_execution_logs (level, message, details)
     VALUES (
         'ERROR',
@@ -1275,9 +1746,12 @@ AS $$
 DECLARE
     v_supabase_url TEXT;
     v_service_role_key TEXT;
+    v_headers JSONB;
     v_due_count INTEGER := 0;
     v_request_id BIGINT;
 BEGIN
+    PERFORM public.reconcile_cron_http_responses();
+
     UPDATE public.notification_outbox ob
     SET status = 'EXPIRED',
         updated_at = timezone('utc'::text, now())
@@ -1294,33 +1768,49 @@ BEGIN
         RETURN NULL;
     END IF;
 
-    SELECT NULLIF(btrim(ds.decrypted_secret), '') INTO v_supabase_url
+    SELECT NULLIF(btrim(ds.decrypted_secret, E' \t\r\n"'''), '') INTO v_supabase_url
     FROM vault.decrypted_secrets ds
     WHERE ds.name = 'supabase_url'
     LIMIT 1;
 
-    SELECT NULLIF(btrim(ds.decrypted_secret), '') INTO v_service_role_key
+    SELECT NULLIF(btrim(ds.decrypted_secret, E' \t\r\n"'''), '') INTO v_service_role_key
     FROM vault.decrypted_secrets ds
     WHERE ds.name = 'service_role_key'
     LIMIT 1;
 
     IF v_supabase_url IS NULL OR v_service_role_key IS NULL THEN
+        INSERT INTO public.cron_http_dispatch_log (job_name, target_function, request_status, response_snippet, reconciled_at)
+        VALUES ('futurespulse-outbox-retry-2m', 'fcm-notifier', 'SKIPPED', 'Missing Vault secrets supabase_url or service_role_key', timezone('utc'::text, now()));
         RETURN NULL;
     END IF;
 
-    SELECT net.http_post(
-        url := rtrim(v_supabase_url, '/') || '/functions/v1/fcm-notifier',
-        headers := jsonb_build_object(
+    v_headers := CASE
+        WHEN v_service_role_key LIKE 'sb_secret_%' THEN jsonb_build_object(
+            'Content-Type', 'application/json',
+            'apikey', v_service_role_key
+        )
+        ELSE jsonb_build_object(
             'Content-Type', 'application/json',
             'Authorization', 'Bearer ' || v_service_role_key,
             'apikey', v_service_role_key
-        ),
+        )
+    END;
+
+    SELECT net.http_post(
+        url := rtrim(v_supabase_url, '/') || '/functions/v1/fcm-notifier',
+        headers := v_headers,
         body := '{"mode":"retry_sweep"}'::jsonb,
         timeout_milliseconds := 10000
     ) INTO v_request_id;
 
+    INSERT INTO public.cron_http_dispatch_log (job_name, target_function, pg_net_request_id, request_status)
+    VALUES ('futurespulse-outbox-retry-2m', 'fcm-notifier', v_request_id, 'PENDING');
+
     RETURN v_request_id;
 EXCEPTION WHEN OTHERS THEN
+    INSERT INTO public.cron_http_dispatch_log (job_name, target_function, request_status, response_snippet, reconciled_at)
+    VALUES ('futurespulse-outbox-retry-2m', 'fcm-notifier', 'SQL_ERROR', left(SQLSTATE || ': ' || SQLERRM, 300), timezone('utc'::text, now()));
+
     INSERT INTO public.scanner_execution_logs (level, message, details)
     VALUES (
         'ERROR',

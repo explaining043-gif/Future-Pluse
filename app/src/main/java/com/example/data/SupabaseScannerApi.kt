@@ -64,11 +64,4 @@ interface SupabaseScannerApi {
         @Header("Authorization") authorization: String? = null,
         @Body body: Map<String, Boolean> = emptyMap()
     ): Response<Map<String, Any?>>
-
-    @POST("rest/v1/rpc/recover_stalled_scanner_cycle")
-    suspend fun recoverStalledScannerCycle(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") authorization: String? = null,
-        @Body body: Map<String, String> = emptyMap()
-    ): Response<Map<String, Any?>>
 }

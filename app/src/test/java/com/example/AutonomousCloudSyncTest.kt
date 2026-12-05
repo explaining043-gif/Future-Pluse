@@ -92,7 +92,6 @@ class AutonomousCloudSyncTest {
         val ackCalls = mutableListOf<AckNotificationOutboxRequestDto>()
         val cursorRequests = mutableListOf<SyncCloudSignalsCursorRequestDto>()
         var dispatcherCalls: Int = 0
-        var recoverCalls: Int = 0
         var failAckCalls: Boolean = false
         var failHealthCalls: Boolean = false
         var failFirstDispatcherCall: Boolean = false
@@ -159,15 +158,6 @@ class AutonomousCloudSyncTest {
                 )
             }
             return Response.success(mapOf("success" to true, "action" to "START_NEW"))
-        }
-
-        override suspend fun recoverStalledScannerCycle(
-            apiKey: String,
-            authorization: String?,
-            body: Map<String, String>
-        ): Response<Map<String, Any?>> {
-            recoverCalls++
-            return Response.success(mapOf("recovered_cycles" to 1, "lock_released" to true))
         }
     }
 
@@ -306,7 +296,7 @@ class AutonomousCloudSyncTest {
     }
 
     @Test
-    fun cloudScannerRepository_triggerCloudScanRecoversStalledCycleAndRetriesDispatcher() = runTest {
+    fun cloudScannerRepository_triggerCloudScanCallsDispatcherWithoutClientRecoverRpc() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val fakeApi = FakeSupabaseScannerApi().apply {
             failFirstDispatcherCall = true
@@ -318,9 +308,12 @@ class AutonomousCloudSyncTest {
             supabaseAnonKeyOverride = "sb_publishable_test_key_0123456789"
         )
 
-        val triggered = repo.triggerCloudScan(force = false)
-        assertTrue(triggered)
-        assertEquals(1, fakeApi.recoverCalls)
+        val firstAttempt = repo.triggerCloudScan(force = false)
+        assertTrue(!firstAttempt)
+        assertEquals(1, fakeApi.dispatcherCalls)
+
+        val secondAttempt = repo.triggerCloudScan(force = true)
+        assertTrue(secondAttempt)
         assertEquals(2, fakeApi.dispatcherCalls)
     }
 }

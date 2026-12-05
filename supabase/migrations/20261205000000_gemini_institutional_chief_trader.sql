@@ -19,9 +19,13 @@ CREATE TABLE IF NOT EXISTS public.ai_model_versions (
 );
 
 ALTER TABLE public.ai_model_versions ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Allow public read access on ai_model_versions"
-    ON public.ai_model_versions FOR SELECT
-    USING (true);
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'ai_model_versions' AND policyname = 'Allow public read access on ai_model_versions') THEN
+        CREATE POLICY "Allow public read access on ai_model_versions"
+            ON public.ai_model_versions FOR SELECT
+            USING (true);
+    END IF;
+END $$;
 
 -- 2. AI Market Analyses
 CREATE TABLE IF NOT EXISTS public.ai_market_analyses (
@@ -43,9 +47,13 @@ CREATE INDEX IF NOT EXISTS idx_ai_market_analyses_symbol
     ON public.ai_market_analyses(symbol, created_at DESC);
 
 ALTER TABLE public.ai_market_analyses ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Allow public read access on ai_market_analyses"
-    ON public.ai_market_analyses FOR SELECT
-    USING (true);
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'ai_market_analyses' AND policyname = 'Allow public read access on ai_market_analyses') THEN
+        CREATE POLICY "Allow public read access on ai_market_analyses"
+            ON public.ai_market_analyses FOR SELECT
+            USING (true);
+    END IF;
+END $$;
 
 -- 3. AI Forecast Scenarios (Bullish and Bearish Scenarios)
 CREATE TABLE IF NOT EXISTS public.ai_forecast_scenarios (
@@ -71,9 +79,13 @@ CREATE INDEX IF NOT EXISTS idx_ai_forecast_scenarios_forecast
     ON public.ai_forecast_scenarios(forecast_id);
 
 ALTER TABLE public.ai_forecast_scenarios ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Allow public read access on ai_forecast_scenarios"
-    ON public.ai_forecast_scenarios FOR SELECT
-    USING (true);
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'ai_forecast_scenarios' AND policyname = 'Allow public read access on ai_forecast_scenarios') THEN
+        CREATE POLICY "Allow public read access on ai_forecast_scenarios"
+            ON public.ai_forecast_scenarios FOR SELECT
+            USING (true);
+    END IF;
+END $$;
 
 -- 4. AI Predictive Entry Setups (Zones & Watcher State)
 CREATE TABLE IF NOT EXISTS public.ai_entry_setups (
@@ -108,9 +120,13 @@ CREATE INDEX IF NOT EXISTS idx_ai_entry_setups_symbol
     ON public.ai_entry_setups(symbol, created_at DESC);
 
 ALTER TABLE public.ai_entry_setups ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Allow public read access on ai_entry_setups"
-    ON public.ai_entry_setups FOR SELECT
-    USING (true);
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'ai_entry_setups' AND policyname = 'Allow public read access on ai_entry_setups') THEN
+        CREATE POLICY "Allow public read access on ai_entry_setups"
+            ON public.ai_entry_setups FOR SELECT
+            USING (true);
+    END IF;
+END $$;
 
 -- 5. AI Confirmation Checks (12-Gate audit & Risk Firewall)
 CREATE TABLE IF NOT EXISTS public.ai_confirmation_checks (
@@ -131,9 +147,13 @@ CREATE INDEX IF NOT EXISTS idx_ai_confirmation_checks_setup
     ON public.ai_confirmation_checks(setup_id, checked_at DESC);
 
 ALTER TABLE public.ai_confirmation_checks ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Allow public read access on ai_confirmation_checks"
-    ON public.ai_confirmation_checks FOR SELECT
-    USING (true);
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'ai_confirmation_checks' AND policyname = 'Allow public read access on ai_confirmation_checks') THEN
+        CREATE POLICY "Allow public read access on ai_confirmation_checks"
+            ON public.ai_confirmation_checks FOR SELECT
+            USING (true);
+    END IF;
+END $$;
 
 -- 6. AI Tool Call Logs
 CREATE TABLE IF NOT EXISTS public.ai_tool_call_logs (
@@ -152,9 +172,13 @@ CREATE INDEX IF NOT EXISTS idx_ai_tool_call_logs_analysis
     ON public.ai_tool_call_logs(analysis_id);
 
 ALTER TABLE public.ai_tool_call_logs ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Allow public read access on ai_tool_call_logs"
-    ON public.ai_tool_call_logs FOR SELECT
-    USING (true);
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'ai_tool_call_logs' AND policyname = 'Allow public read access on ai_tool_call_logs') THEN
+        CREATE POLICY "Allow public read access on ai_tool_call_logs"
+            ON public.ai_tool_call_logs FOR SELECT
+            USING (true);
+    END IF;
+END $$;
 
 -- 7. AI Decision History
 CREATE TABLE IF NOT EXISTS public.ai_decision_history (
@@ -173,9 +197,13 @@ CREATE INDEX IF NOT EXISTS idx_ai_decision_history_symbol
     ON public.ai_decision_history(symbol, created_at DESC);
 
 ALTER TABLE public.ai_decision_history ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Allow public read access on ai_decision_history"
-    ON public.ai_decision_history FOR SELECT
-    USING (true);
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'ai_decision_history' AND policyname = 'Allow public read access on ai_decision_history') THEN
+        CREATE POLICY "Allow public read access on ai_decision_history"
+            ON public.ai_decision_history FOR SELECT
+            USING (true);
+    END IF;
+END $$;
 
 -- 8. AI Forecast Performance (P&L and outcome tracking)
 CREATE TABLE IF NOT EXISTS public.ai_forecast_performance (
@@ -198,9 +226,13 @@ CREATE INDEX IF NOT EXISTS idx_ai_forecast_performance_symbol
     ON public.ai_forecast_performance(symbol, outcome);
 
 ALTER TABLE public.ai_forecast_performance ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Allow public read access on ai_forecast_performance"
-    ON public.ai_forecast_performance FOR SELECT
-    USING (true);
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'ai_forecast_performance' AND policyname = 'Allow public read access on ai_forecast_performance') THEN
+        CREATE POLICY "Allow public read access on ai_forecast_performance"
+            ON public.ai_forecast_performance FOR SELECT
+            USING (true);
+    END IF;
+END $$;
 
 -- Grant service_role full management permissions on all new AI tables
 GRANT ALL ON public.ai_model_versions TO service_role;

@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { isServiceRoleAuthorized } from "../_shared/auth.ts";
+import { buildInternalServiceHeaders, isServiceRoleAuthorized } from "../_shared/auth.ts";
 import { fetchBinanceKlines } from "../_shared/binance.ts";
+import { createFunctionLogger, persistExecutionLog, sanitizeLogMessage } from "../_shared/logger.ts";
 import {
     evaluateCloudSymbolWithCache,
     type CloudAnalysisResult,
@@ -132,19 +133,34 @@ function deriveElliottInsightFromInstitutional(
 }
 
 Deno.serve(async (req) => {
+    const logger = createFunctionLogger("scanner-worker", req);
     const startedMs = Date.now();
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim().replace(/\/+$/, "");
+    const supabaseServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
     if (!supabaseUrl || !supabaseServiceKey) {
-        return new Response(JSON.stringify({ error: "Missing Supabase environment variables" }), {
-            headers: { "Content-Type": "application/json" },
+        logger.error("env_check", "MISSING_ENV_VARS", "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY", {
+            httpStatus: 500
+        });
+        return new Response(JSON.stringify({
+            error: "Missing Supabase environment variables",
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), {
+            headers: logger.responseHeaders(),
             status: 500
         });
     }
 
     if (!(await isServiceRoleAuthorized(req, supabaseUrl, supabaseServiceKey))) {
-        return new Response(JSON.stringify({ error: "Unauthorized: service_role authorization required" }), {
-            headers: { "Content-Type": "application/json" },
+        logger.warn("authorize_caller", "UNAUTHORIZED_CALLER", "Rejected scanner-worker caller: service_role authorization required", {
+            httpStatus: 401
+        });
+        return new Response(JSON.stringify({
+            error: "Unauthorized: service_role authorization required",
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), {
+            headers: logger.responseHeaders(),
             status: 401
         });
     }
@@ -155,8 +171,10 @@ Deno.serve(async (req) => {
             const raw = await req.text();
             if (raw.trim().length > 0) body = JSON.parse(raw);
         }
-    } catch {
-        // Ignore empty/malformed JSON body
+    } catch (parseErr) {
+        logger.warn("parse_body", "INVALID_JSON_BODY", `Ignored malformed JSON body: ${sanitizeLogMessage(parseErr)}`, {
+            httpStatus: 200
+        });
     }
 
     const chainDepth = Number(body.chainDepth ?? 0) || 0;
@@ -166,6 +184,7 @@ Deno.serve(async (req) => {
 
     let claimedBatchId: string | null = null;
     let cycleId: string | null = requestedCycleId;
+    let batchRetryCount = 0;
     let successCount = 0;
     let failCount = 0;
     let lastError: string | null = null;
@@ -185,14 +204,24 @@ Deno.serve(async (req) => {
 
         const batch = Array.isArray(batches) && batches.length > 0 ? batches[0] : null;
         if (!batch) {
-            return new Response(JSON.stringify({ message: "No claimable batches found", cycleId: requestedCycleId }), {
-                headers: { "Content-Type": "application/json" },
+            logger.info("claim_batch", "No claimable batches found", {
+                httpStatus: 200,
+                details: { cycleId: requestedCycleId, chainDepth }
+            });
+            return new Response(JSON.stringify({
+                message: "No claimable batches found",
+                cycleId: requestedCycleId,
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
+                headers: logger.responseHeaders(),
                 status: 200
             });
         }
 
         claimedBatchId = batch.batch_id;
         cycleId = batch.cycle_id;
+        batchRetryCount = Number(batch.retry_count ?? 0);
         const symbols: string[] = Array.isArray(batch.symbols) ? batch.symbols : [];
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
@@ -206,7 +235,11 @@ Deno.serve(async (req) => {
         // 2. Bulk load funding rates, HTF cached payloads (+ BTCUSDT 1h context), and recent confirmed signals
         const cooldownFloorMs = nowMs - COOLDOWN_MS;
         const symbolsWithBtc = symbols.includes("BTCUSDT") ? symbols : [...symbols, "BTCUSDT"];
-        const [{ data: symRows }, { data: tfRows }, { data: recentSignals }] = await Promise.all([
+        const [
+            { data: symRows, error: symReadErr },
+            { data: tfRows, error: tfReadErr },
+            { data: recentSignals, error: sigReadErr }
+        ] = await Promise.all([
             supabase.from("scanner_symbols").select("symbol, funding_rate, unified_decision, unified_score").in("symbol", symbols),
             supabase.from("scanner_tf_state")
                 .select("symbol, timeframe_code, closed_candle_time, trend_bias, rsi14, payload_json")
@@ -217,6 +250,21 @@ Deno.serve(async (req) => {
                 .in("symbol", symbols)
                 .gte("candle_confirmation_time_ms", cooldownFloorMs)
         ]);
+        if (symReadErr) {
+            logger.warn("load_scanner_symbols", "SYMBOL_READ_WARN", symReadErr.message, {
+                retryCount: batchRetryCount,
+                details: { cycleId, batchId: claimedBatchId }
+            });
+        }
+        if (tfReadErr) {
+            logger.warn("load_tf_cache", "TF_CACHE_READ_WARN", tfReadErr.message, {
+                retryCount: batchRetryCount,
+                details: { cycleId, batchId: claimedBatchId }
+            });
+        }
+        if (sigReadErr) {
+            throw new Error(`recent trading_signals read failed: ${sigReadErr.message}`);
+        }
 
         const fundingMap = new Map<string, number | null>(
             (symRows ?? []).map((r: any) => [
@@ -280,12 +328,11 @@ Deno.serve(async (req) => {
                 const remaining = symbols.slice(i);
                 failCount += remaining.length;
                 lastError = `Worker exceeded ${WORKER_SOFT_BUDGET_MS}ms budget cleanly at index ${i}/${symbols.length}`;
-                await supabase.from("scanner_execution_logs").insert({
-                    cycle_id: cycleId,
-                    level: "WARN",
-                    message: lastError,
-                    details: { batchId: claimedBatchId, workerId, batchIndex: batch.batch_index, remaining }
+                const budgetEntry = logger.warn("worker_soft_budget", "WORKER_SOFT_BUDGET_EXCEEDED", lastError, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId, batchIndex: batch.batch_index, remaining }
                 });
+                await persistExecutionLog(supabase, { cycleId, level: "WARN", entry: budgetEntry });
                 break;
             }
 
@@ -586,7 +633,13 @@ Deno.serve(async (req) => {
         // 7. Persist symbol statuses, HTF cache payloads, Elliott Wave telemetry, and Institutional AI reviews
         for (const symUpd of symbolUpdates) {
             const { symbol, ...fields } = symUpd;
-            await supabase.from("scanner_symbols").update(fields).eq("symbol", symbol);
+            const { error: symUpdErr } = await supabase.from("scanner_symbols").update(fields).eq("symbol", symbol);
+            if (symUpdErr) {
+                logger.warn("update_scanner_symbol", "SYMBOL_UPDATE_WARN", `${symbol}: ${symUpdErr.message}`, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId, symbol }
+                });
+            }
         }
 
         if (tfUpserts.length > 0) {
@@ -595,28 +648,47 @@ Deno.serve(async (req) => {
                 .upsert(tfUpserts, { onConflict: "symbol,timeframe_code" });
             if (tfUpErr) {
                 lastError = `scanner_tf_state upsert warning: ${tfUpErr.message}`;
+                logger.warn("upsert_tf_state", "TF_STATE_UPSERT_WARN", tfUpErr.message, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId }
+                });
             }
         }
 
         if (waveUpserts.length > 0) {
-            await supabase
+            const { error: waveErr } = await supabase
                 .from("elliott_wave_analyses")
-                .upsert(waveUpserts, { onConflict: "symbol,timeframe_code,closed_candle_time_ms" })
-                .then(() => null, () => null);
+                .upsert(waveUpserts, { onConflict: "symbol,timeframe_code,closed_candle_time_ms" });
+            if (waveErr) {
+                logger.warn("upsert_elliott_wave", "ELLIOTT_UPSERT_WARN", waveErr.message, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId }
+                });
+            }
         }
 
         if (waveEventUpserts.length > 0) {
-            await supabase
+            const { error: waveEvtErr } = await supabase
                 .from("elliott_wave_events")
-                .upsert(waveEventUpserts, { onConflict: "symbol,timeframe_code,event_type,closed_candle_time_ms", ignoreDuplicates: true })
-                .then(() => null, () => null);
+                .upsert(waveEventUpserts, { onConflict: "symbol,timeframe_code,event_type,closed_candle_time_ms", ignoreDuplicates: true });
+            if (waveEvtErr) {
+                logger.warn("upsert_elliott_events", "ELLIOTT_EVENT_UPSERT_WARN", waveEvtErr.message, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId }
+                });
+            }
         }
 
         if (aiReviewUpserts.length > 0) {
-            await supabase
+            const { error: aiRevErr } = await supabase
                 .from("institutional_ai_reviews")
-                .upsert(aiReviewUpserts, { onConflict: "symbol,candle_confirmation_time_ms,prompt_version" })
-                .then(() => null, () => null);
+                .upsert(aiReviewUpserts, { onConflict: "symbol,candle_confirmation_time_ms,prompt_version" });
+            if (aiRevErr) {
+                logger.warn("upsert_ai_reviews", "AI_REVIEW_UPSERT_WARN", aiRevErr.message, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId }
+                });
+            }
         }
 
         const entrySetupInserts: any[] = [];
@@ -669,10 +741,15 @@ Deno.serve(async (req) => {
             }
         }
         if (entrySetupInserts.length > 0) {
-            await supabase
+            const { error: setupErr } = await supabase
                 .from("ai_entry_setups")
-                .insert(entrySetupInserts)
-                .then(() => null, () => null);
+                .insert(entrySetupInserts);
+            if (setupErr) {
+                logger.warn("insert_entry_setups", "ENTRY_SETUP_INSERT_WARN", setupErr.message, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId }
+                });
+            }
         }
 
         // 8. Complete the batch atomically via v2 5-arg RPC
@@ -688,6 +765,47 @@ Deno.serve(async (req) => {
         }
         batchCompleted = true;
 
+        const callInternal = async (
+            fnName: string,
+            opName: string,
+            payload: Record<string, unknown>
+        ) => {
+            try {
+                const resp = await fetch(`${supabaseUrl}/functions/v1/${fnName}`, {
+                    method: "POST",
+                    headers: buildInternalServiceHeaders(supabaseServiceKey, logger.requestId),
+                    body: JSON.stringify(payload),
+                    signal: AbortSignal.timeout(8000)
+                });
+                const text = await resp.text().catch(() => "");
+                if (!resp.ok) {
+                    const entry = logger.error(
+                        opName,
+                        "INTERNAL_EDGE_HTTP_ERROR",
+                        `${fnName} returned HTTP ${resp.status}: ${text.slice(0, 240)}`,
+                        {
+                            httpStatus: resp.status,
+                            retryCount: batchRetryCount,
+                            details: { cycleId, batchId: claimedBatchId, targetFunction: fnName }
+                        }
+                    );
+                    await persistExecutionLog(supabase, { cycleId, level: "ERROR", entry });
+                }
+            } catch (fetchErr) {
+                const entry = logger.error(
+                    opName,
+                    "INTERNAL_EDGE_FETCH_FAILED",
+                    `${fnName} request failed: ${sanitizeLogMessage(fetchErr)}`,
+                    {
+                        httpStatus: 502,
+                        retryCount: batchRetryCount,
+                        details: { cycleId, batchId: claimedBatchId, targetFunction: fnName }
+                    }
+                );
+                await persistExecutionLog(supabase, { cycleId, level: "ERROR", entry });
+            }
+        };
+
         // 9. Persist durable notification_outbox rows BEFORE triggering fcm-notifier
         const backgroundTasks: Promise<unknown>[] = [];
         let outboxEnqueued = 0;
@@ -696,27 +814,23 @@ Deno.serve(async (req) => {
                 p_signal_ids: insertedSignalIds
             });
             if (enqueueErr) {
-                await supabase.from("scanner_execution_logs").insert({
-                    cycle_id: cycleId,
-                    level: "ERROR",
-                    message: `enqueue_signal_outbox_events failed: ${enqueueErr.message}`,
-                    details: { insertedSignalIds }
-                });
+                const entry = logger.error(
+                    "enqueue_outbox",
+                    "RPC_ENQUEUE_OUTBOX_FAILED",
+                    `enqueue_signal_outbox_events failed: ${enqueueErr.message}`,
+                    {
+                        httpStatus: 500,
+                        retryCount: batchRetryCount,
+                        details: { cycleId, batchId: claimedBatchId, insertedSignalIds }
+                    }
+                );
+                await persistExecutionLog(supabase, { cycleId, level: "ERROR", entry });
             } else {
                 outboxEnqueued = Number(enqueueCount ?? 0);
             }
 
             backgroundTasks.push(
-                fetch(`${supabaseUrl}/functions/v1/fcm-notifier`, {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "Authorization": `Bearer ${supabaseServiceKey}`,
-                        "apikey": supabaseServiceKey
-                    },
-                    body: JSON.stringify({ signalIds: insertedSignalIds }),
-                    signal: AbortSignal.timeout(8000)
-                }).catch(() => null)
+                callInternal("fcm-notifier", "trigger_fcm_notifier", { signalIds: insertedSignalIds })
             );
         }
 
@@ -724,7 +838,10 @@ Deno.serve(async (req) => {
         let chained = false;
         if (chainDepth < 150) {
             const checkNowIso = new Date().toISOString();
-            const [{ count: queuedCount }, { count: dueRetryCount }] = await Promise.all([
+            const [
+                { count: queuedCount, error: qErr },
+                { count: dueRetryCount, error: rErr }
+            ] = await Promise.all([
                 supabase
                     .from("scanner_batches")
                     .select("batch_id", { count: "exact", head: true })
@@ -737,20 +854,26 @@ Deno.serve(async (req) => {
                     .eq("status", "RETRY")
                     .lte("next_retry_at", checkNowIso)
             ]);
+            if (qErr) {
+                logger.warn("check_queued_batches", "QUEUED_COUNT_WARN", qErr.message, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId }
+                });
+            }
+            if (rErr) {
+                logger.warn("check_retry_batches", "RETRY_COUNT_WARN", rErr.message, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId }
+                });
+            }
 
             if ((queuedCount ?? 0) + (dueRetryCount ?? 0) > 0) {
                 chained = true;
                 backgroundTasks.push(
-                    fetch(`${supabaseUrl}/functions/v1/scanner-worker`, {
-                        method: "POST",
-                        headers: {
-                            "Content-Type": "application/json",
-                            "Authorization": `Bearer ${supabaseServiceKey}`,
-                            "apikey": supabaseServiceKey
-                        },
-                        body: JSON.stringify({ cycleId, chainDepth: chainDepth + 1 }),
-                        signal: AbortSignal.timeout(8000)
-                    }).catch(() => null)
+                    callInternal("scanner-worker", "self_chain_worker", {
+                        cycleId,
+                        chainDepth: chainDepth + 1
+                    })
                 );
             }
         }
@@ -761,11 +884,26 @@ Deno.serve(async (req) => {
             await Promise.race([joined, new Promise((r) => setTimeout(r, 900))]);
         }
 
+        logger.info("complete_batch", `Processed batch ${batch.batch_index} (${successCount}/${symbols.length} ok)`, {
+            httpStatus: 200,
+            retryCount: batchRetryCount,
+            details: {
+                cycleId,
+                batchId: claimedBatchId,
+                successCount,
+                failCount,
+                signalsInserted: insertedSignalIds.length,
+                outboxEnqueued,
+                chainedNextWorker: chained
+            }
+        });
+
         return new Response(JSON.stringify({
             success: true,
             batchId: claimedBatchId,
             cycleId,
             batchIndex: batch.batch_index,
+            retryCount: batchRetryCount,
             symbolsProcessed: symbols.length,
             successCount,
             failCount,
@@ -777,23 +915,50 @@ Deno.serve(async (req) => {
             signalsInserted: insertedSignalIds.length,
             outboxEnqueued,
             chainedNextWorker: chained,
-            durationMs: Date.now() - startedMs
+            durationMs: Date.now() - startedMs,
+            requestId: logger.requestId,
+            executionId: logger.executionId
         }), {
-            headers: { "Content-Type": "application/json" },
+            headers: logger.responseHeaders(),
             status: 200
         });
     } catch (err: any) {
+        const entry = logger.error(
+            "scanner_worker_unhandled",
+            "WORKER_EXECUTION_FAILED",
+            err,
+            {
+                httpStatus: 500,
+                retryCount: batchRetryCount,
+                details: { cycleId, batchId: claimedBatchId, chainDepth }
+            }
+        );
+        await persistExecutionLog(supabase, { cycleId, level: "ERROR", entry });
+
         if (claimedBatchId && !batchCompleted) {
-            await supabase.rpc("complete_scanner_batch", {
+            const { error: rollbackErr } = await supabase.rpc("complete_scanner_batch", {
                 p_batch_id: claimedBatchId,
                 p_success_count: successCount,
                 p_failed_count: Math.max(1, failCount),
-                p_error_message: err?.message ?? String(err),
+                p_error_message: entry.message,
                 p_retry_backoff_seconds: 30
-            }).catch(() => null);
+            });
+            if (rollbackErr) {
+                logger.error(
+                    "complete_batch_on_error",
+                    "COMPLETE_BATCH_ROLLBACK_FAILED",
+                    rollbackErr.message,
+                    { httpStatus: 500, retryCount: batchRetryCount, details: { cycleId, batchId: claimedBatchId } }
+                );
+            }
         }
-        return new Response(JSON.stringify({ error: err?.message ?? String(err) }), {
-            headers: { "Content-Type": "application/json" },
+        return new Response(JSON.stringify({
+            error: entry.message,
+            errorCode: entry.errorCode,
+            requestId: logger.requestId,
+            executionId: logger.executionId
+        }), {
+            headers: logger.responseHeaders(),
             status: 500
         });
     }

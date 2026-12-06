@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -104,6 +105,9 @@ fun BotConfigScreen(
     onExportLocalBackup: () -> Unit = {},
     onRestoreLocalBackup: () -> Unit = {},
     onClearBackupStatus: () -> Unit = {},
+    bybitTestStatus: Pair<Boolean, String>? = null,
+    onTestBybitConnection: () -> Unit = {},
+    onClearBybitTestStatus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAdvancedGates by rememberSaveable { mutableStateOf(false) }
@@ -993,6 +997,45 @@ fun BotConfigScreen(
                             shape = TileShape,
                             modifier = Modifier.fillMaxWidth().testTag("exchange_api_secret_input")
                         )
+
+                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+
+                        Button(
+                            onClick = onTestBybitConnection,
+                            modifier = Modifier.fillMaxWidth().height(44.dp).testTag("test_bybit_connection_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = BinanceGold),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "Test Bybit API & Place Test Order",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = ObsidianBg)
+                            )
+                        }
+
+                        bybitTestStatus?.let { (success, message) ->
+                            Surface(
+                                color = if (success) Color(0xFF1B5E20).copy(alpha = 0.3f) else Color(0xFFB71C1C).copy(alpha = 0.3f),
+                                border = BorderStroke(1.dp, if (success) Color(0xFF4CAF50) else Color(0xFFEF5350)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = message,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                        color = if (success) Color(0xFF81C784) else Color(0xFFE57373),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = onClearBybitTestStatus) {
+                                        Text("Dismiss", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                    }
+                                }
+                            }
+                        }
 
                         HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
 

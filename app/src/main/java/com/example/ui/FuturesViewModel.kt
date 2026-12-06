@@ -1776,6 +1776,31 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private val _bybitTestStatus = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val bybitTestStatus: StateFlow<Pair<Boolean, String>?> = _bybitTestStatus.asStateFlow()
+
+    fun testBybitConnection() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val cfg = prefsStore.getConfigSnapshot()
+            if (cfg.exchangeApiKey.isBlank() || cfg.exchangeApiSecret.isBlank()) {
+                _bybitTestStatus.value = false to "Error: API Key and Secret are required."
+                return@launch
+            }
+            _bybitTestStatus.value = null
+            val client = BybitTradingApiClient(cfg.exchangeApiKey, cfg.exchangeApiSecret, cfg.autoTradingTestnet)
+            val res = client.executeOrder("BTCUSDT", isLong = true, qty = "0.001", leverage = cfg.leverage, stopLoss = null, takeProfit = null)
+            res.onSuccess { msg ->
+                _bybitTestStatus.value = true to msg
+            }.onFailure { err ->
+                _bybitTestStatus.value = false to (err.message ?: "Connection / Execution failed")
+            }
+        }
+    }
+
+    fun clearBybitTestStatus() {
+        _bybitTestStatus.value = null
+    }
+
     override fun onCleared() {
         connectivityObserver.stop()
         FuturesLiveCoordinator.detachUi(_trackedTrades.value)

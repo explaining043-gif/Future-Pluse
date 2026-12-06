@@ -273,6 +273,7 @@ fun FuturesPulseApp(
     val fcmSyncState by viewModel.fcmSyncState.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
+    val bybitTestStatus by viewModel.bybitTestStatus.collectAsStateWithLifecycle()
     val latestCloudCycle by viewModel.latestCloudCycle.collectAsStateWithLifecycle()
     val cloudSymbols by viewModel.cloudSymbols.collectAsStateWithLifecycle()
     val cloudSignals by viewModel.cloudSignals.collectAsStateWithLifecycle()
@@ -594,7 +595,10 @@ fun FuturesPulseApp(
                             onRestoreLocalBackup = {
                                 restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                             },
-                            onClearBackupStatus = viewModel::clearBackupStatusMessage
+                            onClearBackupStatus = viewModel::clearBackupStatusMessage,
+                            bybitTestStatus = bybitTestStatus,
+                            onTestBybitConnection = viewModel::testBybitConnection,
+                            onClearBybitTestStatus = viewModel::clearBybitTestStatus
                         )
                     }
                 }

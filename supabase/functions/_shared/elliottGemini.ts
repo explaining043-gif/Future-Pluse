@@ -39,8 +39,8 @@ export interface ElliottAiCacheRepo {
     }): Promise<void>;
 }
 
-const DEFAULT_PRIMARY_MODEL = "gemini-3.5-flash-lite";
-const DEFAULT_FALLBACK_MODEL = "gemini-4-hydrogen";
+const DEFAULT_PRIMARY_MODEL = "gemini-2.5-flash";
+const DEFAULT_FALLBACK_MODEL = "gemini-2.0-flash";
 const CACHE_TTL_MINUTES = 60;
 
 // In-isolate circuit breaker state when free-tier RPM/RPD quota returns 429
@@ -266,7 +266,8 @@ export async function analyzeElliottCandidateWithGemini(
         }
     });
 
-    const modelsToTry = primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel];
+    const modelsToTry = [primaryModel, fallbackModel, "gemini-1.5-flash"]
+        .filter((m, idx, arr) => m && m.trim().length > 0 && arr.indexOf(m) === idx);
 
     for (const model of modelsToTry) {
         try {

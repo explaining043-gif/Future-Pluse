@@ -912,16 +912,16 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                                 dispatchTradeNotifications(outcome.notifications)
                                 FuturesMonitorService.startSafely(appContext)
 
-                                if (latestConfig.exchangeApiKey.isNotBlank() && latestConfig.exchangeApiSecret.isNotBlank()) {
+                                if (latestConfig.autoTradingEnabled && latestConfig.exchangeApiKey.isNotBlank() && latestConfig.exchangeApiSecret.isNotBlank()) {
                                     val isLong = ha.decision == HighAccuracyDecision.CONFIRMED_LONG
                                     val symbol = analysis.symbol
                                     val qty = draft.initialQuantity.toString()
                                     val lev = latestConfig.leverage
                                     val sl = draft.stopLoss
                                     val tp = draft.tp1
-                                    val testnet = latestConfig.autoTradingTestnet
+                                    val env = com.example.data.BybitEnvironment.fromExchangeType(latestConfig.exchangeType)
                                     viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                        val client = BybitTradingApiClient(latestConfig.exchangeApiKey, latestConfig.exchangeApiSecret, testnet)
+                                        val client = BybitTradingApiClient(latestConfig.exchangeApiKey, latestConfig.exchangeApiSecret, env)
                                         client.executeOrder(symbol, isLong, qty, lev, sl, tp)
                                             .onSuccess { msg -> Log.i("AutoTrading", "Bybit Order Success: $msg") }
                                             .onFailure { err -> Log.e("AutoTrading", "Bybit Order Failed: ${err.message}", err) }
@@ -1779,21 +1779,71 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private val _bybitTestStatus = MutableStateFlow<Pair<Boolean, String>?>(null)
     val bybitTestStatus: StateFlow<Pair<Boolean, String>?> = _bybitTestStatus.asStateFlow()
 
+    private val _isTestingBybit = MutableStateFlow(false)
+    val isTestingBybit: StateFlow<Boolean> = _isTestingBybit.asStateFlow()
+
     fun testBybitConnection() {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val cfg = prefsStore.getConfigSnapshot()
-            if (cfg.exchangeApiKey.isBlank() || cfg.exchangeApiSecret.isBlank()) {
-                _bybitTestStatus.value = false to "Error: API Key and Secret are required."
+            val cleanKey = cfg.exchangeApiKey.trim()
+            val cleanSecret = cfg.exchangeApiSecret.trim()
+            val env = com.example.data.BybitEnvironment.fromExchangeType(cfg.exchangeType)
+
+            if (cleanKey.isBlank() || cleanSecret.isBlank()) {
+                _bybitTestStatus.value = false to "Error: API Key and API Secret are required to test connection."
                 return@launch
             }
+            _isTestingBybit.value = true
             _bybitTestStatus.value = null
-            val client = BybitTradingApiClient(cfg.exchangeApiKey, cfg.exchangeApiSecret, cfg.autoTradingTestnet)
-            val res = client.executeOrder("BTCUSDT", isLong = true, qty = "0.001", leverage = cfg.leverage, stopLoss = null, takeProfit = null)
-            res.onSuccess { msg ->
-                _bybitTestStatus.value = true to msg
+
+            val client = BybitTradingApiClient(cleanKey, cleanSecret, env)
+            val res = client.testConnection(cfg.leverage)
+            res.onSuccess { report ->
+                _bybitTestStatus.value = report.isSuccess to report.diagnosticSummary
             }.onFailure { err ->
-                _bybitTestStatus.value = false to (err.message ?: "Connection / Execution failed")
+                _bybitTestStatus.value = false to (err.message ?: "Connection diagnostic failed.")
             }
+            _isTestingBybit.value = false
+        }
+    }
+
+    fun placeBybitTestOrder() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val cfg = prefsStore.getConfigSnapshot()
+            val cleanKey = cfg.exchangeApiKey.trim()
+            val cleanSecret = cfg.exchangeApiSecret.trim()
+            val env = com.example.data.BybitEnvironment.fromExchangeType(cfg.exchangeType)
+
+            if (cleanKey.isBlank() || cleanSecret.isBlank()) {
+                _bybitTestStatus.value = false to "Error: API Key and API Secret are required to place a test order."
+                return@launch
+            }
+            _isTestingBybit.value = true
+            _bybitTestStatus.value = null
+
+            val client = BybitTradingApiClient(cleanKey, cleanSecret, env)
+            val res = client.executeOrder(
+                symbol = "BTCUSDT",
+                isLong = true,
+                qty = "0.001",
+                leverage = cfg.leverage,
+                stopLoss = null,
+                takeProfit = null
+            )
+            res.onSuccess { msg ->
+                _bybitTestStatus.value = true to "✓ Demo Test Order Succeeded!\n$msg"
+            }.onFailure { err ->
+                _bybitTestStatus.value = false to (err.message ?: "Order execution failed.")
+            }
+            _isTestingBybit.value = false
+        }
+    }
+
+    fun clearExchangeCredentials() {
+        viewModelScope.launch {
+            val cfg = prefsStore.getConfigSnapshot()
+            prefsStore.clearExchangeCredentials(cfg.exchangeType)
+            _bybitTestStatus.value = null
         }
     }
 

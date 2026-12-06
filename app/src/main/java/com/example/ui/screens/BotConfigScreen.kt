@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -106,7 +107,10 @@ fun BotConfigScreen(
     onRestoreLocalBackup: () -> Unit = {},
     onClearBackupStatus: () -> Unit = {},
     bybitTestStatus: Pair<Boolean, String>? = null,
+    isTestingBybit: Boolean = false,
     onTestBybitConnection: () -> Unit = {},
+    onPlaceBybitTestOrder: () -> Unit = {},
+    onClearExchangeCredentials: () -> Unit = {},
     onClearBybitTestStatus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -926,8 +930,8 @@ fun BotConfigScreen(
                             color = TextSecondary
                         )
 
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("BYBIT_DEMO", "BINANCE_DEMO", "BYBIT_LIVE").forEach { exType ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("BYBIT_DEMO", "BYBIT_TESTNET", "BYBIT_LIVE", "BINANCE_DEMO").forEach { exType ->
                                 val selected = config.exchangeType == exType
                                 Surface(
                                     color = if (selected) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
@@ -937,14 +941,48 @@ fun BotConfigScreen(
                                         .weight(1f)
                                         .clickable { onUpdateConfig { it.copy(exchangeType = exType) } }
                                 ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
                                         Text(
-                                            text = exType.replace("_", " "),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
-                                            color = if (selected) BinanceGold else TextSecondary
+                                            text = when (exType) {
+                                                "BYBIT_DEMO" -> "Bybit Demo"
+                                                "BYBIT_TESTNET" -> "Testnet"
+                                                "BYBIT_LIVE" -> "Bybit Live"
+                                                "BINANCE_DEMO" -> "Binance"
+                                                else -> exType.replace("_", " ")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp),
+                                            color = if (selected) BinanceGold else TextSecondary,
+                                            maxLines = 1
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        val (envEndpoint, envDescription) = when (config.exchangeType) {
+                            "BYBIT_DEMO" -> "https://api-demo.bybit.com" to "Bybit Demo Trading Account (demo.bybit.com). Create API keys in Demo mode with Contract Orders & Positions."
+                            "BYBIT_TESTNET" -> "https://api-testnet.bybit.com" to "Bybit Public Testnet (testnet.bybit.com). Only accepts keys created on Bybit Testnet."
+                            "BYBIT_LIVE" -> "https://api.bybit.com" to "Bybit Production Mainnet. Live capital trading."
+                            else -> "https://testnet.binancefuture.com" to "Binance USDⓈ-M Futures Testnet."
+                        }
+
+                        Surface(
+                            color = TerminalSurfaceHigh,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(0.5.dp, TerminalBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Target Endpoint: $envEndpoint",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 10.sp),
+                                    color = BinanceGold
+                                )
+                                Text(
+                                    text = envDescription,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                                    color = TextSecondary
+                                )
                             }
                         }
 
@@ -952,7 +990,7 @@ fun BotConfigScreen(
                             value = apiKeyInput,
                             onValueChange = {
                                 apiKeyInput = it
-                                onUpdateConfig { cfg -> cfg.copy(exchangeApiKey = it) }
+                                onUpdateConfig { cfg -> cfg.copy(exchangeApiKey = it.trim()) }
                             },
                             label = { Text("Exchange API Key", maxLines = 1) },
                             singleLine = true,
@@ -972,7 +1010,7 @@ fun BotConfigScreen(
                             value = apiSecretInput,
                             onValueChange = {
                                 apiSecretInput = it
-                                onUpdateConfig { cfg -> cfg.copy(exchangeApiSecret = it) }
+                                onUpdateConfig { cfg -> cfg.copy(exchangeApiSecret = it.trim()) }
                             },
                             label = { Text("Exchange API Secret", maxLines = 1) },
                             singleLine = true,
@@ -998,41 +1036,92 @@ fun BotConfigScreen(
                             modifier = Modifier.fillMaxWidth().testTag("exchange_api_secret_input")
                         )
 
-                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
-
-                        Button(
-                            onClick = onTestBybitConnection,
-                            modifier = Modifier.fillMaxWidth().height(44.dp).testTag("test_bybit_connection_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = BinanceGold),
-                            shape = RoundedCornerShape(8.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Test Bybit API & Place Test Order",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = ObsidianBg)
+                                text = "Credentials isolated for ${config.exchangeType.replace("_", " ")}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+                                color = TextSecondary
                             )
+                            if (apiKeyInput.isNotBlank() || apiSecretInput.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        apiKeyInput = ""
+                                        apiSecretInput = ""
+                                        onClearExchangeCredentials()
+                                    }
+                                ) {
+                                    Text("Clear Credentials", style = MaterialTheme.typography.labelSmall, color = Color(0xFFEF5350))
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onTestBybitConnection,
+                                enabled = !isTestingBybit && apiKeyInput.isNotBlank() && apiSecretInput.isNotBlank(),
+                                modifier = Modifier.weight(1.2f).height(42.dp).testTag("test_bybit_connection_button"),
+                                colors = ButtonDefaults.buttonColors(containerColor = BinanceGold),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                if (isTestingBybit) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = ObsidianBg,
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Diagnosing...", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = ObsidianBg))
+                                } else {
+                                    Text("Test Connection (Safe)", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = ObsidianBg))
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = onPlaceBybitTestOrder,
+                                enabled = !isTestingBybit && apiKeyInput.isNotBlank() && apiSecretInput.isNotBlank(),
+                                modifier = Modifier.weight(0.8f).height(42.dp).testTag("place_test_order_button"),
+                                border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.7f)),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text("Demo Order", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = BinanceGold))
+                            }
                         }
 
                         bybitTestStatus?.let { (success, message) ->
                             Surface(
-                                color = if (success) Color(0xFF1B5E20).copy(alpha = 0.3f) else Color(0xFFB71C1C).copy(alpha = 0.3f),
+                                color = if (success) Color(0xFF1B5E20).copy(alpha = 0.35f) else Color(0xFFB71C1C).copy(alpha = 0.35f),
                                 border = BorderStroke(1.dp, if (success) Color(0xFF4CAF50) else Color(0xFFEF5350)),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().testTag("bybit_test_status_banner")
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (success) "Connection Verified" else "Diagnostic Report",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (success) Color(0xFF81C784) else Color(0xFFE57373)
+                                            )
+                                        )
+                                        TextButton(onClick = onClearBybitTestStatus) {
+                                            Text("Dismiss", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                        }
+                                    }
                                     Text(
                                         text = message,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                        color = if (success) Color(0xFF81C784) else Color(0xFFE57373),
-                                        modifier = Modifier.weight(1f)
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                                        color = if (success) Color(0xFFC8E6C9) else Color(0xFFFFCDD2)
                                     )
-                                    TextButton(onClick = onClearBybitTestStatus) {
-                                        Text("Dismiss", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                    }
                                 }
                             }
                         }

@@ -122,6 +122,12 @@ class BotPreferencesStore(private val context: Context) {
         val EXCHANGE_TYPE = stringPreferencesKey("exchange_type")
         val EXCHANGE_API_KEY = stringPreferencesKey("exchange_api_key")
         val EXCHANGE_API_SECRET = stringPreferencesKey("exchange_api_secret")
+        val EXCHANGE_API_KEY_BYBIT_DEMO = stringPreferencesKey("exchange_api_key_bybit_demo")
+        val EXCHANGE_API_SECRET_BYBIT_DEMO = stringPreferencesKey("exchange_api_secret_bybit_demo")
+        val EXCHANGE_API_KEY_BYBIT_TESTNET = stringPreferencesKey("exchange_api_key_bybit_testnet")
+        val EXCHANGE_API_SECRET_BYBIT_TESTNET = stringPreferencesKey("exchange_api_secret_bybit_testnet")
+        val EXCHANGE_API_KEY_BYBIT_LIVE = stringPreferencesKey("exchange_api_key_bybit_live")
+        val EXCHANGE_API_SECRET_BYBIT_LIVE = stringPreferencesKey("exchange_api_secret_bybit_live")
         val AUTO_TRADING_ENABLED = booleanPreferencesKey("auto_trading_enabled")
         val AUTO_TRADING_TESTNET = booleanPreferencesKey("auto_trading_testnet")
     }
@@ -172,6 +178,20 @@ class BotPreferencesStore(private val context: Context) {
             BotConfig.DEFAULT_WATCHLIST
         }
 
+        val exType = prefs[Keys.EXCHANGE_TYPE] ?: "BYBIT_DEMO"
+        val activeApiKey = when (exType) {
+            "BYBIT_DEMO" -> prefs[Keys.EXCHANGE_API_KEY_BYBIT_DEMO] ?: prefs[Keys.EXCHANGE_API_KEY] ?: ""
+            "BYBIT_TESTNET" -> prefs[Keys.EXCHANGE_API_KEY_BYBIT_TESTNET] ?: ""
+            "BYBIT_LIVE" -> prefs[Keys.EXCHANGE_API_KEY_BYBIT_LIVE] ?: ""
+            else -> prefs[Keys.EXCHANGE_API_KEY] ?: ""
+        }
+        val activeApiSecret = when (exType) {
+            "BYBIT_DEMO" -> prefs[Keys.EXCHANGE_API_SECRET_BYBIT_DEMO] ?: prefs[Keys.EXCHANGE_API_SECRET] ?: ""
+            "BYBIT_TESTNET" -> prefs[Keys.EXCHANGE_API_SECRET_BYBIT_TESTNET] ?: ""
+            "BYBIT_LIVE" -> prefs[Keys.EXCHANGE_API_SECRET_BYBIT_LIVE] ?: ""
+            else -> prefs[Keys.EXCHANGE_API_SECRET] ?: ""
+        }
+
         return BotConfig(
             selectedSymbol = prefs[Keys.SELECTED_SYMBOL] ?: "BTCUSDT",
             timeframe = Timeframe.fromCode(prefs[Keys.TIMEFRAME] ?: "15m"),
@@ -218,9 +238,9 @@ class BotPreferencesStore(private val context: Context) {
             tp1AllocationPct = prefs[Keys.TP1_ALLOCATION_PCT] ?: 40.0,
             tp2AllocationPct = prefs[Keys.TP2_ALLOCATION_PCT] ?: 40.0,
             tp3AllocationPct = prefs[Keys.TP3_ALLOCATION_PCT] ?: 20.0,
-            exchangeType = prefs[Keys.EXCHANGE_TYPE] ?: "BYBIT_DEMO",
-            exchangeApiKey = prefs[Keys.EXCHANGE_API_KEY] ?: "",
-            exchangeApiSecret = prefs[Keys.EXCHANGE_API_SECRET] ?: "",
+            exchangeType = exType,
+            exchangeApiKey = activeApiKey,
+            exchangeApiSecret = activeApiSecret,
             autoTradingEnabled = prefs[Keys.AUTO_TRADING_ENABLED] ?: true,
             autoTradingTestnet = prefs[Keys.AUTO_TRADING_TESTNET] ?: true
         )
@@ -283,11 +303,48 @@ class BotPreferencesStore(private val context: Context) {
             prefs[Keys.TP1_ALLOCATION_PCT] = updated.tp1AllocationPct
             prefs[Keys.TP2_ALLOCATION_PCT] = updated.tp2AllocationPct
             prefs[Keys.TP3_ALLOCATION_PCT] = updated.tp3AllocationPct
+            val cleanKey = updated.exchangeApiKey.trim()
+            val cleanSecret = updated.exchangeApiSecret.trim()
             prefs[Keys.EXCHANGE_TYPE] = updated.exchangeType
-            prefs[Keys.EXCHANGE_API_KEY] = updated.exchangeApiKey
-            prefs[Keys.EXCHANGE_API_SECRET] = updated.exchangeApiSecret
+            prefs[Keys.EXCHANGE_API_KEY] = cleanKey
+            prefs[Keys.EXCHANGE_API_SECRET] = cleanSecret
+            when (updated.exchangeType) {
+                "BYBIT_DEMO" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BYBIT_DEMO] = cleanKey
+                    prefs[Keys.EXCHANGE_API_SECRET_BYBIT_DEMO] = cleanSecret
+                }
+                "BYBIT_TESTNET" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BYBIT_TESTNET] = cleanKey
+                    prefs[Keys.EXCHANGE_API_SECRET_BYBIT_TESTNET] = cleanSecret
+                }
+                "BYBIT_LIVE" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BYBIT_LIVE] = cleanKey
+                    prefs[Keys.EXCHANGE_API_SECRET_BYBIT_LIVE] = cleanSecret
+                }
+            }
             prefs[Keys.AUTO_TRADING_ENABLED] = updated.autoTradingEnabled
             prefs[Keys.AUTO_TRADING_TESTNET] = updated.autoTradingTestnet
+        }
+    }
+
+    suspend fun clearExchangeCredentials(exchangeType: String) {
+        context.botDataStore.edit { prefs ->
+            prefs[Keys.EXCHANGE_API_KEY] = ""
+            prefs[Keys.EXCHANGE_API_SECRET] = ""
+            when (exchangeType) {
+                "BYBIT_DEMO" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BYBIT_DEMO] = ""
+                    prefs[Keys.EXCHANGE_API_SECRET_BYBIT_DEMO] = ""
+                }
+                "BYBIT_TESTNET" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BYBIT_TESTNET] = ""
+                    prefs[Keys.EXCHANGE_API_SECRET_BYBIT_TESTNET] = ""
+                }
+                "BYBIT_LIVE" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BYBIT_LIVE] = ""
+                    prefs[Keys.EXCHANGE_API_SECRET_BYBIT_LIVE] = ""
+                }
+            }
         }
     }
 

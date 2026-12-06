@@ -274,6 +274,7 @@ fun FuturesPulseApp(
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
     val bybitTestStatus by viewModel.bybitTestStatus.collectAsStateWithLifecycle()
+    val isTestingBybit by viewModel.isTestingBybit.collectAsStateWithLifecycle()
     val latestCloudCycle by viewModel.latestCloudCycle.collectAsStateWithLifecycle()
     val cloudSymbols by viewModel.cloudSymbols.collectAsStateWithLifecycle()
     val cloudSignals by viewModel.cloudSignals.collectAsStateWithLifecycle()
@@ -597,7 +598,10 @@ fun FuturesPulseApp(
                             },
                             onClearBackupStatus = viewModel::clearBackupStatusMessage,
                             bybitTestStatus = bybitTestStatus,
+                            isTestingBybit = isTestingBybit,
                             onTestBybitConnection = viewModel::testBybitConnection,
+                            onPlaceBybitTestOrder = viewModel::placeBybitTestOrder,
+                            onClearExchangeCredentials = viewModel::clearExchangeCredentials,
                             onClearBybitTestStatus = viewModel::clearBybitTestStatus
                         )
                     }

@@ -4,6 +4,7 @@ import {
     StructureConfirmationState,
     type MarketStructureAnalysis
 } from "./structure.ts";
+import { AdaptiveStrategyType } from "./adaptiveModels.ts";
 import type { LiquidityAnalysis } from "./zones.ts";
 import {
     ConfirmationStatus,
@@ -93,7 +94,8 @@ function clamp(v: number, lo: number, hi: number): number {
 function buildMarketStructureModule(
     want: ModuleDirection,
     ms: MarketStructureAnalysis,
-    weight: number
+    weight: number,
+    strategyType: AdaptiveStrategyType | null = null
 ): ModuleConfirmation {
     const extBull = ms.externalState === MarketStructureState.UPTREND_HH_HL;
     const extBear = ms.externalState === MarketStructureState.DOWNTREND_LH_LL;
@@ -101,12 +103,22 @@ function buildMarketStructureModule(
     const intBear = ms.internalState === MarketStructureState.DOWNTREND_LH_LL;
     const recentEventBull = ms.lastEvent !== null && ms.lastEvent.ageBars <= 8 && isBreakBullish(ms.lastEvent.type);
     const recentEventBear = ms.lastEvent !== null && ms.lastEvent.ageBars <= 8 && isBreakBearish(ms.lastEvent.type);
+    const isReversalStrategy = strategyType === AdaptiveStrategyType.BULLISH_REVERSAL ||
+        strategyType === AdaptiveStrategyType.BEARISH_REVERSAL ||
+        strategyType === AdaptiveStrategyType.RANGE_MARKET;
+    const wantAlignedShift = (want === ModuleDirection.BULLISH && (intBull || recentEventBull)) ||
+        (want === ModuleDirection.BEARISH && (intBear || recentEventBear));
 
     let dir: ModuleDirection;
     let rawScore: number;
     if (ms.structureConfirmation === StructureConfirmationState.MIXED) {
-        dir = ModuleDirection.NEUTRAL;
-        rawScore = 0;
+        if (isReversalStrategy && wantAlignedShift) {
+            dir = want;
+            rawScore = want === ModuleDirection.BULLISH ? 62 : -62;
+        } else {
+            dir = ModuleDirection.NEUTRAL;
+            rawScore = 0;
+        }
     } else if (ms.structureConfirmation === StructureConfirmationState.BULLISH_CONFIRMED) {
         dir = ModuleDirection.BULLISH;
         rawScore = recentEventBull ? 90 : 72;
@@ -125,7 +137,9 @@ function buildMarketStructureModule(
     }
 
     let status: ConfirmationStatus;
-    if (ms.structureConfirmation === StructureConfirmationState.MIXED) {
+    if (ms.structureConfirmation === StructureConfirmationState.MIXED && isReversalStrategy && wantAlignedShift) {
+        status = ConfirmationStatus.SUPPORTIVE;
+    } else if (ms.structureConfirmation === StructureConfirmationState.MIXED) {
         status = ConfirmationStatus.CONFLICTING;
     } else if (dir === want && Math.abs(rawScore) >= 75) {
         status = ConfirmationStatus.CONFIRMED;
@@ -133,6 +147,8 @@ function buildMarketStructureModule(
         status = ConfirmationStatus.SUPPORTIVE;
     } else if (dir === ModuleDirection.NEUTRAL) {
         status = ConfirmationStatus.NEUTRAL;
+    } else if (isReversalStrategy && wantAlignedShift) {
+        status = ConfirmationStatus.SUPPORTIVE;
     } else if ((want === ModuleDirection.BULLISH && extBear) || (want === ModuleDirection.BEARISH && extBull)) {
         status = ConfirmationStatus.REJECTED;
     } else {
@@ -407,7 +423,8 @@ function buildMtfModule(
     want: ModuleDirection,
     hasMtfConsensus: boolean,
     mtfStatuses: Record<string, MtfTrendInput>,
-    weight: number
+    weight: number,
+    allowContextualCountertrend = false
 ): ModuleConfirmation {
     const vals = Object.values(mtfStatuses);
     const bullCount = vals.filter((s) => isTrendBullish(s.trendBias)).length;
@@ -427,6 +444,7 @@ function buildMtfModule(
     const status: ConfirmationStatus =
         hasMtfConsensus && dir === want ? ConfirmationStatus.CONFIRMED
         : dir === want ? ConfirmationStatus.SUPPORTIVE
+        : allowContextualCountertrend ? ConfirmationStatus.NEUTRAL
         : !hasMtfConsensus ? ConfirmationStatus.CONFLICTING
         : ConfirmationStatus.REJECTED;
 
@@ -456,6 +474,8 @@ export function evaluateAdvancedConfirmation(params: {
     rsiDivergence: number;
     mtfStatuses: Record<string, MtfTrendInput>;
     weights?: ConfirmationWeights;
+    strategyType?: AdaptiveStrategyType | null;
+    allowContextualCountertrend?: boolean;
 }): ConfirmationResult {
     const {
         candidateIsShort,
@@ -470,17 +490,19 @@ export function evaluateAdvancedConfirmation(params: {
         prevMacdHist,
         rsiDivergence,
         mtfStatuses,
-        weights = DEFAULT_CONFIRMATION_WEIGHTS
+        weights = DEFAULT_CONFIRMATION_WEIGHTS,
+        strategyType = null,
+        allowContextualCountertrend = false
     } = params;
 
     const want = candidateIsShort ? ModuleDirection.BEARISH : ModuleDirection.BULLISH;
-    const modA = buildMarketStructureModule(want, structure, weights.marketStructureWeight);
+    const modA = buildMarketStructureModule(want, structure, weights.marketStructureWeight, strategyType);
     const modB = buildLiquidityModule(want, liquidity, structure, weights.liquidityWeight);
     const modC = buildOrderFlowModule(want, orderFlow, weights.orderFlowWeight);
     const modD = buildVwapModule(want, vwap, weights.vwapWeight);
     const modE = buildOpenInterestModule(want, openInterest, weights.openInterestWeight);
     const modF = buildMomentumModule(want, entryStatus, prevMacdHist, rsiDivergence, weights.technicalMomentumWeight);
-    const modG = buildMtfModule(want, hasMtfConsensus, mtfStatuses, weights.mtfAlignmentWeight);
+    const modG = buildMtfModule(want, hasMtfConsensus, mtfStatuses, weights.mtfAlignmentWeight, allowContextualCountertrend);
 
     const allModules = [modA, modB, modC, modD, modE, modF, modG];
     const activeModules = allModules.filter(

@@ -1,10 +1,14 @@
 package com.example.analysis
 
 import com.example.model.Candle
+import com.example.model.DirectionalBias
 import com.example.model.IndicatorSeries
 import com.example.model.MarketRegime8
 import com.example.model.MarketRegimeReport
+import com.example.model.ReversalProgressionState
 import com.example.model.StrategyPermission
+import com.example.model.TrendLifecycleStage
+import com.example.model.VolatilityCondition
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -13,6 +17,7 @@ import kotlin.math.min
 /**
  * Layer 1: Multi-Factor Market Regime Classifier (8 explicit regimes).
  * Strictly causal: uses only closed bars up to [evalIndex].
+ * Includes causal hysteresis to reduce regime flicker plus full directional/volatility/evidence telemetry.
  */
 object MarketRegimeClassifier {
 
@@ -20,7 +25,8 @@ object MarketRegimeClassifier {
         closedCandles: List<Candle>,
         series: IndicatorSeries,
         adxSeries: List<AdxPoint?>?,
-        evalIndex: Int = closedCandles.lastIndex
+        evalIndex: Int = closedCandles.lastIndex,
+        previousRegime: MarketRegime8? = null
     ): MarketRegimeReport {
         if (closedCandles.size < 35 || evalIndex < 34 || evalIndex > closedCandles.lastIndex) {
             return unclassifiedReport("Insufficient closed history (${closedCandles.size} bars < 35 minimum).")
@@ -49,6 +55,10 @@ object MarketRegimeClassifier {
         val adx14 = adxPt?.adx ?: 0.0
         val plusDi = adxPt?.plusDi ?: 0.0
         val minusDi = adxPt?.minusDi ?: 0.0
+        val prevAdx14 = adxSeries?.getOrNull(max(0, evalIndex - 3))?.adx ?: adx14
+        val adxSlope = adx14 - prevAdx14
+
+        val rsi14 = series.rsi14.getOrNull(evalIndex) ?: 50.0
 
         val atr14 = (series.atr14.getOrNull(evalIndex) ?: (close * 0.01)).coerceAtLeast(close * 0.0005)
         val atrPct = (atr14 / close) * 100.0
@@ -134,7 +144,7 @@ object MarketRegimeClassifier {
             rangeRatio <= 6.2 &&
             bbWidthPct < 5.5
 
-        val regime = when {
+        val rawRegime = when {
             isHighVol -> MarketRegime8.HIGH_VOLATILITY
             isCompression -> MarketRegime8.VOLATILITY_COMPRESSION
             strongBull -> MarketRegime8.STRONG_BULLISH_TREND
@@ -142,6 +152,45 @@ object MarketRegimeClassifier {
             emaCrossTransition -> MarketRegime8.TREND_TRANSITION
             isRange -> MarketRegime8.RANGE_BOUND
             else -> MarketRegime8.WEAK_TREND
+        }
+
+        // Causal Hysteresis: dampen minor borderline oscillation if previousRegime already holds edge
+        var hysteresisApplied = false
+        val regime = when {
+            previousRegime == null || previousRegime == rawRegime -> rawRegime
+            previousRegime == MarketRegime8.STRONG_BULLISH_TREND &&
+                rawRegime == MarketRegime8.WEAK_TREND &&
+                close > ema50 &&
+                ema20 > ema50 &&
+                adx14 >= 19.5 &&
+                plusDi > minusDi -> {
+                hysteresisApplied = true
+                MarketRegime8.STRONG_BULLISH_TREND
+            }
+            previousRegime == MarketRegime8.STRONG_BEARISH_TREND &&
+                rawRegime == MarketRegime8.WEAK_TREND &&
+                close < ema50 &&
+                ema20 < ema50 &&
+                adx14 >= 19.5 &&
+                minusDi > plusDi -> {
+                hysteresisApplied = true
+                MarketRegime8.STRONG_BEARISH_TREND
+            }
+            previousRegime == MarketRegime8.RANGE_BOUND &&
+                rawRegime == MarketRegime8.WEAK_TREND &&
+                adx14 < 20.0 &&
+                abs(ema20SlopePct) < 0.09 -> {
+                hysteresisApplied = true
+                MarketRegime8.RANGE_BOUND
+            }
+            previousRegime == MarketRegime8.VOLATILITY_COMPRESSION &&
+                rawRegime == MarketRegime8.RANGE_BOUND &&
+                bbWidthPercentile <= 28.0 &&
+                adx14 < 20.0 -> {
+                hysteresisApplied = true
+                MarketRegime8.VOLATILITY_COMPRESSION
+            }
+            else -> rawRegime
         }
 
         val (permitted, blocked) = strategyPermissionsFor(regime)
@@ -152,6 +201,48 @@ object MarketRegimeClassifier {
             bbWidthPercentile = bbWidthPercentile,
             persistence = dominantPersistence
         )
+
+        val directionalBias = when {
+            regime == MarketRegime8.STRONG_BULLISH_TREND -> DirectionalBias.BULLISH
+            regime == MarketRegime8.STRONG_BEARISH_TREND -> DirectionalBias.BEARISH
+            close > ema20 && ema20 > ema50 && plusDi > minusDi -> DirectionalBias.BULLISH
+            close < ema20 && ema20 < ema50 && minusDi > plusDi -> DirectionalBias.BEARISH
+            else -> DirectionalBias.NEUTRAL
+        }
+
+        val volatilityCondition = when {
+            atrPct >= 3.2 || bbWidthPct >= 11.5 -> VolatilityCondition.EXTREME
+            isHighVol -> VolatilityCondition.EXPANDING
+            isCompression -> VolatilityCondition.COMPRESSED
+            atrPct < 0.35 && bbWidthPercentile <= 35.0 -> VolatilityCondition.LOW
+            else -> VolatilityCondition.NORMAL
+        }
+
+        val trendStrength = (
+            (adx14 * 1.4).coerceIn(0.0, 48.0) +
+                (abs(ema20SlopePct) * 60.0).coerceIn(0.0, 22.0) +
+                ((dominantPersistence - 50.0).coerceAtLeast(0.0) * 0.6).coerceIn(0.0, 30.0)
+            ).toInt().coerceIn(0, 100)
+
+        val evidence = buildList {
+            add("EMA20/50 stack: ${if (ema20 >= ema50) "Bullish" else "Bearish"} (EMA20 slope ${String.format(Locale.US, "%+.2f", ema20SlopePct)}%)")
+            add("ADX14 ${String.format(Locale.US, "%.1f", adx14)} (${if (adxSlope >= 0) "+" else ""}${String.format(Locale.US, "%.1f", adxSlope)} /3b) • +DI ${String.format(Locale.US, "%.1f", plusDi)} vs -DI ${String.format(Locale.US, "%.1f", minusDi)}")
+            add("ATR ${String.format(Locale.US, "%.2f", atrPct)}% • BBW ${String.format(Locale.US, "%.2f", bbWidthPct)}% (P${String.format(Locale.US, "%.0f", bbWidthPercentile)})")
+            add("20-bar EMA persistence: Bull ${String.format(Locale.US, "%.0f", bullPersistence)}% / Bear ${String.format(Locale.US, "%.0f", bearPersistence)}% • Range ratio ${String.format(Locale.US, "%.1f", rangeRatio)}x ATR")
+            add("RSI14 ${String.format(Locale.US, "%.1f", rsi14)} • Volume ${String.format(Locale.US, "%.2f", volumeRatio)}x SMA20")
+            if (hysteresisApplied) add("Regime hysteresis preserved ${regime.label} across borderline noise")
+        }
+
+        val classificationReason = when (regime) {
+            MarketRegime8.STRONG_BULLISH_TREND -> "EMA20>EMA50 (+slope), price above EMAs, +DI>-DI, ADX>=22, and >=60% bull persistence."
+            MarketRegime8.STRONG_BEARISH_TREND -> "EMA20<EMA50 (-slope), price below EMAs, -DI>+DI, ADX>=22, and >=60% bear persistence."
+            MarketRegime8.HIGH_VOLATILITY -> "Elevated ATR/BBW expansion (${String.format(Locale.US, "%.2f", atrPct)}% ATR / P${String.format(Locale.US, "%.0f", bbWidthPercentile)} BBW)."
+            MarketRegime8.VOLATILITY_COMPRESSION -> "Tight Bollinger squeeze (P${String.format(Locale.US, "%.0f", bbWidthPercentile)}) with low ADX and contained range."
+            MarketRegime8.TREND_TRANSITION -> "Slope/momentum divergence against prevailing EMA stack indicates transition watch."
+            MarketRegime8.RANGE_BOUND -> "Low ADX (<18), flat EMA20 slope, and contained oscillation range."
+            MarketRegime8.WEAK_TREND -> "Directional lean present without full strong-trend persistence or ADX threshold."
+            MarketRegime8.UNCLASSIFIED_INSUFFICIENT_DATA -> "Insufficient or invalid candle history."
+        }
 
         val summary = buildString {
             append(regime.label)
@@ -177,8 +268,41 @@ object MarketRegimeClassifier {
             volumeRatio = volumeRatio,
             permittedStrategies = permitted,
             blockedStrategies = blocked,
-            summary = summary
+            summary = summary,
+            directionalBias = directionalBias,
+            volatilityCondition = volatilityCondition,
+            trendStrength = trendStrength,
+            evidence = evidence,
+            classificationReason = classificationReason,
+            hysteresisApplied = hysteresisApplied,
+            contextualStrategies = permitted
         )
+    }
+
+    /**
+     * Contextual Strategy Permissions: preserves healthy trend restrictions while unlocking
+     * countertrend reversal strategies when the Trend Lifecycle reaches MATURE/EXHAUSTED/REVERSAL
+     * with real structural reversal progression.
+     */
+    fun contextualPermissionsFor(
+        regime: MarketRegime8,
+        lifecycleStage: TrendLifecycleStage,
+        reversalState: ReversalProgressionState
+    ): Set<StrategyPermission> {
+        val base = strategyPermissionsFor(regime).first.toMutableSet()
+        val hasReversalContext = lifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND ||
+            lifecycleStage == TrendLifecycleStage.REVERSAL_NEW_TREND ||
+            (lifecycleStage == TrendLifecycleStage.MATURE_TREND &&
+                (reversalState == ReversalProgressionState.DEVELOPING_REVERSAL ||
+                    reversalState == ReversalProgressionState.CONFIRMED_STRUCTURAL_REVERSAL ||
+                    reversalState == ReversalProgressionState.NEW_TREND_ESTABLISHED))
+        if (hasReversalContext && regime != MarketRegime8.UNCLASSIFIED_INSUFFICIENT_DATA) {
+            base += StrategyPermission.REVERSAL_CHOCH_SWEEP
+        }
+        if (regime == MarketRegime8.VOLATILITY_COMPRESSION) {
+            base += StrategyPermission.TREND_FOLLOWING_PULLBACK
+        }
+        return base
     }
 
     private fun strategyPermissionsFor(
@@ -260,6 +384,13 @@ object MarketRegimeClassifier {
         volumeRatio = 1.0,
         permittedStrategies = emptySet(),
         blockedStrategies = StrategyPermission.entries.toSet(),
-        summary = reason
+        summary = reason,
+        directionalBias = DirectionalBias.NEUTRAL,
+        volatilityCondition = VolatilityCondition.NORMAL,
+        trendStrength = 0,
+        evidence = listOf(reason),
+        classificationReason = reason,
+        hysteresisApplied = false,
+        contextualStrategies = emptySet()
     )
 }

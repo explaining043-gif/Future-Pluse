@@ -19,9 +19,13 @@ import type { LiquidityAnalysis, SmartMoneyAnalysis, ZoneLiquidityReport } from 
 import { PatternState, type PatternDetectionReport } from "./patterns.ts";
 import type { NetTradePlan } from "./risk.ts";
 import type { FailedBreakoutAnalysis } from "./failedBreakout.ts";
-import type { StructuralObstacleAssessment } from "./obstacles.ts";
+import { ObstacleDecision, type StructuralObstacleAssessment } from "./obstacles.ts";
 import { SmartEntryTimingState, type SmartEntryTimingAnalysis } from "./smartEntry.ts";
 import type { OrderFlowAnalysis } from "./orderFlow.ts";
+import {
+    AdaptiveStrategyType,
+    type AdaptivePreTimingResult
+} from "./adaptiveModels.ts";
 
 export const FinalSignalOutcome = {
     CONFIRMED_LONG: "CONFIRMED_LONG",
@@ -93,7 +97,7 @@ export interface SetupScoringInput {
     isShort: boolean;
     hasMtfConsensus: boolean;
     dataValid: boolean;
-    allStrictGatesPassed: boolean;
+    allStrictGatesPassed?: boolean;
     slValid: boolean;
     rrPassed: boolean;
     regimeReport: MarketRegimeReport;
@@ -123,6 +127,7 @@ export interface SetupScoringInput {
     scoreThreshold?: number;
     waveConfluenceAdjustment?: number;
     waveBlocksSignal?: boolean;
+    adaptivePreResult?: AdaptivePreTimingResult | null;
 }
 
 export interface SetupScoringResult {
@@ -237,7 +242,6 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
         isShort,
         hasMtfConsensus,
         dataValid,
-        allStrictGatesPassed,
         slValid,
         rrPassed,
         regimeReport,
@@ -266,7 +270,8 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
         confirmationConflicts = [],
         scoreThreshold = 80,
         waveConfluenceAdjustment = 0,
-        waveBlocksSignal = false
+        waveBlocksSignal = false,
+        adaptivePreResult = null
     } = input;
 
     const { triggerType, detail: triggerDetail } = resolveEntryTrigger(
@@ -285,41 +290,59 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     const isChochEvent = entryStructure.lastEvent?.type === StructureBreakType.CHOCH_BULLISH ||
         entryStructure.lastEvent?.type === StructureBreakType.CHOCH_BEARISH;
 
+    const selectedAdaptiveStrategy = adaptivePreResult?.selectedStrategy ?? null;
+    const isReversalStrategy = selectedAdaptiveStrategy === AdaptiveStrategyType.BULLISH_REVERSAL ||
+        selectedAdaptiveStrategy === AdaptiveStrategyType.BEARISH_REVERSAL;
+    const isBreakoutStrategy = selectedAdaptiveStrategy === AdaptiveStrategyType.VOLATILITY_COMPRESSION_BREAKOUT;
+    const isRangeStrategy = selectedAdaptiveStrategy === AdaptiveStrategyType.RANGE_MARKET;
+
     let inferredStrategy: StrategyPermission;
-    switch (triggerType) {
-        case EntryTriggerType.CONFIRMED_BREAKOUT:
-        case EntryTriggerType.PATTERN_BREAKOUT:
-            inferredStrategy = StrategyPermission.BREAKOUT_CONTINUATION;
-            break;
-        case EntryTriggerType.BREAKOUT_RETEST:
-            inferredStrategy = StrategyPermission.TREND_FOLLOWING_PULLBACK;
-            break;
-        case EntryTriggerType.SR_REJECTION:
-            inferredStrategy = regimeReport.regime === MarketRegime8.RANGE_BOUND
-                ? StrategyPermission.MEAN_REVERSION_SR
-                : StrategyPermission.TREND_FOLLOWING_PULLBACK;
-            break;
-        case EntryTriggerType.LIQUIDITY_SWEEP_CONFIRMATION:
-            inferredStrategy = isAlignedStrongTrend
-                ? StrategyPermission.TREND_FOLLOWING_PULLBACK
-                : StrategyPermission.REVERSAL_CHOCH_SWEEP;
-            break;
-        case EntryTriggerType.BOS_CHOCH_CONFIRMATION:
-            inferredStrategy = isAlignedStrongTrend && !isChochEvent
-                ? StrategyPermission.TREND_FOLLOWING_PULLBACK
-                : StrategyPermission.REVERSAL_CHOCH_SWEEP;
-            break;
-        case EntryTriggerType.NONE:
-        default:
-            inferredStrategy = StrategyPermission.TREND_FOLLOWING_PULLBACK;
-            break;
+    if (isReversalStrategy) {
+        inferredStrategy = StrategyPermission.REVERSAL_CHOCH_SWEEP;
+    } else if (isBreakoutStrategy) {
+        inferredStrategy = StrategyPermission.BREAKOUT_CONTINUATION;
+    } else if (isRangeStrategy) {
+        inferredStrategy = StrategyPermission.MEAN_REVERSION_SR;
+    } else {
+        switch (triggerType) {
+            case EntryTriggerType.CONFIRMED_BREAKOUT:
+            case EntryTriggerType.PATTERN_BREAKOUT:
+                inferredStrategy = StrategyPermission.BREAKOUT_CONTINUATION;
+                break;
+            case EntryTriggerType.BREAKOUT_RETEST:
+                inferredStrategy = StrategyPermission.TREND_FOLLOWING_PULLBACK;
+                break;
+            case EntryTriggerType.SR_REJECTION:
+                inferredStrategy = regimeReport.regime === MarketRegime8.RANGE_BOUND
+                    ? StrategyPermission.MEAN_REVERSION_SR
+                    : StrategyPermission.TREND_FOLLOWING_PULLBACK;
+                break;
+            case EntryTriggerType.LIQUIDITY_SWEEP_CONFIRMATION:
+                inferredStrategy = isAlignedStrongTrend
+                    ? StrategyPermission.TREND_FOLLOWING_PULLBACK
+                    : StrategyPermission.REVERSAL_CHOCH_SWEEP;
+                break;
+            case EntryTriggerType.BOS_CHOCH_CONFIRMATION:
+                inferredStrategy = isAlignedStrongTrend && !isChochEvent
+                    ? StrategyPermission.TREND_FOLLOWING_PULLBACK
+                    : StrategyPermission.REVERSAL_CHOCH_SWEEP;
+                break;
+            case EntryTriggerType.NONE:
+            default:
+                inferredStrategy = StrategyPermission.TREND_FOLLOWING_PULLBACK;
+                break;
+        }
     }
 
+    const activeRegimePerms = adaptivePreResult?.contextualRegimeReport.contextualStrategies ??
+        regimeReport.contextualStrategies ??
+        regimeReport.permittedStrategies;
     const regimePermits = regimeReport.regime !== MarketRegime8.UNCLASSIFIED_INSUFFICIENT_DATA && (
-        regimeReport.permittedStrategies.includes(inferredStrategy) ||
+        activeRegimePerms.includes(inferredStrategy) ||
         ((regimeReport.regime === MarketRegime8.WEAK_TREND ||
-            (regimeReport.regime === MarketRegime8.TREND_TRANSITION && hasMtfConsensus)) &&
-            triggerType !== EntryTriggerType.NONE)
+            (regimeReport.regime === MarketRegime8.TREND_TRANSITION && (hasMtfConsensus || adaptivePreResult?.mtfAssessment.allowsCandidate === true))) &&
+            triggerType !== EntryTriggerType.NONE) ||
+        selectedAdaptiveStrategy === AdaptiveStrategyType.HIGH_VOLATILITY
     );
 
     const isOverextended = Math.abs(priceVsEma20Pct) > 4.5 ||
@@ -336,7 +359,19 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
 
     // 2. Higher-Timeframe Alignment (0..15 pts)
     let cat2Htf = 4;
-    if (hasMtfConsensus) {
+    if (adaptivePreResult && !adaptivePreResult.mtfAssessment.conflictBlocksStrategy) {
+        if (hasMtfConsensus && !mtfSummary.hasMajorConflict) {
+            const biasAligned = !isShort
+                ? (mtfSummary.overallBias === "STRONG_BULLISH" || mtfSummary.overallBias === "BULLISH")
+                : (mtfSummary.overallBias === "STRONG_BEARISH" || mtfSummary.overallBias === "BEARISH");
+            if (biasAligned && mtfSummary.alignmentScore >= 85) cat2Htf = 15;
+            else if (biasAligned) cat2Htf = 13;
+            else cat2Htf = 9;
+        } else {
+            const mtfPct = adaptivePreResult.mtfAssessment.alignmentScore;
+            cat2Htf = mtfPct >= 80 ? 13 : mtfPct >= 60 ? 11 : 8;
+        }
+    } else if (hasMtfConsensus) {
         const biasAligned = !isShort
             ? (mtfSummary.overallBias === "STRONG_BULLISH" || mtfSummary.overallBias === "BULLISH")
             : (mtfSummary.overallBias === "STRONG_BEARISH" || mtfSummary.overallBias === "BEARISH");
@@ -405,18 +440,20 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     if (!isShort) {
         if (macdHist > 0.0 && macdHist > prevMacdHist) macdPts = 5;
         else if (macdHist > 0.0) macdPts = 4;
-        else if (macdHist > prevMacdHist) macdPts = 2;
+        else if (macdHist > prevMacdHist) macdPts = isReversalStrategy ? 3 : 2;
     } else {
         if (macdHist < 0.0 && macdHist < prevMacdHist) macdPts = 5;
         else if (macdHist < 0.0) macdPts = 4;
-        else if (macdHist < prevMacdHist) macdPts = 2;
+        else if (macdHist < prevMacdHist) macdPts = isReversalStrategy ? 3 : 2;
     }
     let rsiPts = 0;
     if (!isShort) {
         if (rsi14 >= 48.0 && rsi14 <= 66.0) rsiPts = 5;
+        else if (isReversalStrategy && rsi14 >= 28.0 && rsi14 <= 68.0) rsiPts = 4;
         else if (rsi14 >= 42.0 && rsi14 <= 70.0) rsiPts = 4;
     } else {
         if (rsi14 >= 34.0 && rsi14 <= 52.0) rsiPts = 5;
+        else if (isReversalStrategy && rsi14 >= 32.0 && rsi14 <= 72.0) rsiPts = 4;
         else if (rsi14 >= 30.0 && rsi14 <= 58.0) rsiPts = 4;
     }
     const cat6Momentum = Math.max(0, Math.min(10, macdPts + rsiPts));
@@ -476,17 +513,43 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     }
 
     const totalPenalty = Math.max(0, Math.min(35, penalties.reduce((sum, p) => sum + p.pointsDeducted, 0)));
-    const finalScore = Math.max(0, Math.min(100, rawScore - totalPenalty));
+    const baseFinalScore = Math.max(0, Math.min(100, rawScore - totalPenalty));
+
+    const adaptiveMtfAllows = adaptivePreResult
+        ? (adaptivePreResult.mtfAssessment.allowsCandidate && !adaptivePreResult.mtfAssessment.conflictBlocksStrategy)
+        : false;
+    const adaptiveMtfConflict = adaptivePreResult
+        ? adaptivePreResult.mtfAssessment.conflictBlocksStrategy
+        : true;
+
+    const isTrendContinuation = selectedAdaptiveStrategy === AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
+        selectedAdaptiveStrategy === AdaptiveStrategyType.BEARISH_TREND_FOLLOWING;
+    const finalScore = (
+        adaptivePreResult &&
+        !isTrendContinuation &&
+        adaptiveMtfAllows &&
+        adaptivePreResult.strategyConfirmationBlocks.length === 0 &&
+        triggerType !== EntryTriggerType.NONE
+    )
+        ? Math.max(baseFinalScore, Math.max(0, Math.min(100, adaptivePreResult.weightProfile.normalizedScore - Math.trunc(totalPenalty / 2))))
+        : baseFinalScore;
+
+    const lifecycleBlocksContinuation = isTrendContinuation &&
+        Boolean(adaptivePreResult?.lifecycleReport.blocksNewContinuation);
+
+    const obstacleReject = obstacleAssessment.decision === ObstacleDecision.REJECT ||
+        (!obstacleAssessment.passed && obstacleAssessment.decision !== ObstacleDecision.WAIT);
+    const obstacleWait = obstacleAssessment.decision === ObstacleDecision.WAIT;
 
     const hardRejections: HardRejectionReason[] = [];
     if (!dataValid) hardRejections.push(HardRejectionReason.DATA_UNAVAILABLE);
-    if (!hasMtfConsensus || mtfSummary.hasMajorConflict) hardRejections.push(HardRejectionReason.MAJOR_HTF_CONFLICT);
+    if (adaptiveMtfConflict) hardRejections.push(HardRejectionReason.MAJOR_HTF_CONFLICT);
     if (!regimePermits) hardRejections.push(HardRejectionReason.REGIME_MISMATCH);
     if (isOverextended) hardRejections.push(HardRejectionReason.EXTREME_OVEREXTENSION);
     if (triggerType === EntryTriggerType.NONE) hardRejections.push(HardRejectionReason.NO_CONFIRMED_TRIGGER);
     if (!slValid || !netTradePlan) hardRejections.push(HardRejectionReason.MISSING_INVALIDATION_OR_SL);
     if (!rrPassed) hardRejections.push(HardRejectionReason.POOR_NET_RISK_REWARD);
-    if (!obstacleAssessment.passed) hardRejections.push(HardRejectionReason.OPPOSING_OBSTACLE_WALL);
+    if (obstacleReject) hardRejections.push(HardRejectionReason.OPPOSING_OBSTACLE_WALL);
     if (
         reversalInvalidated ||
         waveBlocksSignal ||
@@ -501,18 +564,31 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
         hardRejections.includes(HardRejectionReason.OPPOSING_OBSTACLE_WALL);
 
     const isWaitingTrigger = dataValid &&
-        hasMtfConsensus &&
-        !mtfSummary.hasMajorConflict &&
+        adaptiveMtfAllows &&
+        !adaptiveMtfConflict &&
         !isInvalidated &&
-        (triggerType === EntryTriggerType.NONE ||
+        (adaptivePreResult?.mtfAssessment.requiresWait === true ||
+            obstacleWait ||
+            lifecycleBlocksContinuation ||
+            (adaptivePreResult?.strategyConfirmationBlocks.length ?? 0) > 0 ||
+            triggerType === EntryTriggerType.NONE ||
             smartEntryTiming.timingState === SmartEntryTimingState.WAIT_PULLBACK ||
             smartEntryTiming.timingState === SmartEntryTimingState.WAIT_CONFIRMATION ||
             regimeReport.regime === MarketRegime8.VOLATILITY_COMPRESSION);
 
+    const adaptiveStrategyReady = adaptivePreResult
+        ? (adaptivePreResult.mtfAssessment.allowsCandidate &&
+            !adaptivePreResult.mtfAssessment.conflictBlocksStrategy &&
+            !adaptivePreResult.mtfAssessment.requiresWait &&
+            adaptivePreResult.strategyConfirmationBlocks.length === 0 &&
+            !lifecycleBlocksContinuation &&
+            obstacleAssessment.decision === ObstacleDecision.PASS)
+        : false;
+
     const allClear = hardRejections.length === 0 &&
+        adaptiveStrategyReady &&
         finalScore >= scoreThreshold &&
-        smartEntryTiming.timingState === SmartEntryTimingState.ENTER_NOW &&
-        allStrictGatesPassed;
+        smartEntryTiming.timingState === SmartEntryTimingState.ENTER_NOW;
 
     let finalOutcome: FinalSignalOutcome;
     if (!dataValid) {
@@ -521,14 +597,22 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
         finalOutcome = !isShort ? FinalSignalOutcome.CONFIRMED_LONG : FinalSignalOutcome.CONFIRMED_SHORT;
     } else if (isInvalidated) {
         finalOutcome = FinalSignalOutcome.INVALID_SETUP;
-    } else if (isWaitingTrigger && finalScore >= 60) {
+    } else if (isWaitingTrigger && finalScore >= 55) {
         finalOutcome = FinalSignalOutcome.WAIT;
     } else {
         finalOutcome = FinalSignalOutcome.NO_TRADE;
     }
 
     const waitMissing = finalOutcome === FinalSignalOutcome.WAIT
-        ? (regimeReport.regime === MarketRegime8.VOLATILITY_COMPRESSION
+        ? (obstacleWait
+            ? obstacleAssessment.reason
+            : lifecycleBlocksContinuation
+            ? `Trend ${adaptivePreResult?.lifecycleReport.stage ?? "overextended"}: wait for pullback or structural reset before continuation entry.`
+            : (adaptivePreResult?.strategyConfirmationBlocks.length ?? 0) > 0
+            ? adaptivePreResult!.strategyConfirmationBlocks[0].message
+            : adaptivePreResult?.mtfAssessment.requiresWait === true
+            ? adaptivePreResult.mtfAssessment.explanation
+            : regimeReport.regime === MarketRegime8.VOLATILITY_COMPRESSION
             ? "Wait for closed-candle volatility squeeze breakout with >= 1.25x volume"
             : triggerType === EntryTriggerType.NONE
             ? "Wait for closed-bar breakout, retest hold, sweep reclaim, or S&R rejection candle"

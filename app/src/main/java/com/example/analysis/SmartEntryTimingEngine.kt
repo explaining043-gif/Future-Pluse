@@ -1,5 +1,6 @@
 package com.example.analysis
 
+import com.example.model.AdaptiveStrategyType
 import com.example.model.BreakoutDirection
 import com.example.model.Candle
 import com.example.model.CandlePatternType
@@ -16,6 +17,7 @@ import com.example.model.ModuleDataQuality
 import com.example.model.ModuleDirection
 import com.example.model.NetTradePlan
 import com.example.model.ObstacleCategory
+import com.example.model.ObstacleDecision
 import com.example.model.OrderFlowAnalysis
 import com.example.model.PriceActionSetup
 import com.example.model.ScoreCategoryBreakdown
@@ -27,6 +29,7 @@ import com.example.model.SrReactionType
 import com.example.model.StructuralObstacleAssessment
 import com.example.model.Timeframe
 import com.example.model.TimeframeTrendStatus
+import com.example.model.TrendLifecycleStage
 import com.example.model.VwapAnalysis
 import com.example.ui.components.formatPrice
 import java.util.Locale
@@ -82,7 +85,10 @@ object SmartEntryTimingEngine {
         hasMtfConsensus: Boolean = true,
         highAccuracyScorePassed: Boolean = true,
         minEntryQualityScore: Int = 70,
-        liquidity: com.example.model.LiquidityAnalysis? = null
+        liquidity: com.example.model.LiquidityAnalysis? = null,
+        adaptiveStrategy: AdaptiveStrategyType? = null,
+        adaptiveMtfAllows: Boolean = false,
+        lifecycleStage: TrendLifecycleStage? = null
     ): SmartEntryTimingAnalysis {
         val lastCandle = candles.lastOrNull()
         if (candles.size < 20 || lastCandle == null || !entryPrice.isFinite() || entryPrice <= 0.0 || !atr.isFinite() || atr <= 0.0) {
@@ -146,6 +152,10 @@ object SmartEntryTimingEngine {
                 emaMissing.add("EMA 200 (<200 bars)")
                 null
             }
+            val isAdaptiveCountertrend = adaptiveStrategy == AdaptiveStrategyType.BULLISH_REVERSAL ||
+                adaptiveStrategy == AdaptiveStrategyType.BEARISH_REVERSAL ||
+                adaptiveStrategy == AdaptiveStrategyType.RANGE_MARKET
+            val reclaimedFastEma = (!isShort && entryPrice > ema21Val) || (isShort && entryPrice < ema21Val)
             val baseEmaPts = when {
                 fastStack -> {
                     emaPos.add("EMA 9/21/50 ribbon aligned ${if (isShort) "bearish" else "bullish"}")
@@ -155,8 +165,16 @@ object SmartEntryTimingEngine {
                     emaPos.add("Price & EMA 9/21 aligned ${if (isShort) "below" else "above"} EMA 21")
                     7
                 }
+                isAdaptiveCountertrend && reclaimedFastEma -> {
+                    emaPos.add("Reversal price reclaimed EMA21 prior to ribbon cross")
+                    7
+                }
                 (!isShort && entryPrice >= ema50Val) || (isShort && entryPrice <= ema50Val) -> {
                     emaNeg.add("EMA 9/21 ribbon not cleanly stacked")
+                    3
+                }
+                isAdaptiveCountertrend -> {
+                    emaNeg.add("Early reversal approaching EMA21/50 transition zone")
                     3
                 }
                 else -> {
@@ -170,8 +188,13 @@ object SmartEntryTimingEngine {
                     3
                 }
                 false -> {
-                    emaNeg.add("Price counter to EMA 200 macro baseline")
-                    -2
+                    if (isAdaptiveCountertrend) {
+                        emaNeg.add("Countertrend vs EMA200 baseline (expected for early reversal)")
+                        0
+                    } else {
+                        emaNeg.add("Price counter to EMA 200 macro baseline")
+                        -2
+                    }
                 }
                 null -> 0
             }
@@ -231,13 +254,20 @@ object SmartEntryTimingEngine {
                     (isShort && it.structure == MarketStructureState.UPTREND_HH_HL)
             } ?: false
 
+            val isAdaptiveCountertrend = adaptiveStrategy == AdaptiveStrategyType.BULLISH_REVERSAL ||
+                adaptiveStrategy == AdaptiveStrategyType.BEARISH_REVERSAL
             var pts = 4
             if (extAligned) {
                 pts += 4
                 msPos.add("External market structure ${if (isShort) "LH/LL" else "HH/HL"} aligned")
             } else if (opposingExt) {
-                pts -= 3
-                msNeg.add("External market structure opposes setup direction")
+                if (isAdaptiveCountertrend && recentAlignedEvent) {
+                    pts += 2
+                    msPos.add("Reversal ${evt.type.label} shifting against legacy external structure")
+                } else {
+                    pts -= 3
+                    msNeg.add("External market structure opposes setup direction")
+                }
             } else if (entryStatus != null &&
                 ((!isShort && entryStatus.trend.isBullish && entryStatus.adx14 >= 18.0) ||
                     (isShort && entryStatus.trend.isBearish && entryStatus.adx14 >= 18.0))
@@ -248,7 +278,7 @@ object SmartEntryTimingEngine {
                 msNeg.add("Structure in transition/range")
             }
             if (recentAlignedEvent) {
-                pts += 4
+                pts += if (isAdaptiveCountertrend) 6 else 4
                 msPos.add("Recent ${evt.type.label} (${evt.ageBars}b ago)")
             } else if (intAligned) {
                 pts += 2
@@ -503,10 +533,21 @@ object SmartEntryTimingEngine {
         val momPos = mutableListOf<String>()
         val momNeg = mutableListOf<String>()
         val rsiExhausted = if (!isShort) rsi >= 72.0 else rsi <= 28.0
+        val isReversalOrRange = adaptiveStrategy == AdaptiveStrategyType.BULLISH_REVERSAL ||
+            adaptiveStrategy == AdaptiveStrategyType.BEARISH_REVERSAL ||
+            adaptiveStrategy == AdaptiveStrategyType.RANGE_MARKET
         val momentumAligned = if (!isShort) {
-            macdHist > 0.0 && rsi in 42.0..70.0
+            if (isReversalOrRange) {
+                macdHist > 0.0 && rsi in 26.0..68.0
+            } else {
+                macdHist > 0.0 && rsi in 42.0..70.0
+            }
         } else {
-            macdHist < 0.0 && rsi in 30.0..58.0
+            if (isReversalOrRange) {
+                macdHist < 0.0 && rsi in 32.0..74.0
+            } else {
+                macdHist < 0.0 && rsi in 30.0..58.0
+            }
         }
         val momIdeal = if (!isShort) macdHist > 0.0 && rsi in 46.0..66.0 else macdHist < 0.0 && rsi in 34.0..54.0
         val momScore = when {
@@ -879,24 +920,27 @@ object SmartEntryTimingEngine {
         )
 
         // =========================================================================
-        // TIMING STATE CLASSIFICATION (Never overrides failed HA gates/thresholds)
+        // TIMING STATE CLASSIFICATION (Adaptive MTF & 3-state Obstacle aware)
         // =========================================================================
-        val obstacleBlocked = obstacleAssessment != null && !obstacleAssessment.passed
+        val obstacleReject = obstacleAssessment != null &&
+            (obstacleAssessment.decision == ObstacleDecision.REJECT ||
+                (!obstacleAssessment.passed && obstacleAssessment.decision != ObstacleDecision.WAIT))
+        val obstacleWait = obstacleAssessment?.decision == ObstacleDecision.WAIT
         val poorRr = netTradePlan != null && netTradePlan.netRiskRewardTp2 < 1.15
         val volumeTooWeak = volumeRatio < 0.75
 
+        val effectiveMtfOk = if (adaptiveStrategy != null) adaptiveMtfAllows else hasMtfConsensus
+        val hardSafetyBlocked = adaptiveStrategy == null && !highAccuracyGatesPassed
+
         val timingState = when {
-            !hasMtfConsensus || !highAccuracyScorePassed || !coreInputsPresent || obstacleBlocked || wideSpreadBlocked || poorRr || confirmedOpposingTrap -> {
+            !effectiveMtfOk || !coreInputsPresent || obstacleReject || wideSpreadBlocked || poorRr || confirmedOpposingTrap || hardSafetyBlocked -> {
                 SmartEntryTimingState.NO_TRADE
             }
-            !highAccuracyGatesPassed -> {
-                if (effectiveQualityPct >= 60 && !isChasingPrice && !opposingTrap) {
-                    SmartEntryTimingState.WAIT_CONFIRMATION
-                } else {
-                    SmartEntryTimingState.NO_TRADE
-                }
+            !highAccuracyScorePassed && !obstacleWait -> {
+                SmartEntryTimingState.NO_TRADE
             }
             totalScore < 50 -> SmartEntryTimingState.NO_TRADE
+            obstacleWait -> SmartEntryTimingState.WAIT_CONFIRMATION
             isChasingPrice -> SmartEntryTimingState.WAIT_PULLBACK
             opposingTrap || !momentumAligned || volumeTooWeak || orderFlowOpposes || effectiveQualityPct < minEntryQualityScore -> {
                 SmartEntryTimingState.WAIT_CONFIRMATION
@@ -920,6 +964,8 @@ object SmartEntryTimingEngine {
                 }
             }
             SmartEntryTimingState.WAIT_CONFIRMATION -> when {
+                obstacleWait -> obstacleAssessment?.reason
+                    ?: "Wait for breakout close through opposing structural level or pullback restoring Net R:R."
                 opposingTrap -> "Opposing trap detected ($activeTrapWarning). Wait for clean structural reclaim before entry."
                 orderFlowOpposes -> "Wait for live Futures order flow & executed delta to align with trade direction."
                 !momentumAligned -> "Wait for MACD histogram & RSI momentum confirmation on a closed ${timeframe.label} bar."
@@ -928,7 +974,7 @@ object SmartEntryTimingEngine {
             }
             SmartEntryTimingState.NO_TRADE -> {
                 allNegative.firstOrNull()
-                    ?: "High Accuracy confirmation gates or risk parameters not satisfied."
+                    ?: "Adaptive confirmation or risk parameters not satisfied."
             }
         }
 

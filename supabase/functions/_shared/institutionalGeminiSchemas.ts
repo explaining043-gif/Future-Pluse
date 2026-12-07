@@ -146,6 +146,24 @@ export interface InstitutionalContextMetrics {
         regime: string;
         rsi14: number;
     } | null;
+    adaptiveIntelligence?: {
+        selectedStrategy: string;
+        regime: string;
+        regimeConfidence: number;
+        directionalBias: string;
+        volatilityCondition: string;
+        trendStrength: number;
+        lifecycleStage: string;
+        reversalState: string;
+        exhaustionScore: number;
+        mtfMode: string;
+        mtfAllowsCandidate: boolean;
+        mtfRequiresWait: boolean;
+        strategyConfidence: number;
+        lateEntryDetected: boolean;
+        blockCodes: string[];
+        summary: string;
+    } | null;
 }
 
 export interface InstitutionalMarketSnapshot {
@@ -263,6 +281,19 @@ export interface InstitutionalMarketSnapshot {
         regime: string;
         dataQuality: "GOOD" | "DEGRADED" | "INSUFFICIENT";
     };
+    adaptiveIntelligence?: {
+        selectedStrategy: string;
+        lifecycleStage: string;
+        reversalState: string;
+        exhaustionScore: number;
+        mtfMode: string;
+        mtfAllowsCandidate: boolean;
+        mtfRequiresWait: boolean;
+        strategyConfidence: number;
+        lateEntryDetected: boolean;
+        blockCodes: string[];
+        summary: string;
+    } | null;
 }
 
 export interface InstitutionalAiAnalysisResult {
@@ -637,7 +668,22 @@ export function validateAndBuildInstitutionalSnapshot(params: {
             signalQuality: sanitizeUntrustedText(analysis.signalQuality, 16),
             regime: sanitizeUntrustedText(analysis.regime, 36),
             dataQuality
-        }
+        },
+        adaptiveIntelligence: ctx?.adaptiveIntelligence
+            ? {
+                selectedStrategy: sanitizeUntrustedText(ctx.adaptiveIntelligence.selectedStrategy, 48),
+                lifecycleStage: sanitizeUntrustedText(ctx.adaptiveIntelligence.lifecycleStage, 32),
+                reversalState: sanitizeUntrustedText(ctx.adaptiveIntelligence.reversalState, 40),
+                exhaustionScore: Math.round(ctx.adaptiveIntelligence.exhaustionScore ?? 0),
+                mtfMode: sanitizeUntrustedText(ctx.adaptiveIntelligence.mtfMode, 36),
+                mtfAllowsCandidate: Boolean(ctx.adaptiveIntelligence.mtfAllowsCandidate),
+                mtfRequiresWait: Boolean(ctx.adaptiveIntelligence.mtfRequiresWait),
+                strategyConfidence: Math.round(ctx.adaptiveIntelligence.strategyConfidence ?? 0),
+                lateEntryDetected: Boolean(ctx.adaptiveIntelligence.lateEntryDetected),
+                blockCodes: (ctx.adaptiveIntelligence.blockCodes ?? []).slice(0, 5).map((c) => sanitizeUntrustedText(c, 48)),
+                summary: sanitizeUntrustedText(ctx.adaptiveIntelligence.summary, 180)
+            }
+            : null
     };
 
     return { valid: true, issues: [], snapshot };

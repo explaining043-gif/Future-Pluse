@@ -7,9 +7,10 @@ import type { FibonacciAnalysis } from "./fibonacci.ts";
 import type { FailedBreakoutAnalysis } from "./failedBreakout.ts";
 import type { VwapAnalysis } from "./vwap.ts";
 import type { NetTradePlan } from "./risk.ts";
-import { ObstacleCategory, type StructuralObstacleAssessment } from "./obstacles.ts";
+import { ObstacleCategory, ObstacleDecision, type StructuralObstacleAssessment } from "./obstacles.ts";
 import { ModuleDataQuality, ModuleDirection, type OrderFlowAnalysis } from "./orderFlow.ts";
 import type { TrendBiasLevel } from "./mtfStructure.ts";
+import { AdaptiveStrategyType } from "./adaptiveModels.ts";
 
 export const SmartEntryTimingState = {
     ENTER_NOW: "ENTER_NOW",
@@ -82,6 +83,8 @@ export interface SmartEntryTimingInput {
     highAccuracyScorePassed: boolean;
     minEntryQualityScore?: number;
     timeframeDurationMs?: number;
+    adaptiveStrategy?: AdaptiveStrategyType | null;
+    adaptiveMtfAllows?: boolean;
 }
 
 function isTrendBullish(b: TrendBiasLevel): boolean {
@@ -147,7 +150,9 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
         hasMtfConsensus,
         highAccuracyScorePassed,
         minEntryQualityScore = 70,
-        timeframeDurationMs = 15 * 60 * 1000
+        timeframeDurationMs = 15 * 60 * 1000,
+        adaptiveStrategy = null,
+        adaptiveMtfAllows = false
     } = input;
 
     const lastCandle = candles[candles.length - 1];
@@ -210,6 +215,10 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
         } else {
             emaMissing.push("EMA 200 (<200 bars)");
         }
+        const isAdaptiveCountertrendEma = adaptiveStrategy === AdaptiveStrategyType.BULLISH_REVERSAL ||
+            adaptiveStrategy === AdaptiveStrategyType.BEARISH_REVERSAL ||
+            adaptiveStrategy === AdaptiveStrategyType.RANGE_MARKET;
+        const reclaimedFastEma = (!isShort && entryPrice > ema21Val) || (isShort && entryPrice < ema21Val);
         let baseEmaPts = 0;
         if (fastStack) {
             emaPos.push(`EMA 9/21/50 ribbon aligned ${isShort ? "bearish" : "bullish"}`);
@@ -217,8 +226,14 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
         } else if (partialStack) {
             emaPos.push(`Price & EMA 9/21 aligned ${isShort ? "below" : "above"} EMA 21`);
             baseEmaPts = 7;
+        } else if (isAdaptiveCountertrendEma && reclaimedFastEma) {
+            emaPos.push("Reversal price reclaimed EMA21 prior to ribbon cross");
+            baseEmaPts = 7;
         } else if ((!isShort && entryPrice >= ema50Val) || (isShort && entryPrice <= ema50Val)) {
             emaNeg.push("EMA 9/21 ribbon not cleanly stacked");
+            baseEmaPts = 3;
+        } else if (isAdaptiveCountertrendEma) {
+            emaNeg.push("Early reversal approaching EMA21/50 transition zone");
             baseEmaPts = 3;
         } else {
             emaNeg.push("Price trading against EMA 9/21/50 trend stack");
@@ -229,8 +244,13 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
             emaPos.push(`Price holds ${isShort ? "below" : "above"} EMA 200 macro baseline`);
             macroBonus = 3;
         } else if (ema200Aligned === false) {
-            emaNeg.push("Price counter to EMA 200 macro baseline");
-            macroBonus = -2;
+            if (isAdaptiveCountertrendEma) {
+                emaNeg.push("Countertrend vs EMA200 baseline (expected for early reversal)");
+                macroBonus = 0;
+            } else {
+                emaNeg.push("Price counter to EMA 200 macro baseline");
+                macroBonus = -2;
+            }
         }
         emaScore = clamp(baseEmaPts + macroBonus, 0, 13);
     } else {
@@ -275,13 +295,20 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
                 (isShort && priceAction.structure === MarketStructureState.UPTREND_HH_HL))
             : false;
 
+        const isAdaptiveCountertrendMs = adaptiveStrategy === AdaptiveStrategyType.BULLISH_REVERSAL ||
+            adaptiveStrategy === AdaptiveStrategyType.BEARISH_REVERSAL;
         let pts = 4;
         if (extAligned) {
             pts += 4;
             msPos.push(`External market structure ${isShort ? "LH/LL" : "HH/HL"} aligned`);
         } else if (opposingExt) {
-            pts -= 3;
-            msNeg.push("External market structure opposes setup direction");
+            if (isAdaptiveCountertrendMs && recentAlignedEvent && evt) {
+                pts += 2;
+                msPos.push(`Reversal ${evt.type} shifting against legacy external structure`);
+            } else {
+                pts -= 3;
+                msNeg.push("External market structure opposes setup direction");
+            }
         } else if (strongEntryTrendAligned) {
             pts += 3;
             msPos.push(`${entryTrendBias} expansion from consolidating base`);
@@ -289,7 +316,7 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
             msNeg.push("Structure in transition/range");
         }
         if (recentAlignedEvent && evt) {
-            pts += 4;
+            pts += isAdaptiveCountertrendMs ? 6 : 4;
             msPos.push(`Recent ${evt.type} (${evt.ageBars}b ago)`);
         } else if (intAligned) {
             pts += 2;
@@ -481,9 +508,12 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
     const momPos: string[] = [];
     const momNeg: string[] = [];
     const rsiExhausted = !isShort ? rsi >= 72.0 : rsi <= 28.0;
+    const isReversalOrRange = adaptiveStrategy === AdaptiveStrategyType.BULLISH_REVERSAL ||
+        adaptiveStrategy === AdaptiveStrategyType.BEARISH_REVERSAL ||
+        adaptiveStrategy === AdaptiveStrategyType.RANGE_MARKET;
     const momentumAligned = !isShort
-        ? macdHist > 0.0 && rsi >= 42.0 && rsi <= 70.0
-        : macdHist < 0.0 && rsi >= 30.0 && rsi <= 58.0;
+        ? (isReversalOrRange ? (macdHist > 0.0 && rsi >= 26.0 && rsi <= 68.0) : (macdHist > 0.0 && rsi >= 42.0 && rsi <= 70.0))
+        : (isReversalOrRange ? (macdHist < 0.0 && rsi >= 32.0 && rsi <= 74.0) : (macdHist < 0.0 && rsi >= 30.0 && rsi <= 58.0));
     const momIdeal = !isShort
         ? macdHist > 0.0 && rsi >= 46.0 && rsi <= 66.0
         : macdHist < 0.0 && rsi >= 34.0 && rsi <= 54.0;
@@ -731,19 +761,25 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
 
     const [zoneLower, zoneUpper] = computeSuggestedEntryZone(isShort, entryPrice, safeAtr, gp, ema21Val);
 
-    const obstacleBlocked = obstacleAssessment !== null && !obstacleAssessment.passed;
+    const obstacleReject = obstacleAssessment !== null &&
+        (obstacleAssessment.decision === ObstacleDecision.REJECT ||
+            (!obstacleAssessment.passed && obstacleAssessment.decision !== ObstacleDecision.WAIT));
+    const obstacleWait = obstacleAssessment?.decision === ObstacleDecision.WAIT;
     const poorRr = netTradePlan !== null && netTradePlan.netRiskRewardTp2 < 1.15;
     const volumeTooWeak = volumeRatio < 0.75;
 
+    const effectiveMtfOk = adaptiveStrategy !== null ? adaptiveMtfAllows : hasMtfConsensus;
+    const hardSafetyBlocked = adaptiveStrategy === null && !highAccuracyGatesPassed;
+
     let timingState: SmartEntryTimingState;
-    if (!hasMtfConsensus || !highAccuracyScorePassed || !coreInputsPresent || obstacleBlocked || wideSpreadBlocked || poorRr || confirmedOpposingTrap) {
+    if (!effectiveMtfOk || !coreInputsPresent || obstacleReject || wideSpreadBlocked || poorRr || confirmedOpposingTrap || hardSafetyBlocked) {
         timingState = SmartEntryTimingState.NO_TRADE;
-    } else if (!highAccuracyGatesPassed) {
-        timingState = (effectiveQualityPct >= 60 && !isChasingPrice && !opposingTrap)
-            ? SmartEntryTimingState.WAIT_CONFIRMATION
-            : SmartEntryTimingState.NO_TRADE;
+    } else if (!highAccuracyScorePassed && !obstacleWait) {
+        timingState = SmartEntryTimingState.NO_TRADE;
     } else if (totalScore < 50) {
         timingState = SmartEntryTimingState.NO_TRADE;
+    } else if (obstacleWait) {
+        timingState = SmartEntryTimingState.WAIT_CONFIRMATION;
     } else if (isChasingPrice) {
         timingState = SmartEntryTimingState.WAIT_PULLBACK;
     } else if (opposingTrap || !momentumAligned || volumeTooWeak || orderFlowOpposes || effectiveQualityPct < minEntryQualityScore) {
@@ -763,7 +799,10 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
             ? `Price is overextended (${allNegative[0] ?? "stretched"}). Wait for pullback into ${zoneText}.`
             : `Price is overextended lower. Wait for bounce into supply/retracement zone ${zoneText}.`;
     } else if (timingState === SmartEntryTimingState.WAIT_CONFIRMATION) {
-        if (opposingTrap) {
+        if (obstacleWait) {
+            confirmationCondition = obstacleAssessment?.reason ??
+                "Wait for breakout close through opposing structural level or pullback restoring Net R:R.";
+        } else if (opposingTrap) {
             confirmationCondition = `Opposing trap detected (${activeTrapWarning}). Wait for clean structural reclaim before entry.`;
         } else if (orderFlowOpposes) {
             confirmationCondition = "Wait for live Futures order flow & executed delta to align with trade direction.";
@@ -775,7 +814,7 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
             confirmationCondition = `Setup location is valid (${totalScore}/${availableMaxPoints} available • ${effectiveQualityPct}% < ${minEntryQualityScore}% min). Wait for additional confirmation.`;
         }
     } else {
-        confirmationCondition = allNegative[0] ?? "High Accuracy confirmation gates or risk parameters not satisfied.";
+        confirmationCondition = allNegative[0] ?? "Adaptive confirmation or risk parameters not satisfied.";
     }
 
     let invalidationPrice: number;

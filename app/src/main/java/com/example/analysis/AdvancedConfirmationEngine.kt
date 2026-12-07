@@ -1,5 +1,6 @@
 package com.example.analysis
 
+import com.example.model.AdaptiveStrategyType
 import com.example.model.ConfirmationStatus
 import com.example.model.ConfirmationWeights
 import com.example.model.LiquidityAnalysis
@@ -52,12 +53,14 @@ object AdvancedConfirmationEngine {
         prevMacdHist: Double,
         rsiDivergence: Int,
         mtfStatuses: Map<Timeframe, TimeframeTrendStatus>,
-        weights: ConfirmationWeights
+        weights: ConfirmationWeights,
+        strategyType: AdaptiveStrategyType? = null,
+        allowContextualCountertrend: Boolean = false
     ): ConfirmationResult {
         val wantDirection = if (candidateIsShort) ModuleDirection.BEARISH else ModuleDirection.BULLISH
 
         // Module A: Market Structure (External + Internal + BOS/CHoCH)
-        val modA = buildMarketStructureModule(wantDirection, structure, weights.marketStructureWeight)
+        val modA = buildMarketStructureModule(wantDirection, structure, weights.marketStructureWeight, strategyType)
 
         // Module B: Liquidity & Sweeps (BSL/SSL, EQH/EQL, PDH/PDL, Reclaim vs Stop Hunt)
         val modB = buildLiquidityModule(wantDirection, liquidity, structure, weights.liquidityWeight)
@@ -75,7 +78,13 @@ object AdvancedConfirmationEngine {
         val modF = buildMomentumModule(wantDirection, entryStatus, prevMacdHist, rsiDivergence, weights.technicalMomentumWeight)
 
         // Module G: Multi-Timeframe Alignment
-        val modG = buildMtfModule(wantDirection, hasMtfConsensus, mtfStatuses, weights.mtfAlignmentWeight)
+        val modG = buildMtfModule(
+            want = wantDirection,
+            hasMtfConsensus = hasMtfConsensus,
+            mtfStatuses = mtfStatuses,
+            weight = weights.mtfAlignmentWeight,
+            allowContextualCountertrend = allowContextualCountertrend
+        )
 
         val allModules = listOf(modA, modB, modC, modD, modE, modF, modG)
 
@@ -160,7 +169,8 @@ object AdvancedConfirmationEngine {
     private fun buildMarketStructureModule(
         want: ModuleDirection,
         ms: MarketStructureAnalysis,
-        weight: Double
+        weight: Double,
+        strategyType: AdaptiveStrategyType? = null
     ): ModuleConfirmation {
         val extBull = ms.externalState == MarketStructureState.UPTREND_HH_HL
         val extBear = ms.externalState == MarketStructureState.DOWNTREND_LH_LL
@@ -168,13 +178,24 @@ object AdvancedConfirmationEngine {
         val intBear = ms.internalState == MarketStructureState.DOWNTREND_LH_LL
         val recentEventBull = ms.lastEvent?.let { it.ageBars <= 8 && it.type.isBullish } == true
         val recentEventBear = ms.lastEvent?.let { it.ageBars <= 8 && it.type.isBearish } == true
+        val isReversalStrategy = strategyType == AdaptiveStrategyType.BULLISH_REVERSAL ||
+            strategyType == AdaptiveStrategyType.BEARISH_REVERSAL ||
+            strategyType == AdaptiveStrategyType.RANGE_MARKET
+
+        val wantAlignedShift = (want == ModuleDirection.BULLISH && (intBull || recentEventBull)) ||
+            (want == ModuleDirection.BEARISH && (intBear || recentEventBear))
 
         val dir: ModuleDirection
         val rawScore: Int
         when {
             ms.structureConfirmation == StructureConfirmationState.MIXED -> {
-                dir = ModuleDirection.NEUTRAL
-                rawScore = 0
+                if (isReversalStrategy && wantAlignedShift) {
+                    dir = want
+                    rawScore = if (want == ModuleDirection.BULLISH) 62 else -62
+                } else {
+                    dir = ModuleDirection.NEUTRAL
+                    rawScore = 0
+                }
             }
             ms.structureConfirmation == StructureConfirmationState.BULLISH_CONFIRMED -> {
                 dir = ModuleDirection.BULLISH
@@ -199,10 +220,13 @@ object AdvancedConfirmationEngine {
         }
 
         val status = when {
+            ms.structureConfirmation == StructureConfirmationState.MIXED && isReversalStrategy && wantAlignedShift ->
+                ConfirmationStatus.SUPPORTIVE
             ms.structureConfirmation == StructureConfirmationState.MIXED -> ConfirmationStatus.CONFLICTING
             dir == want && abs(rawScore) >= 75 -> ConfirmationStatus.CONFIRMED
             dir == want -> ConfirmationStatus.SUPPORTIVE
             dir == ModuleDirection.NEUTRAL -> ConfirmationStatus.NEUTRAL
+            isReversalStrategy && wantAlignedShift -> ConfirmationStatus.SUPPORTIVE
             (want == ModuleDirection.BULLISH && extBear) || (want == ModuleDirection.BEARISH && extBull) ->
                 ConfirmationStatus.REJECTED
             else -> ConfirmationStatus.CONFLICTING
@@ -466,7 +490,8 @@ object AdvancedConfirmationEngine {
         want: ModuleDirection,
         hasMtfConsensus: Boolean,
         mtfStatuses: Map<Timeframe, TimeframeTrendStatus>,
-        weight: Double
+        weight: Double,
+        allowContextualCountertrend: Boolean = false
     ): ModuleConfirmation {
         val bullCount = mtfStatuses.values.count { it.trend.isBullish }
         val bearCount = mtfStatuses.values.count { it.trend.isBearish }
@@ -487,6 +512,7 @@ object AdvancedConfirmationEngine {
         val status = when {
             hasMtfConsensus && dir == want -> ConfirmationStatus.CONFIRMED
             dir == want -> ConfirmationStatus.SUPPORTIVE
+            allowContextualCountertrend -> ConfirmationStatus.NEUTRAL
             !hasMtfConsensus -> ConfirmationStatus.CONFLICTING
             else -> ConfirmationStatus.REJECTED
         }

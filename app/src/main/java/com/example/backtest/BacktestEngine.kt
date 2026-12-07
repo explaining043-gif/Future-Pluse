@@ -4,7 +4,9 @@ import com.example.analysis.HighAccuracySignalEngine
 import com.example.analysis.RiskManagementEngine
 import com.example.analysis.SignalStabilityTracker
 import com.example.analysis.TechnicalAnalyzer
+import com.example.model.AdaptiveStrategyType
 import com.example.model.BacktestExitReason
+import com.example.model.BacktestQualityDiagnostics
 import com.example.model.BacktestRegime
 import com.example.model.BacktestReport
 import com.example.model.BacktestSegmentStats
@@ -13,12 +15,16 @@ import com.example.model.BacktestTrade
 import com.example.model.BotConfig
 import com.example.model.CalibrationBucket
 import com.example.model.Candle
+import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
 import com.example.model.MarketFeedSource
 import com.example.model.MarketRegime8
 import com.example.model.MultiSymbolBacktestReport
+import com.example.model.RegimePerformanceReport
 import com.example.model.TickerSnapshot
 import com.example.model.Timeframe
+import com.example.model.TrendLifecycleStage
+import com.example.model.WalkForwardFoldSummary
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -95,12 +101,24 @@ object BacktestEngine {
             effectiveEntryTf.durationMillis
         )
 
+        data class MissedSetupCandidate(
+            val barIdx: Int,
+            val isShort: Boolean,
+            val entryPrice: Double,
+            val stopLoss: Double,
+            val tp1: Double
+        )
+
         val tracker = SignalStabilityTracker()
         val trades = mutableListOf<BacktestTrade>()
+        val missedCandidates = mutableListOf<MissedSetupCandidate>()
         var equity = config.accountEquityUsd.coerceAtLeast(100.0)
         var peakEquity = equity
         var maxDrawdownUsd = 0.0
         var maxDrawdownPct = 0.0
+        var partialTp1HitCount = 0
+        var breakEvenMovedCount = 0
+        var trailingStopExitCount = 0
 
         val totalTestableBars = rawEntry.size - ENTRY_WARMUP_BARS - 1
         var t = ENTRY_WARMUP_BARS
@@ -205,6 +223,9 @@ object BacktestEngine {
                 val qty = if (execEntry > 0.0) notional / execEntry else 0.0
                 val actualNetRiskDollar = notional * netRiskPct
 
+                val entryAtr = rawEval.explainableReport?.momentumReport?.atr14?.takeIf { it > 0.0 }
+                    ?: (origSlDist / config.atrSlMultiplier.coerceAtLeast(0.5))
+
                 var exitIdx = (t + 1).coerceAtMost(rawEntry.lastIndex)
                 var exitPrice = RiskManagementEngine.applyExitSlippage(
                     rawPrice = rawEntry[exitIdx].close,
@@ -212,87 +233,155 @@ object BacktestEngine {
                     slippagePct = config.slippagePct
                 )
                 var exitReason = BacktestExitReason.TIME_EXPIRY
+                var remainingQty = qty
+                var realizedNetPnlUsd = 0.0
+                var hitTp1Partial = false
+                var activeSl = execSl
+                var trailingMoved = false
 
                 for (k in (t + 1)..rawEntry.lastIndex) {
                     val bar = rawEntry[k]
-                    if (!isShort) {
-                        val hitSl = bar.low <= execSl
-                        val hitTp2 = bar.high >= execTp2
-                        // Conservative ordering: SL checked before TP inside same bar
-                        if (hitSl) {
-                            exitPrice = RiskManagementEngine.applyExitSlippage(
-                                rawPrice = execSl,
-                                isShort = false,
-                                slippagePct = config.slippagePct
-                            )
-                            exitReason = BacktestExitReason.STOP_LOSS
-                            exitIdx = k
-                            break
-                        } else if (hitTp2) {
-                            exitPrice = RiskManagementEngine.applyExitSlippage(
-                                rawPrice = execTp2,
-                                isShort = false,
-                                slippagePct = config.slippagePct
-                            )
-                            exitReason = BacktestExitReason.TAKE_PROFIT_2
-                            exitIdx = k
-                            break
+                    val hitSl = if (!isShort) bar.low <= activeSl else bar.high >= activeSl
+                    val hitTp2 = if (!isShort) bar.high >= execTp2 else bar.low <= execTp2
+
+                    // Conservative ordering: SL checked before TP inside same bar
+                    if (hitSl) {
+                        val remExitPrice = RiskManagementEngine.applyExitSlippage(
+                            rawPrice = activeSl,
+                            isShort = isShort,
+                            slippagePct = config.slippagePct
+                        )
+                        val remGross = if (!isShort) (remExitPrice - execEntry) * remainingQty else (execEntry - remExitPrice) * remainingQty
+                        val remCost = RiskManagementEngine.calculateRealizedTradeCost(
+                            isShort = isShort,
+                            entryPrice = execEntry,
+                            exitPrice = remExitPrice,
+                            quantity = remainingQty,
+                            contractMultiplier = 1.0,
+                            takerFeeRatePct = config.takerFeeRatePct,
+                            estimatedFundingCostPct = config.estimatedFundingCostPct,
+                            fundingRate = fundingRate,
+                            entryTimeMillis = fillCandle.openTime,
+                            exitTimeMillis = bar.closeTime
+                        )
+                        realizedNetPnlUsd += (remGross - remCost.totalCostUsd)
+                        exitPrice = remExitPrice
+                        exitReason = if (hitTp1Partial) BacktestExitReason.TAKE_PROFIT_1 else BacktestExitReason.STOP_LOSS
+                        if (trailingMoved) trailingStopExitCount++
+                        exitIdx = k
+                        break
+                    } else if (hitTp2) {
+                        val remExitPrice = RiskManagementEngine.applyExitSlippage(
+                            rawPrice = execTp2,
+                            isShort = isShort,
+                            slippagePct = config.slippagePct
+                        )
+                        val remGross = if (!isShort) (remExitPrice - execEntry) * remainingQty else (execEntry - remExitPrice) * remainingQty
+                        val remCost = RiskManagementEngine.calculateRealizedTradeCost(
+                            isShort = isShort,
+                            entryPrice = execEntry,
+                            exitPrice = remExitPrice,
+                            quantity = remainingQty,
+                            contractMultiplier = 1.0,
+                            takerFeeRatePct = config.takerFeeRatePct,
+                            estimatedFundingCostPct = config.estimatedFundingCostPct,
+                            fundingRate = fundingRate,
+                            entryTimeMillis = fillCandle.openTime,
+                            exitTimeMillis = bar.closeTime
+                        )
+                        realizedNetPnlUsd += (remGross - remCost.totalCostUsd)
+                        exitPrice = remExitPrice
+                        exitReason = BacktestExitReason.TAKE_PROFIT_2
+                        exitIdx = k
+                        break
+                    }
+
+                    val hitTp1Now = config.partialTpEnabled && !hitTp1Partial && (
+                        if (!isShort) bar.high >= execTp1 else bar.low <= execTp1
+                    )
+                    if (hitTp1Now && remainingQty > 0.0) {
+                        val tp1Frac = (config.tp1AllocationPct / 100.0).coerceIn(0.15, 0.75)
+                        val tp1Qty = qty * tp1Frac
+                        val tp1ExitPrice = RiskManagementEngine.applyExitSlippage(
+                            rawPrice = execTp1,
+                            isShort = isShort,
+                            slippagePct = config.slippagePct
+                        )
+                        val tp1Gross = if (!isShort) (tp1ExitPrice - execEntry) * tp1Qty else (execEntry - tp1ExitPrice) * tp1Qty
+                        val tp1Cost = RiskManagementEngine.calculateRealizedTradeCost(
+                            isShort = isShort,
+                            entryPrice = execEntry,
+                            exitPrice = tp1ExitPrice,
+                            quantity = tp1Qty,
+                            contractMultiplier = 1.0,
+                            takerFeeRatePct = config.takerFeeRatePct,
+                            estimatedFundingCostPct = config.estimatedFundingCostPct,
+                            fundingRate = fundingRate,
+                            entryTimeMillis = fillCandle.openTime,
+                            exitTimeMillis = bar.closeTime
+                        )
+                        realizedNetPnlUsd += (tp1Gross - tp1Cost.totalCostUsd)
+                        remainingQty = (qty - tp1Qty).coerceAtLeast(0.0)
+                        hitTp1Partial = true
+                        partialTp1HitCount++
+                        if (config.autoBreakEvenEnabled) {
+                            activeSl = execEntry
+                            breakEvenMovedCount++
                         }
-                    } else {
-                        val hitSl = bar.high >= execSl
-                        val hitTp2 = bar.low <= execTp2
-                        if (hitSl) {
-                            exitPrice = RiskManagementEngine.applyExitSlippage(
-                                rawPrice = execSl,
-                                isShort = true,
-                                slippagePct = config.slippagePct
-                            )
-                            exitReason = BacktestExitReason.STOP_LOSS
-                            exitIdx = k
-                            break
-                        } else if (hitTp2) {
-                            exitPrice = RiskManagementEngine.applyExitSlippage(
-                                rawPrice = execTp2,
-                                isShort = true,
-                                slippagePct = config.slippagePct
-                            )
-                            exitReason = BacktestExitReason.TAKE_PROFIT_2
-                            exitIdx = k
-                            break
+                    }
+
+                    // Causal close-based trailing stop adjustment for subsequent bars (k+1..)
+                    if (config.trailingSlEnabled && hitTp1Partial) {
+                        val trailDist = (entryAtr * config.trailingSlAtrMultiplier.coerceIn(0.8, 4.0))
+                            .coerceAtLeast(origSlDist * 0.65)
+                        if (!isShort) {
+                            val candidateTrail = bar.close - trailDist
+                            if (candidateTrail > activeSl && candidateTrail > execEntry) {
+                                activeSl = candidateTrail
+                                trailingMoved = true
+                            }
+                        } else {
+                            val candidateTrail = bar.close + trailDist
+                            if (candidateTrail < activeSl && candidateTrail < execEntry) {
+                                activeSl = candidateTrail
+                                trailingMoved = true
+                            }
                         }
                     }
 
                     val elapsedHoldMs = (bar.closeTime - fillCandle.openTime + 1L)
                     if (elapsedHoldMs >= maxHoldMillis || k == rawEntry.lastIndex) {
                         exitIdx = k
-                        exitPrice = RiskManagementEngine.applyExitSlippage(
+                        val remExitPrice = RiskManagementEngine.applyExitSlippage(
                             rawPrice = bar.close,
                             isShort = isShort,
                             slippagePct = config.slippagePct
                         )
-                        exitReason = BacktestExitReason.TIME_EXPIRY
+                        val remGross = if (!isShort) (remExitPrice - execEntry) * remainingQty else (execEntry - remExitPrice) * remainingQty
+                        val remCost = RiskManagementEngine.calculateRealizedTradeCost(
+                            isShort = isShort,
+                            entryPrice = execEntry,
+                            exitPrice = remExitPrice,
+                            quantity = remainingQty,
+                            contractMultiplier = 1.0,
+                            takerFeeRatePct = config.takerFeeRatePct,
+                            estimatedFundingCostPct = config.estimatedFundingCostPct,
+                            fundingRate = fundingRate,
+                            entryTimeMillis = fillCandle.openTime,
+                            exitTimeMillis = bar.closeTime
+                        )
+                        realizedNetPnlUsd += (remGross - remCost.totalCostUsd)
+                        exitPrice = remExitPrice
+                        exitReason = if (hitTp1Partial && realizedNetPnlUsd > 0.0) {
+                            BacktestExitReason.TAKE_PROFIT_1
+                        } else {
+                            BacktestExitReason.TIME_EXPIRY
+                        }
                         break
                     }
                 }
 
-                val grossPnl = if (!isShort) {
-                    (exitPrice - execEntry) * qty
-                } else {
-                    (execEntry - exitPrice) * qty
-                }
-                val realizedCost = RiskManagementEngine.calculateRealizedTradeCost(
-                    isShort = isShort,
-                    entryPrice = execEntry,
-                    exitPrice = exitPrice,
-                    quantity = qty,
-                    contractMultiplier = 1.0,
-                    takerFeeRatePct = config.takerFeeRatePct,
-                    estimatedFundingCostPct = config.estimatedFundingCostPct,
-                    fundingRate = fundingRate,
-                    entryTimeMillis = fillCandle.openTime,
-                    exitTimeMillis = rawEntry[exitIdx].closeTime
-                )
-                val netPnl = grossPnl - realizedCost.totalCostUsd
+                val netPnl = realizedNetPnlUsd
                 val rMult = if (actualNetRiskDollar > 0.0) netPnl / actualNetRiskDollar else 0.0
 
                 equity = (equity + netPnl).coerceAtLeast(1.0)
@@ -311,10 +400,19 @@ object BacktestEngine {
 
                 val (trendRegime, volRegime) = classifyBarRegime(entrySlice)
                 val reportSnapshot = rawEval.explainableReport
+                val adaptiveSnapshot = rawEval.adaptiveReport ?: reportSnapshot?.adaptiveReport
                 val setupCat = reportSnapshot?.patternReport?.primaryConfirmedPattern?.kind?.label
                     ?: reportSnapshot?.entryTriggerType?.label
                     ?: "Breakout / Structure"
                 val lRegime = reportSnapshot?.regimeReport?.regime ?: MarketRegime8.WEAK_TREND
+                val chosenStrategy = adaptiveSnapshot?.selectedStrategy ?: if (!isShort) {
+                    AdaptiveStrategyType.BULLISH_TREND_FOLLOWING
+                } else {
+                    AdaptiveStrategyType.BEARISH_TREND_FOLLOWING
+                }
+                val lifecycleStage = adaptiveSnapshot?.lifecycleReport?.stage ?: TrendLifecycleStage.ACTIVE_TREND
+                val isReversalTrade = chosenStrategy == AdaptiveStrategyType.BULLISH_REVERSAL ||
+                    chosenStrategy == AdaptiveStrategyType.BEARISH_REVERSAL
 
                 trades += BacktestTrade(
                     symbol = symbol,
@@ -335,13 +433,63 @@ object BacktestEngine {
                     volatilityRegime = volRegime,
                     split = split,
                     setupCategory = setupCat,
-                    layeredRegime = lRegime
+                    layeredRegime = lRegime,
+                    strategyType = chosenStrategy,
+                    lifecycleStage = lifecycleStage,
+                    holdBars = (exitIdx - (t + 1) + 1).coerceAtLeast(1),
+                    hitTp1Partial = hitTp1Partial,
+                    lateEntryFlag = adaptiveSnapshot?.lateEntryDetected == true,
+                    falseReversalFlag = isReversalTrade && netPnl <= 0.0
                 )
 
                 t = exitIdx + 1
                 continue
+            } else {
+                val rawPlan = rawEval.netTradePlan
+                val rawScore = rawEval.adaptiveReport?.strategyConfidence ?: rawEval.confluenceScore
+                if (rawPlan != null &&
+                    rawScore >= 75 &&
+                    (rawEval.finalOutcome == FinalSignalOutcome.WAIT ||
+                        rawEval.finalOutcome == FinalSignalOutcome.NO_TRADE) &&
+                    (missedCandidates.isEmpty() || t - missedCandidates.last().barIdx >= 6)
+                ) {
+                    missedCandidates += MissedSetupCandidate(
+                        barIdx = t,
+                        isShort = rawPlan.direction == HighAccuracyDecision.CONFIRMED_SHORT,
+                        entryPrice = rawPlan.entryPrice,
+                        stopLoss = rawPlan.stopLoss,
+                        tp1 = rawPlan.takeProfit1
+                    )
+                }
             }
             t++
+        }
+
+        // Evaluate missed valid setups deterministically post-loop without influencing execution
+        val maxHoldBarsApprox = (maxHoldMillis / effectiveEntryTf.durationMillis.coerceAtLeast(1L))
+            .toInt()
+            .coerceIn(4, 96)
+        var missedValidSetupCount = 0
+        for (mc in missedCandidates) {
+            val endBar = minOf(rawEntry.lastIndex, mc.barIdx + maxHoldBarsApprox)
+            var hitTp1First = false
+            for (k in (mc.barIdx + 1)..endBar) {
+                val bar = rawEntry[k]
+                if (!mc.isShort) {
+                    if (bar.low <= mc.stopLoss) break
+                    if (bar.high >= mc.tp1) {
+                        hitTp1First = true
+                        break
+                    }
+                } else {
+                    if (bar.high >= mc.stopLoss) break
+                    if (bar.low <= mc.tp1) {
+                        hitTp1First = true
+                        break
+                    }
+                }
+            }
+            if (hitTp1First) missedValidSetupCount++
         }
 
         val initialEq = config.accountEquityUsd.coerceAtLeast(100.0)
@@ -372,6 +520,48 @@ object BacktestEngine {
         val layeredRegimeStats = MarketRegime8.entries.map { r ->
             computeSegmentStats(r.label, trades.filter { it.layeredRegime == r })
         }
+        val strategyStats = AdaptiveStrategyType.entries.map { st ->
+            computeSegmentStats(st.label, trades.filter { it.strategyType == st })
+        }
+        val regimePerformanceReports = MarketRegime8.entries.map { r ->
+            val rTrades = trades.filter { it.layeredRegime == r }
+            buildRegimePerformanceReport(r, rTrades)
+        }
+
+        val avgHoldHours = if (trades.isNotEmpty()) {
+            trades.map { (it.exitTimeMillis - it.entryTimeMillis).coerceAtLeast(0L) / 3_600_000.0 }.average()
+        } else 0.0
+        val lateEntryCount = trades.count { it.lateEntryFlag }
+        val lateEntryRatePct = if (trades.isNotEmpty()) (lateEntryCount * 100.0) / trades.size else 0.0
+        val reversalTrades = trades.filter {
+            it.strategyType == AdaptiveStrategyType.BULLISH_REVERSAL ||
+                it.strategyType == AdaptiveStrategyType.BEARISH_REVERSAL
+        }
+        val falseReversalCount = trades.count { it.falseReversalFlag }
+        val falseReversalRatePct = if (reversalTrades.isNotEmpty()) {
+            (falseReversalCount * 100.0) / reversalTrades.size
+        } else 0.0
+        val missedDenom = trades.size + missedValidSetupCount
+        val missedValidSetupRatePct = if (missedDenom > 0) (missedValidSetupCount * 100.0) / missedDenom else 0.0
+
+        val qualityDiagnostics = BacktestQualityDiagnostics(
+            avgHoldHours = avgHoldHours,
+            lateEntryCount = lateEntryCount,
+            lateEntryRatePct = lateEntryRatePct,
+            falseReversalCount = falseReversalCount,
+            falseReversalRatePct = falseReversalRatePct,
+            missedValidSetupCount = missedValidSetupCount,
+            missedValidSetupRatePct = missedValidSetupRatePct,
+            partialTp1HitCount = partialTp1HitCount,
+            breakEvenMovedCount = breakEvenMovedCount,
+            trailingStopExitCount = trailingStopExitCount
+        )
+
+        val walkForwardFolds = buildWalkForwardFolds(
+            trades = trades,
+            entryCandles = rawEntry,
+            defaultThreshold = config.highAccuracyScoreThreshold
+        )
 
         val netProfitUsd = equity - initialEq
         val netProfitPct = (netProfitUsd / initialEq) * 100.0
@@ -401,8 +591,107 @@ object BacktestEngine {
             trades = trades,
             maxConsecutiveLosses = maxConsecLosses,
             setupCategoryStats = setupCategoryStats,
-            layeredRegimeStats = layeredRegimeStats
+            layeredRegimeStats = layeredRegimeStats,
+            strategyStats = strategyStats,
+            regimePerformanceReports = regimePerformanceReports,
+            qualityDiagnostics = qualityDiagnostics,
+            walkForwardFolds = walkForwardFolds
         )
+    }
+
+    private fun buildRegimePerformanceReport(
+        regime: MarketRegime8,
+        trades: List<BacktestTrade>
+    ): RegimePerformanceReport {
+        if (trades.isEmpty()) {
+            return RegimePerformanceReport(
+                regime = regime,
+                trades = 0,
+                winRatePct = 0.0,
+                profitFactor = 0.0,
+                expectancyR = 0.0,
+                avgRMultiple = 0.0,
+                netProfitUsd = 0.0,
+                maxDrawdownPct = 0.0,
+                avgHoldHours = 0.0,
+                lateEntryRatePct = 0.0,
+                falseReversalRatePct = 0.0
+            )
+        }
+        val seg = computeSegmentStats(regime.label, trades)
+        var simEq = 1000.0
+        var peakEq = 1000.0
+        var maxDdPct = 0.0
+        for (tr in trades) {
+            simEq = (simEq + tr.netPnlUsd).coerceAtLeast(1.0)
+            if (simEq > peakEq) peakEq = simEq
+            val dd = if (peakEq > 0.0) ((peakEq - simEq) / peakEq) * 100.0 else 0.0
+            if (dd > maxDdPct) maxDdPct = dd
+        }
+        val avgHoldH = trades.map { (it.exitTimeMillis - it.entryTimeMillis).coerceAtLeast(0L) / 3_600_000.0 }.average()
+        val lateRate = (trades.count { it.lateEntryFlag } * 100.0) / trades.size
+        val revTrades = trades.filter {
+            it.strategyType == AdaptiveStrategyType.BULLISH_REVERSAL ||
+                it.strategyType == AdaptiveStrategyType.BEARISH_REVERSAL
+        }
+        val falseRevRate = if (revTrades.isNotEmpty()) {
+            (trades.count { it.falseReversalFlag } * 100.0) / revTrades.size
+        } else 0.0
+        return RegimePerformanceReport(
+            regime = regime,
+            trades = seg.trades,
+            winRatePct = seg.winRatePct,
+            profitFactor = seg.profitFactor,
+            expectancyR = seg.expectancyR,
+            avgRMultiple = seg.avgRMultiple,
+            netProfitUsd = seg.netProfitUsd,
+            maxDrawdownPct = maxDdPct,
+            avgHoldHours = avgHoldH,
+            lateEntryRatePct = lateRate,
+            falseReversalRatePct = falseRevRate
+        )
+    }
+
+    private fun buildWalkForwardFolds(
+        trades: List<BacktestTrade>,
+        entryCandles: List<Candle>,
+        defaultThreshold: Int
+    ): List<WalkForwardFoldSummary> {
+        if (entryCandles.size <= ENTRY_WARMUP_BARS + 20) return emptyList()
+        val startMs = entryCandles[ENTRY_WARMUP_BARS].openTime
+        val endMs = entryCandles.last().closeTime
+        val spanMs = (endMs - startMs).coerceAtLeast(1L)
+        val foldSpecs = listOf(
+            Triple(0.00, 0.40, 0.60),
+            Triple(0.20, 0.60, 0.80),
+            Triple(0.40, 0.80, 1.00)
+        )
+        return foldSpecs.mapIndexed { idx, (trainStartFrac, splitFrac, oosEndFrac) ->
+            val trainStartMs = startMs + (spanMs * trainStartFrac).toLong()
+            val splitMs = startMs + (spanMs * splitFrac).toLong()
+            val oosEndMs = startMs + (spanMs * oosEndFrac).toLong()
+            val trainTrades = trades.filter { it.entryTimeMillis in trainStartMs until splitMs }
+            val oosTrades = trades.filter { it.entryTimeMillis in splitMs..oosEndMs }
+            val recommendedThreshold = listOf(75, 80, 85).maxByOrNull { th ->
+                val filtered = trainTrades.filter { it.confluenceScore >= th }
+                if (filtered.size >= 2) filtered.map { it.rMultiple }.average() else Double.NEGATIVE_INFINITY
+            }?.takeIf { th -> trainTrades.count { it.confluenceScore >= th } >= 2 } ?: defaultThreshold
+
+            val trainExp = if (trainTrades.isNotEmpty()) trainTrades.map { it.rMultiple }.average() else 0.0
+            val oosExp = if (oosTrades.isNotEmpty()) oosTrades.map { it.rMultiple }.average() else 0.0
+            val oosWr = if (oosTrades.isNotEmpty()) {
+                (oosTrades.count { it.netPnlUsd > 0.0 } * 100.0) / oosTrades.size
+            } else 0.0
+            WalkForwardFoldSummary(
+                foldIndex = idx + 1,
+                trainTrades = trainTrades.size,
+                oosTrades = oosTrades.size,
+                trainExpectancyR = trainExp,
+                oosExpectancyR = oosExp,
+                oosWinRatePct = oosWr,
+                recommendedThreshold = recommendedThreshold
+            )
+        }
     }
 
     fun runMultiSymbol(

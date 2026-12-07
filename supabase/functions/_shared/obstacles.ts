@@ -1,5 +1,7 @@
 import type { PriceActionSetup, StructuralLevel } from "./priceAction.ts";
 import type { NetTradePlan } from "./risk.ts";
+import { AdaptiveStrategyType, TrendLifecycleStage } from "./adaptiveModels.ts";
+import type { MarketRegime8 } from "./regime.ts";
 
 export const ObstacleCategory = {
     STRONG_OBSTACLE: "STRONG_OBSTACLE",
@@ -8,6 +10,13 @@ export const ObstacleCategory = {
     NO_SIGNIFICANT_OBSTACLE: "NO_SIGNIFICANT_OBSTACLE"
 } as const;
 export type ObstacleCategory = (typeof ObstacleCategory)[keyof typeof ObstacleCategory];
+
+export const ObstacleDecision = {
+    PASS: "PASS",
+    WAIT: "WAIT",
+    REJECT: "REJECT"
+} as const;
+export type ObstacleDecision = (typeof ObstacleDecision)[keyof typeof ObstacleDecision];
 
 export interface StructuralObstacleAssessment {
     category: ObstacleCategory;
@@ -19,7 +28,9 @@ export interface StructuralObstacleAssessment {
     tp1SpacePct: number | null;
     obstacleNetRr: number | null;
     passed: boolean;
+    decision: ObstacleDecision;
     reason: string;
+    strategyContextNote?: string | null;
 }
 
 interface CandidateEvaluation {
@@ -125,7 +136,10 @@ export function assessStructuralObstacles(
     atrSlMultiplier = 1.5,
     takerFeeRatePct = 0.05,
     slippagePct = 0.03,
-    estimatedFundingCostPct = 0.01
+    estimatedFundingCostPct = 0.01,
+    selectedStrategy: AdaptiveStrategyType | null = null,
+    regime: MarketRegime8 | null = null,
+    lifecycleStage: TrendLifecycleStage | null = null
 ): StructuralObstacleAssessment {
     const entryPrice = candidatePlan?.entryPrice ?? entryClosePrice;
     const safeAtr = Math.max(atr14, entryPrice * 0.001);
@@ -188,6 +202,8 @@ export function assessStructuralObstacles(
         }
     });
 
+    const strategyTag = selectedStrategy ?? "General";
+
     if (mergedPairs.length === 0) {
         return {
             category: ObstacleCategory.NO_SIGNIFICANT_OBSTACLE,
@@ -199,7 +215,9 @@ export function assessStructuralObstacles(
             tp1SpacePct: null,
             obstacleNetRr: null,
             passed: true,
-            reason: `No active opposing S&R obstacle within ${(corridorMaxGap / safeAtr).toFixed(2)}x ATR corridor`
+            decision: ObstacleDecision.PASS,
+            reason: `No active opposing S&R obstacle within ${(corridorMaxGap / safeAtr).toFixed(2)}x ATR corridor`,
+            strategyContextNote: `${strategyTag} cleared: open structural corridor`
         };
     }
 
@@ -220,7 +238,9 @@ export function assessStructuralObstacles(
             tp1SpacePct: farthest.tp1SpaceRatio * 100.0,
             obstacleNetRr: farthest.obstacleNetRr,
             passed: true,
-            reason: `Nearest opposing level @ ${farthest.level.price.toFixed(4)} sits ${farthest.distanceAtr.toFixed(2)}x ATR (${(farthest.tp1SpaceRatio * 100).toFixed(0)}% TP1, ${farthest.obstacleNetRr.toFixed(2)}R net)`
+            decision: ObstacleDecision.PASS,
+            reason: `Nearest opposing level @ ${farthest.level.price.toFixed(4)} sits ${farthest.distanceAtr.toFixed(2)}x ATR (${(farthest.tp1SpaceRatio * 100).toFixed(0)}% TP1, ${farthest.obstacleNetRr.toFixed(2)}R net)`,
+            strategyContextNote: `${strategyTag} cleared: sufficient runway before opposing structure`
         };
     }
 
@@ -233,33 +253,88 @@ export function assessStructuralObstacles(
     });
     const primary = activeThreats[0];
 
-    let passed = true;
+    const isReversalOrRange = selectedStrategy === AdaptiveStrategyType.BULLISH_REVERSAL ||
+        selectedStrategy === AdaptiveStrategyType.BEARISH_REVERSAL ||
+        selectedStrategy === AdaptiveStrategyType.RANGE_MARKET;
+    const isBreakout = selectedStrategy === AdaptiveStrategyType.VOLATILITY_COMPRESSION_BREAKOUT;
+    const isContinuation = selectedStrategy === AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
+        selectedStrategy === AdaptiveStrategyType.BEARISH_TREND_FOLLOWING;
+
+    let decision: ObstacleDecision = ObstacleDecision.PASS;
     let reason = "";
+    let strategyContextNote = `${strategyTag}: cleared`;
     const tp1Pct = primary.tp1SpaceRatio * 100.0;
     const htfTag = primary.htfConfluence.length === 0 ? "Entry TF" : primary.htfConfluence.join("/");
 
     if (primary.category === ObstacleCategory.STRONG_OBSTACLE) {
         const requiredNetRr = Math.max(1.15, 0.85 * minNetRr);
-        passed = primary.distanceAtr >= 1.15 && primary.tp1SpaceRatio >= 0.95 && primary.obstacleNetRr >= requiredNetRr;
-        reason = passed
+        const clearedStrong = primary.distanceAtr >= 1.15 &&
+            primary.tp1SpaceRatio >= 0.95 &&
+            primary.obstacleNetRr >= requiredNetRr;
+        const waitBreakoutClearance = !clearedStrong &&
+            selectedStrategy !== null &&
+            primary.obstacleNetRr >= 0.90 &&
+            primary.distanceAtr >= 0.75 &&
+            (isBreakout || isReversalOrRange || (isContinuation && lifecycleStage !== TrendLifecycleStage.EXHAUSTED_TREND));
+
+        decision = clearedStrong
+            ? ObstacleDecision.PASS
+            : waitBreakoutClearance
+            ? ObstacleDecision.WAIT
+            : ObstacleDecision.REJECT;
+        reason = decision === ObstacleDecision.PASS
             ? `STRONG OBSTACLE @ ${primary.level.price.toFixed(4)} cleared (${primary.distanceAtr.toFixed(2)}x ATR)`
+            : decision === ObstacleDecision.WAIT
+            ? `WAIT: STRONG OBSTACLE @ ${primary.level.price.toFixed(4)} (${primary.distanceAtr.toFixed(2)}x ATR, ${primary.obstacleNetRr.toFixed(2)}R net). Await confirmed breakout close or pullback before entry.`
             : `STRONG OBSTACLE @ ${primary.level.price.toFixed(4)} (S=${primary.wallStrengthScore}/100, ${htfTag}): ${primary.distanceAtr.toFixed(2)}x ATR, ${tp1Pct.toFixed(0)}% TP1 space, ${primary.obstacleNetRr.toFixed(2)}R net`;
+        strategyContextNote = decision === ObstacleDecision.PASS
+            ? `${strategyTag}: HTF wall beyond TP1 clearance threshold`
+            : decision === ObstacleDecision.WAIT
+            ? `${strategyTag} paused pending breakout/pullback past ${primary.level.price.toFixed(4)}`
+            : `${strategyTag} blocked: direct collision with HTF strong obstacle`;
     } else if (primary.category === ObstacleCategory.MODERATE_OBSTACLE) {
-        passed = (primary.tp1SpaceRatio >= 0.80 || primary.distanceAtr >= 0.65) && primary.obstacleNetRr >= 1.05;
-        reason = passed
+        const reversalOrRangeCleared = isReversalOrRange &&
+            (primary.tp1SpaceRatio >= 0.72 || primary.distanceAtr >= 0.55) &&
+            primary.obstacleNetRr >= 1.05;
+        const standardCleared = (primary.tp1SpaceRatio >= 0.80 || primary.distanceAtr >= 0.65) &&
+            primary.obstacleNetRr >= 1.05;
+        const clearedMod = standardCleared || reversalOrRangeCleared;
+        const severeImmediateChoke = primary.obstacleNetRr < 0.70 && primary.distanceAtr < 0.40 && !isBreakout;
+
+        decision = clearedMod
+            ? ObstacleDecision.PASS
+            : (selectedStrategy !== null && !severeImmediateChoke)
+            ? ObstacleDecision.WAIT
+            : ObstacleDecision.REJECT;
+        reason = decision === ObstacleDecision.PASS
             ? `MODERATE OBSTACLE @ ${primary.level.price.toFixed(4)} passed clearance (${primary.obstacleNetRr.toFixed(2)}R net)`
+            : decision === ObstacleDecision.WAIT
+            ? `WAIT: MODERATE OBSTACLE @ ${primary.level.price.toFixed(4)} (${tp1Pct.toFixed(0)}% TP1, ${primary.obstacleNetRr.toFixed(2)}R net). Wait for breakout close or pullback restoring >= ${minNetRr.toFixed(1)}R.`
             : `MODERATE OBSTACLE @ ${primary.level.price.toFixed(4)} (S=${primary.wallStrengthScore}/100): ${tp1Pct.toFixed(0)}% TP1 space, ${primary.obstacleNetRr.toFixed(2)}R net (< 1.05R min)`;
+        strategyContextNote = decision === ObstacleDecision.PASS
+            ? `${strategyTag} cleared moderate level (${regime ?? "regime"} runway ok)`
+            : decision === ObstacleDecision.WAIT
+            ? `${strategyTag} waiting for breakout or pullback away from ${primary.level.price.toFixed(4)}`
+            : `${strategyTag} blocked: reward before moderate obstacle severely choked`;
     } else if (primary.category === ObstacleCategory.WEAK_OBSTACLE) {
         const microChoke = primary.distanceAtr < 0.25 &&
             primary.tp1SpaceRatio < 0.50 &&
             primary.obstacleNetRr < 0.80 &&
             entryVolumeRatio < 1.15;
-        passed = !microChoke;
-        reason = passed
+        decision = !microChoke
+            ? ObstacleDecision.PASS
+            : isBreakout
+            ? ObstacleDecision.WAIT
+            : ObstacleDecision.REJECT;
+        reason = decision === ObstacleDecision.PASS
             ? `WEAK OBSTACLE @ ${primary.level.price.toFixed(4)} cleared (${primary.distanceAtr.toFixed(2)}x ATR)`
+            : decision === ObstacleDecision.WAIT
+            ? `WAIT: Weak cap @ ${primary.level.price.toFixed(4)} requires volume expansion (>= 1.25x) breakout close`
             : `Immediate WEAK OBSTACLE cap @ ${primary.level.price.toFixed(4)} (<0.25x ATR & <0.80R net)`;
+        strategyContextNote = `${strategyTag}: minor S&R reaction level (${decision})`;
     }
 
+    const passed = decision === ObstacleDecision.PASS;
     return {
         category: primary.category,
         obstaclePrice: primary.level.price,
@@ -270,6 +345,8 @@ export function assessStructuralObstacles(
         tp1SpacePct: tp1Pct,
         obstacleNetRr: primary.obstacleNetRr,
         passed,
-        reason
+        decision,
+        reason,
+        strategyContextNote
     };
 }

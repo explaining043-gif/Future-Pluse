@@ -1,6 +1,6 @@
 import type { InstitutionalMarketSnapshot } from "./institutionalGeminiSchemas.ts";
 
-export const INSTITUTIONAL_PROMPT_VERSION = "inst-gemini-v1.0";
+export const INSTITUTIONAL_PROMPT_VERSION = "inst-gemini-v1.1";
 
 export const INSTITUTIONAL_GEMINI_RESPONSE_SCHEMA = {
     type: "OBJECT",
@@ -169,7 +169,7 @@ export function buildInstitutionalGeminiPrompt(snapshot: InstitutionalMarketSnap
         "- Require multiple agreeing factors before declaring EXHAUSTED_TREND or CONFIRMED_REVERSAL.",
         "ANALYTICAL CHECKLIST:",
         "1. Market Context: Synthesize 1D macro, 4H structure, 1H trend/momentum, 15m execution, volatility, volume, and BTC context if present.",
-        "2. Trend Lifecycle: Classify EARLY_TREND, DEVELOPING_TREND, MATURE_TREND, EXHAUSTED_TREND, REVERSAL_WARNING, REVERSAL_CONFIRMED, or RANGE_OR_UNCLEAR.",
+        "2. Trend Lifecycle & Adaptive Strategy: Evaluate lifecycleStage (EARLY_TREND..EXHAUSTED_TREND..REVERSAL_NEW_TREND), reversalState, and adaptiveIntelligence.selectedStrategy. Never approve continuation when trend exhaustion or opposing structural invalidation is active; confirm reversal setups require HTF exhaustion + CHoCH/sweep shift + closed-bar trigger.",
         "3. Institutional Liquidity & SMC: Assess sweeps, failed breakouts, order blocks, FVG, VWAP, OI/funding without inventing order flow.",
         "4. Elliott Wave: Interpret primary vs alternative wave counts & respect mathematical invalidation.",
         "5. Smart Entry & Late-Entry Protection: Check ATR distance from EMA21, obstacles/S&R room, pullback/retest validity.",

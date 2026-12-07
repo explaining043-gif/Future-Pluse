@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.ExplainableAnalysisReport
 import com.example.model.FinalSignalOutcome
 import com.example.model.MarketZoneType
+import com.example.model.SignalBlockCategory
 import com.example.model.ZoneDirection
 import com.example.ui.theme.BearCrimson
 import com.example.ui.theme.BinanceGold
@@ -101,12 +102,14 @@ fun ExplainableAnalysisCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = "9-Layer Quantitative Report",
+                            text = "Adaptive Trend & Quantitative Report",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary
                         )
                         Text(
-                            text = "${report.regimeReport.regime.label} • ${report.scoreBreakdown.tier.label}",
+                            text = report.adaptiveReport?.let {
+                                "${it.selectedStrategy.code}. ${it.selectedStrategy.label} • ${it.lifecycleReport.stage.label}"
+                            } ?: "${report.regimeReport.regime.label} • ${report.scoreBreakdown.tier.label}",
                             style = MonoCaption,
                             color = TextSecondary
                         )
@@ -132,16 +135,28 @@ fun ExplainableAnalysisCard(
                     modifier = Modifier.padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 1. Market Regime & Permitted Strategies
-                    ReportSectionTile(title = "1. Market Regime & Strategy Permissions", accent = InfoCyan) {
+                    // 1. Market Regime, Lifecycle & Adaptive Strategy
+                    ReportSectionTile(title = "1. Market Regime, Lifecycle & Adaptive Strategy", accent = InfoCyan) {
                         Text(report.regimeReport.summary, style = MonoCaption, color = TextPrimary)
+                        report.adaptiveReport?.let { adaptive ->
+                            Text(
+                                text = "Selected: ${adaptive.selectedStrategy.code}. ${adaptive.selectedStrategy.label} • Lifecycle: ${adaptive.lifecycleReport.stage.label} (Exh ${adaptive.lifecycleReport.exhaustionScore}/100)",
+                                style = MonoCaption,
+                                color = BullEmerald
+                            )
+                            Text(
+                                text = "Adaptive MTF: ${adaptive.mtfAssessment.mode.label} (${adaptive.mtfAssessment.alignmentScore}%) — ${adaptive.mtfAssessment.explanation}",
+                                style = MonoCaption,
+                                color = TextSecondary
+                            )
+                        }
                         Text(
                             text = "Guidance: ${report.regimeReport.regime.strategyGuidance}",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
                         Text(
-                            text = "Permitted: ${report.regimeReport.permittedStrategies.joinToString(", ") { it.name.lowercase().replace('_', ' ') }.ifBlank { "None" }}",
+                            text = "Permitted: ${(report.regimeReport.contextualStrategies.ifEmpty { report.regimeReport.permittedStrategies }).joinToString(", ") { it.name.lowercase().replace('_', ' ') }.ifBlank { "None" }}",
                             style = MonoCaption,
                             color = BullEmerald
                         )
@@ -224,9 +239,17 @@ fun ExplainableAnalysisCard(
                         Text(m.antiDoubleCountNote, style = MonoCaption, color = TextMuted)
                     }
 
-                    // 7 & 8. Entry Trigger, 10 Setup Criteria & 8-Category Weighted Score
-                    ReportSectionTile(title = "7–8. Entry Trigger & Weighted Score (${report.scoreBreakdown.finalScore}/100)", accent = BinanceGold) {
+                    // 7 & 8. Entry Trigger, Dynamic Weighting & Adaptive Score
+                    ReportSectionTile(title = "7–8. Entry Trigger & Adaptive Score (${report.scoreBreakdown.finalScore}/100)", accent = BinanceGold) {
                         Text("Trigger: ${report.entryTriggerType.label} — ${report.entryTriggerDetail}", style = MonoCaption, color = InfoCyan)
+                        report.adaptiveReport?.let { adaptive ->
+                            Text(
+                                text = "Dynamic Strategy Score (${adaptive.selectedStrategy.code}): ${adaptive.weightProfile.normalizedScore}/100" +
+                                    (if (adaptive.lateEntryDetected) " • Late Entry Warning" else ""),
+                                style = MonoCaption,
+                                color = if (adaptive.lateEntryDetected) BearCrimson else BullEmerald
+                            )
+                        }
                         Spacer(modifier = Modifier.height(2.dp))
                         report.scoreBreakdown.categories.forEach { cat ->
                             Row(
@@ -243,13 +266,42 @@ fun ExplainableAnalysisCard(
                                 Text("Penalty -${p.pointsDeducted} [${p.code}]: ${p.reason}", style = MonoCaption, color = BinanceGold)
                             }
                         }
-                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.4f))
-                        report.setupCriteria.forEach { c ->
+                        report.adaptiveReport?.let { adaptive ->
+                            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.4f))
                             Text(
-                                text = "${if (c.passed) "✓" else "✕"} ${c.index}. ${c.criterion}: ${c.detail}",
+                                text = "Lifecycle: ${adaptive.lifecycleReport.stage.label} • Exh ${adaptive.lifecycleReport.exhaustionScore}/100 • Ext ${String.format(Locale.US, "%+.2f", adaptive.lifecycleReport.extensionAtr)}x ATR",
                                 style = MonoCaption,
-                                color = if (c.passed) BullEmerald else BearCrimson
+                                color = if (adaptive.lifecycleReport.blocksNewContinuation) BinanceGold else InfoCyan
                             )
+                            Text(
+                                text = "MTF Roles (${adaptive.mtfAssessment.mode.label} ${adaptive.mtfAssessment.alignmentScore}%): ${adaptive.mtfAssessment.explanation}",
+                                style = MonoCaption,
+                                color = when {
+                                    adaptive.mtfAssessment.conflictBlocksStrategy -> BearCrimson
+                                    adaptive.mtfAssessment.requiresWait -> InfoCyan
+                                    else -> BullEmerald
+                                }
+                            )
+                            if (adaptive.blockReasons.isEmpty()) {
+                                Text(
+                                    text = "Adaptive Strategy & Safety Validation: All strategy & hard safety checks passed",
+                                    style = MonoCaption,
+                                    color = BullEmerald
+                                )
+                            } else {
+                                adaptive.blockReasons.take(4).forEach { block ->
+                                    val blockColor = when (block.category) {
+                                        SignalBlockCategory.HARD_SAFETY_GATE -> BearCrimson
+                                        SignalBlockCategory.STRATEGY_CONFIRMATION_GATE -> BinanceGold
+                                        SignalBlockCategory.QUALITY_CONTROL -> InfoCyan
+                                    }
+                                    Text(
+                                        text = "[${block.category.label}] ${block.message}",
+                                        style = MonoCaption,
+                                        color = blockColor
+                                    )
+                                }
+                            }
                         }
                     }
 

@@ -64,7 +64,14 @@ data class MarketRegimeReport(
     val volumeRatio: Double,
     val permittedStrategies: Set<StrategyPermission>,
     val blockedStrategies: Set<StrategyPermission>,
-    val summary: String
+    val summary: String,
+    val directionalBias: DirectionalBias = DirectionalBias.NEUTRAL,
+    val volatilityCondition: VolatilityCondition = VolatilityCondition.NORMAL,
+    val trendStrength: Int = 0,
+    val evidence: List<String> = emptyList(),
+    val classificationReason: String = summary,
+    val hysteresisApplied: Boolean = false,
+    val contextualStrategies: Set<StrategyPermission> = permittedStrategies
 )
 
 // ==================== LAYER 2: MULTI-TIMEFRAME MARKET STRUCTURE ====================
@@ -454,7 +461,8 @@ data class ExplainableAnalysisReport(
     val calibratedWinProbabilityPct: Int?,
     val calibrationSampleCount: Int,
     val calibrationNote: String,
-    val uncertaintyDisclosure: String
+    val uncertaintyDisclosure: String,
+    val adaptiveReport: AdaptiveDecisionReport? = null
 )
 
 data class MultiSymbolBacktestReport(

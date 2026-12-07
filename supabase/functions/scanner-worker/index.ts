@@ -560,7 +560,7 @@ Deno.serve(async (req) => {
                 }
             }
 
-            // Persist confirmed signals ONLY if deterministic 10-gate checks pass AND Gemini (when active) did not WAIT/REJECT
+            // Persist confirmed signals ONLY if Adaptive + Hard Safety checks pass AND Gemini (when active) did not WAIT/REJECT
             if (analysis.allGatesPassed && analysis.decision !== "NO_TRADE") {
                 if (aiRanCleanly && review && review.decisionValidation.finalDecision !== "TRADE") {
                     aiVetoedCount++;
@@ -606,7 +606,8 @@ Deno.serve(async (req) => {
                         score_summary: analysis.scoreSummary,
                         timeframe_summary: {
                             summary: analysis.timeframeSummary,
-                            snapshots: analysis.tfSnapshots
+                            snapshots: analysis.tfSnapshots,
+                            adaptive: analysis.institutionalContext?.adaptiveIntelligence ?? null
                         },
                         elliott_wave_summary: analysis.elliottWaveSummary ?? null,
                         elliott_ai_insight: elliottAiInsight,
@@ -695,9 +696,18 @@ Deno.serve(async (req) => {
         for (const item of analyzedBatch) {
             const { symbol: sym, analysis } = item;
             const review = aiReviewsBySymbol.get(sym) ?? null;
-            if (analysis.entryZoneLow && analysis.entryZoneHigh && analysis.decision !== "NO_TRADE") {
-                const isLong = analysis.decision.includes("LONG");
-                const dir = isLong ? "LONG" : "SHORT";
+            const adaptiveMonitorEligible =
+                (analysis.decision !== "NO_TRADE") ||
+                (analysis.finalOutcome === "WAIT" && Boolean(analysis.adaptiveReport));
+            if (analysis.entryZoneLow && analysis.entryZoneHigh && adaptiveMonitorEligible) {
+                const isShortDir = analysis.decision === "CONFIRMED_SHORT" ||
+                    (analysis.decision === "NO_TRADE" && analysis.adaptiveReport?.candidateDirection === "CONFIRMED_SHORT");
+                const dir = isShortDir ? "SHORT" : "LONG";
+                const waitConds = analysis.waitCondition ? [analysis.waitCondition] : [
+                    "15m closed candle holding zone",
+                    "No opposing liquidity sweep",
+                    "RSI & structure confirmation"
+                ];
                 entrySetupInserts.push({
                     forecast_id: `forecast_${sym}_${analysis.candleConfirmationTime}`,
                     symbol: sym,
@@ -711,13 +721,9 @@ Deno.serve(async (req) => {
                     tp3: analysis.tp3,
                     expected_risk_reward: analysis.netRrTp1 ?? 1.8,
                     invalidation_price: analysis.stopLoss,
-                    confirmation_conditions: [
-                        "15m closed candle holding zone",
-                        "No opposing liquidity sweep",
-                        "RSI & structure confirmation"
-                    ],
+                    confirmation_conditions: waitConds,
                     setup_status: "WATCHING_ZONE",
-                    status_reason: review?.summary?.reasoning ?? "Predictive zone identified; monitoring for touch",
+                    status_reason: analysis.waitCondition ?? review?.summary?.reasoning ?? "Predictive zone identified; monitoring for touch",
                     expires_at_ms: analysis.candleConfirmationTime + 4 * 60 * 60 * 1000,
                     setup_payload_json: {
                         symbol: sym,
@@ -730,12 +736,13 @@ Deno.serve(async (req) => {
                         tp2: analysis.tp2,
                         tp3: analysis.tp3,
                         expectedRiskReward: analysis.netRrTp1 ?? 1.8,
-                        confirmationConditions: ["15m closed candle in zone"],
+                        confirmationConditions: waitConds,
                         invalidationPrice: analysis.stopLoss,
                         expiresAtMs: analysis.candleConfirmationTime + 4 * 60 * 60 * 1000,
                         supportingEvidence: review?.summary?.reason_codes ?? [],
-                        opposingEvidence: [],
-                        setupStatus: "WATCHING_ZONE"
+                        opposingEvidence: analysis.adaptiveReport?.blockReasons.map((b) => b.code) ?? [],
+                        setupStatus: "WATCHING_ZONE",
+                        adaptive: analysis.institutionalContext?.adaptiveIntelligence ?? null
                     }
                 });
             }

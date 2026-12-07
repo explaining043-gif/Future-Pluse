@@ -1,4 +1,5 @@
 import {
+    type AdxPoint,
     type Candle,
     computeAdx,
     computeAtr,
@@ -34,9 +35,23 @@ import { classifyMarketRegime, type MarketRegimeReport } from "./regime.ts";
 import { buildLayeredTradePlan, type NetTradePlan } from "./risk.ts";
 import {
     evaluateSetupScoring,
+    FinalSignalOutcome,
+    resolveEntryTrigger,
     type LayeredScoreBreakdown,
     type MtfStructureSummaryInput
 } from "./scoring.ts";
+import {
+    ADAPTIVE_STRATEGY_META,
+    AdaptiveStrategyType,
+    ReversalProgressionState,
+    TrendLifecycleStage,
+    type AdaptiveDecisionReport,
+    type TrendLifecycleReport
+} from "./adaptiveModels.ts";
+import { analyzeTrendLifecycle, isStructuralOrSignificantSweepPool, type PreviousReversalStateRecord } from "./trendLifecycle.ts";
+import { finalizeDecisionReport, selectStrategyAndAssess } from "./adaptiveStrategy.ts";
+import type { MtfStatusLite } from "./adaptiveMtf.ts";
+import type { MomentumVolumeSnapshot } from "./dynamicWeighting.ts";
 import { validateMarketData, type DataValidationResult, type TimeframeCode } from "./validator.ts";
 import {
     analyzePriceAction,
@@ -48,7 +63,7 @@ import {
 import { analyzeVwap } from "./vwap.ts";
 import { analyzeFibonacci } from "./fibonacci.ts";
 import { detectFailedBreakouts } from "./failedBreakout.ts";
-import { assessStructuralObstacles, type StructuralObstacleAssessment } from "./obstacles.ts";
+import { assessStructuralObstacles, ObstacleDecision, type StructuralObstacleAssessment } from "./obstacles.ts";
 import { analyzeSmartEntryTiming, SmartEntryTimingState, type SmartEntryTimingAnalysis } from "./smartEntry.ts";
 import { analyzeOrderFlow } from "./orderFlow.ts";
 import { analyzeOpenInterest } from "./openInterest.ts";
@@ -94,6 +109,9 @@ export interface TfCachedPayload {
     priceAction: PriceActionSetup;
     causalStructure?: CausalStructureResult;
     waveSnapshot?: MtfWaveSnapshot;
+    regimeReport?: MarketRegimeReport;
+    liquidity?: LiquidityAnalysis;
+    lifecycleReport?: TrendLifecycleReport;
 }
 
 export type HtfEvaluationSource =
@@ -104,6 +122,8 @@ export interface CloudAnalysisResult {
     symbol: string;
     timeframe: string;
     decision: "CONFIRMED_LONG" | "CONFIRMED_SHORT" | "NO_TRADE";
+    finalOutcome: FinalSignalOutcome;
+    waitCondition: string | null;
     confluenceScore: number;
     signalQuality: "ELITE" | "HIGH" | "MODERATE" | "LOW" | "NONE";
     entryPrice: number;
@@ -127,6 +147,7 @@ export interface CloudAnalysisResult {
     trendReversal?: TrendReversalAnalysis;
     elliottWave?: ElliottWaveAnalysis;
     elliottWaveSummary?: CloudElliottWaveSummary;
+    adaptiveReport?: AdaptiveDecisionReport;
     institutionalContext?: InstitutionalContextMetrics;
     entryZoneLow: number | null;
     entryZoneHigh: number | null;
@@ -145,6 +166,7 @@ interface AnalyzedTimeframeFull {
     zoneReport: ZoneLiquidityReport;
     patternReport: PatternDetectionReport;
     regimeReport: MarketRegimeReport;
+    lifecycleReport: TrendLifecycleReport;
     priceAction: PriceActionSetup;
     waveSnapshot?: MtfWaveSnapshot;
     rsiDivergence: RsiDivergenceType;
@@ -155,6 +177,12 @@ interface AnalyzedTimeframeFull {
     ema21Val: number;
     ema50Val: number;
     ema200Val: number | null;
+    ema20Series: (number | null)[];
+    ema50Series: (number | null)[];
+    atr14Series: (number | null)[];
+    rsi14Series: (number | null)[];
+    macdHistSeries: (number | null)[];
+    adxSeries: (AdxPoint | null)[];
     volumeSma20: (number | null)[];
     volumeSmaLast: number | null;
 }
@@ -286,6 +314,29 @@ export function analyzeSingleTimeframe(
 
     // RSI Divergence
     const rsiDivergence = detectSwingRsiDivergence(candles, rsi, atr);
+    const rsiDivNumeric = rsiDivergence === RsiDivergenceType.BULLISH ? 12
+        : rsiDivergence === RsiDivergenceType.BEARISH ? -12
+        : 0;
+
+    // Trend Lifecycle per TF (causal on closed candles)
+    const lifecycleReport = analyzeTrendLifecycle({
+        closedCandles: candles,
+        ema20,
+        ema50,
+        atr14: atr,
+        rsi14: rsi,
+        macdHist: macd.macdHist,
+        volumeSma20: volSma,
+        adxSeries: adx,
+        regimeReport,
+        marketStructure: msResult.analysis,
+        liquidity,
+        failedBreakout: null,
+        trendReversal: null,
+        rsiDivergence: rsiDivNumeric,
+        previousReversalState: null,
+        evalIndex: lastIdx
+    });
 
     // Trend determination (exact 5-level match to HighAccuracySignalEngine.analyzeTimeframe lines 928-942)
     let trendBias: TrendBiasLevel = "NEUTRAL";
@@ -347,6 +398,7 @@ export function analyzeSingleTimeframe(
         zoneReport,
         patternReport,
         regimeReport,
+        lifecycleReport,
         priceAction,
         waveSnapshot,
         rsiDivergence,
@@ -357,6 +409,12 @@ export function analyzeSingleTimeframe(
         ema21Val: curEma21,
         ema50Val: curEma50,
         ema200Val: curEma200,
+        ema20Series: ema20,
+        ema50Series: ema50,
+        atr14Series: atr,
+        rsi14Series: rsi,
+        macdHistSeries: macd.macdHist,
+        adxSeries: adx,
         volumeSma20: volSma,
         volumeSmaLast: volSma[lastIdx] ?? null
     };
@@ -507,7 +565,8 @@ export function evaluateCloudSymbolWithCache(
     nowMillis = Date.now(),
     allowStaleHistorical = false,
     openInterest: number | null = null,
-    feedSource: "BINANCE_FUTURES" | "BINANCE_VISION_MIRROR" = "BINANCE_FUTURES"
+    feedSource: "BINANCE_FUTURES" | "BINANCE_VISION_MIRROR" = "BINANCE_FUTURES",
+    previousReversalState: PreviousReversalStateRecord | null = null
 ): CloudAnalysisResult {
     const cleanSymbol = symbol.trim().toUpperCase();
     const isSpotFallback = feedSource === "BINANCE_VISION_MIRROR";
@@ -517,6 +576,8 @@ export function evaluateCloudSymbolWithCache(
     const htfSnapshots: Partial<Record<"1h" | "4h" | "1d", TimeframeAnalysisSnapshot>> = {};
     const htfPriceActions: Partial<Record<"1h" | "4h" | "1d", PriceActionSetup>> = {};
     const htfCausalStructures: Partial<Record<"1h" | "4h" | "1d", CausalStructureResult>> = {};
+    const htfLiquidities: Partial<Record<"1h" | "4h" | "1d", LiquidityAnalysis>> = {};
+    const htfLifecycles: Partial<Record<"1h" | "4h" | "1d", TrendLifecycleReport>> = {};
     const htfWaveSnapshots: Record<string, MtfWaveSnapshot> = {};
     const htfClosedCandles: Partial<Record<"1h" | "4h" | "1d", Candle[]>> = {};
     const freshCachePayloads: Record<string, TfCachedPayload> = {};
@@ -539,6 +600,8 @@ export function evaluateCloudSymbolWithCache(
             htfSnapshots[tf] = src.payload.snapshot;
             htfPriceActions[tf] = src.payload.priceAction;
             htfCausalStructures[tf] = src.payload.causalStructure ?? buildFallbackCausalStructure(src.payload.priceAction);
+            if (src.payload.liquidity) htfLiquidities[tf] = src.payload.liquidity;
+            if (src.payload.lifecycleReport) htfLifecycles[tf] = src.payload.lifecycleReport;
             if (src.payload.waveSnapshot) htfWaveSnapshots[tf] = src.payload.waveSnapshot;
             freshCachePayloads[tf] = src.payload;
         } else {
@@ -550,12 +613,17 @@ export function evaluateCloudSymbolWithCache(
                 htfSnapshots[tf] = analyzed.snapshot;
                 htfPriceActions[tf] = analyzed.priceAction;
                 htfCausalStructures[tf] = analyzed.causalStructure;
+                htfLiquidities[tf] = analyzed.liquidity;
+                htfLifecycles[tf] = analyzed.lifecycleReport;
                 if (analyzed.waveSnapshot) htfWaveSnapshots[tf] = analyzed.waveSnapshot;
                 freshCachePayloads[tf] = {
                     snapshot: analyzed.snapshot,
                     priceAction: analyzed.priceAction,
                     causalStructure: analyzed.causalStructure,
-                    waveSnapshot: analyzed.waveSnapshot
+                    waveSnapshot: analyzed.waveSnapshot,
+                    regimeReport: analyzed.regimeReport,
+                    liquidity: analyzed.liquidity,
+                    lifecycleReport: analyzed.lifecycleReport
                 };
             }
         }
@@ -572,6 +640,8 @@ export function evaluateCloudSymbolWithCache(
             symbol: cleanSymbol,
             timeframe: "15m",
             decision: "NO_TRADE",
+            finalOutcome: isSpotFallback ? FinalSignalOutcome.NO_TRADE : FinalSignalOutcome.DATA_UNAVAILABLE,
+            waitCondition: null,
             confluenceScore: 0,
             signalQuality: "NONE",
             entryPrice: closedEntryCandles[closedEntryCandles.length - 1]?.close ?? 0,
@@ -609,7 +679,10 @@ export function evaluateCloudSymbolWithCache(
         snapshot: a15m.snapshot,
         priceAction: a15m.priceAction,
         causalStructure: a15m.causalStructure,
-        waveSnapshot: a15m.waveSnapshot
+        waveSnapshot: a15m.waveSnapshot,
+        regimeReport: a15m.regimeReport,
+        liquidity: a15m.liquidity,
+        lifecycleReport: a15m.lifecycleReport
     };
 
     const tfSnapshots: Record<string, TimeframeAnalysisSnapshot> = {};
@@ -628,40 +701,16 @@ export function evaluateCloudSymbolWithCache(
     const bullishMtf = s4h !== null && s1h !== null && isBullishBias(s4h.trendBias) && isBullishBias(s1h.trendBias) && macroAllowsBull;
     const bearishMtf = s4h !== null && s1h !== null && isBearishBias(s4h.trendBias) && isBearishBias(s1h.trendBias) && macroAllowsBear;
 
-    let candidateIsShort = false;
-    let hasMtfConsensus = false;
+    let provisionalIsShort = false;
     if (bullishMtf && !bearishMtf) {
-        candidateIsShort = false;
-        hasMtfConsensus = true;
+        provisionalIsShort = false;
     } else if (bearishMtf && !bullishMtf) {
-        candidateIsShort = true;
-        hasMtfConsensus = true;
+        provisionalIsShort = true;
     } else {
-        if (s4h && s4h.trendBias !== "NEUTRAL") candidateIsShort = isBearishBias(s4h.trendBias);
-        else if (s1h && s1h.trendBias !== "NEUTRAL") candidateIsShort = isBearishBias(s1h.trendBias);
-        else candidateIsShort = isBearishBias(a15m.snapshot.trendBias);
-        hasMtfConsensus = false;
+        if (s4h && s4h.trendBias !== "NEUTRAL") provisionalIsShort = isBearishBias(s4h.trendBias);
+        else if (s1h && s1h.trendBias !== "NEUTRAL") provisionalIsShort = isBearishBias(s1h.trendBias);
+        else provisionalIsShort = isBearishBias(a15m.snapshot.trendBias);
     }
-
-    // Re-resolve primaryConfirmedPattern prioritizing candidateIsShort (matches HighAccuracySignalEngine.kt line 447)
-    const chartPatterns = a15m.patternReport.chartPatterns;
-    const primaryConfirmedPattern =
-        chartPatterns.find(p => p.directionIsShort === candidateIsShort && (p.state === "CONFIRMED_BREAKOUT" || p.state === "RETESTING_BREAKOUT")) ??
-        chartPatterns.find(p => p.state === "CONFIRMED_BREAKOUT" || p.state === "RETESTING_BREAKOUT") ??
-        null;
-    const patternReport: PatternDetectionReport = {
-        ...a15m.patternReport,
-        primaryConfirmedPattern
-    };
-
-    const { totalScore: legacyTotalScore, paScore: legacyPriceActionScore } = computeLegacyCategoryTotalAndPaScore({
-        isShort: candidateIsShort,
-        macro: s1d,
-        mainTrend: s4h,
-        confirm: s1h,
-        confirmStructure: htfCausalStructures["1h"]?.analysis ?? null,
-        entry: a15m
-    });
 
     // Multi-Timeframe Structure Analyzer
     const orderedTfs = ["1d", "4h", "1h", "15m"];
@@ -671,7 +720,11 @@ export function evaluateCloudSymbolWithCache(
     if (htfClosedCandles["1d"]) candlesByTf["1d"] = htfClosedCandles["1d"]!;
 
     const statusesByTf: Record<string, { trendBias: TrendBiasLevel; marketStructure: MarketStructureState; atr14: number; adx14: number }> = {};
+    const statusesForAdaptive: Record<string, MtfStatusLite> = {};
     const structureByTf: Record<string, CausalStructureResult> = { "15m": a15m.causalStructure };
+    const marketStructuresMap: Record<string, MarketStructureAnalysis> = { "15m": a15m.structure };
+    const liquidityByTf: Record<string, LiquidityAnalysis> = { "15m": a15m.liquidity };
+
     for (const tf of orderedTfs) {
         const snap = tfSnapshots[tf];
         if (snap) {
@@ -681,9 +734,24 @@ export function evaluateCloudSymbolWithCache(
                 atr14: snap.atr14,
                 adx14: snap.adx14
             };
+            statusesForAdaptive[tf] = {
+                timeframe: tf,
+                trendBias: snap.trendBias,
+                marketStructure: snap.marketStructure,
+                rsi14: snap.rsi14,
+                macdHist: snap.macdHist,
+                atr14: snap.atr14,
+                adx14: snap.adx14
+            };
         }
-        if (tf !== "15m" && htfCausalStructures[tf as "1h" | "4h" | "1d"]) {
-            structureByTf[tf] = htfCausalStructures[tf as "1h" | "4h" | "1d"]!;
+        if (tf !== "15m") {
+            const htfCausal = htfCausalStructures[tf as "1h" | "4h" | "1d"];
+            if (htfCausal) {
+                structureByTf[tf] = htfCausal;
+                marketStructuresMap[tf] = htfCausal.analysis;
+            }
+            const htfLiq = htfLiquidities[tf as "1h" | "4h" | "1d"];
+            if (htfLiq) liquidityByTf[tf] = htfLiq;
         }
     }
 
@@ -705,7 +773,7 @@ export function evaluateCloudSymbolWithCache(
         conflictSummary: mtfReport.conflicts[0]?.description ?? null
     };
 
-    // VWAP, Fibonacci, Failed Breakout
+    // VWAP, Fibonacci, Failed Breakout, Order Flow, Open Interest
     const vwap = analyzeVwap(closedEntryCandles, "15m", a15m.causalStructure.pivotHighs, a15m.causalStructure.pivotLows);
     const fibonacci = analyzeFibonacci(closedEntryCandles, a15m.causalStructure, a15m.snapshot.atr14);
     const failedBreakout = detectFailedBreakouts(
@@ -719,6 +787,179 @@ export function evaluateCloudSymbolWithCache(
     );
 
     const entryPrice = a15m.snapshot.closePrice;
+    const orderFlowAnalysis = analyzeOrderFlow({
+        symbol: cleanSymbol,
+        input: null,
+        candles: closedEntryCandles,
+        volumeSma20: a15m.volumeSmaLast,
+        feedSource,
+        nowMillis
+    });
+    const openInterestAnalysis = analyzeOpenInterest({
+        input: null,
+        latestOpenInterest: openInterest,
+        fundingRate,
+        candles: closedEntryCandles,
+        volumeRatio: a15m.snapshot.volumeRatio,
+        feedSource
+    });
+
+    const mtfStatusesForConf: Record<string, MtfTrendInput> = {};
+    for (const [tf, snap] of Object.entries(tfSnapshots)) {
+        mtfStatusesForConf[tf] = {
+            trendBias: snap.trendBias,
+            rsi14: snap.rsi14,
+            macdHist: snap.macdHist
+        };
+    }
+
+    const rsiDivNumeric = a15m.rsiDivergence === RsiDivergenceType.BULLISH ? 12
+        : a15m.rsiDivergence === RsiDivergenceType.BEARISH ? -12
+        : 0;
+
+    const preReversalAnalysis = analyzeReversalDetection({
+        symbol: cleanSymbol,
+        timeframe: "15m",
+        candles: closedEntryCandles,
+        rsi: a15m.snapshot.rsi14,
+        prevRsi: a15m.prevRsi,
+        macdHist: a15m.snapshot.macdHist,
+        prevMacdHist: a15m.prevMacdHist,
+        volumeRatio: a15m.snapshot.volumeRatio,
+        marketStructure: a15m.structure,
+        failedBreakout,
+        currentSetupIsShort: provisionalIsShort,
+        evalIndex: closedEntryCandles.length - 1,
+        atr: a15m.snapshot.atr14,
+        ema9: a15m.ema9Val,
+        ema21: a15m.ema21Val,
+        ema50: a15m.ema50Val,
+        ema200: a15m.ema200Val,
+        liquidity: a15m.liquidity,
+        fibonacci,
+        vwap,
+        priceAction: a15m.priceAction,
+        mtfStatuses: mtfStatusesForConf,
+        rsiDivergence: a15m.rsiDivergence
+    });
+
+    // Causal exhaustion set on higher timeframes (1h, 4h, 1d)
+    const exhaustedTimeframes = new Set<string>();
+    for (const tf of ["1h", "4h", "1d"] as const) {
+        const lc = htfLifecycles[tf];
+        const liq = htfLiquidities[tf];
+        if (!lc) continue;
+        const sweep = liq?.latestSweep;
+        const hasStructuralHtfSweep = sweep && sweep.confirmedByClose && sweep.sweepBarAge <= 5 &&
+            isStructuralOrSignificantSweepPool(String(sweep.poolType), sweep.wickDepthAtr);
+        if (
+            lc.stage === TrendLifecycleStage.EXHAUSTED_TREND ||
+            lc.stage === TrendLifecycleStage.REVERSAL_NEW_TREND ||
+            (lc.exhaustionScore >= 52 && (lc.hasChochShift || lc.hasRsiOrMacdDivergence || hasStructuralHtfSweep))
+        ) {
+            exhaustedTimeframes.add(tf);
+        }
+    }
+
+    const tlBreak = detectCausalTrendlineBreak(
+        "15m",
+        closedEntryCandles,
+        a15m.causalStructure.pivotHighs,
+        a15m.causalStructure.pivotLows,
+        a15m.snapshot.atr14
+    );
+    const priceVsEma20Pct = a15m.ema20Val > 0 ? ((entryPrice - a15m.ema20Val) / a15m.ema20Val) * 100.0 : 0.0;
+    const momentumSnapshot: MomentumVolumeSnapshot = {
+        rsi14: a15m.snapshot.rsi14,
+        macdHist: a15m.snapshot.macdHist,
+        prevMacdHist: a15m.prevMacdHist,
+        priceVsEma20Pct,
+        volumeRatio: a15m.snapshot.volumeRatio,
+        rsiDivergence: String(a15m.rsiDivergence)
+    };
+
+    const chartPatterns = a15m.patternReport.chartPatterns;
+    const adaptivePreResult = selectStrategyAndAssess({
+        entryTimeframe: "15m",
+        orderedTimeframes: orderedTfs,
+        closedEntryCandles,
+        ema20: a15m.ema20Series,
+        ema50: a15m.ema50Series,
+        atr14: a15m.atr14Series,
+        rsi14: a15m.rsi14Series,
+        macdHist: a15m.macdHistSeries,
+        volumeSma20: a15m.volumeSma20,
+        adxSeries: a15m.adxSeries,
+        evalIndex: closedEntryCandles.length - 1,
+        statusesByTimeframe: statusesForAdaptive,
+        structuresByTimeframe: marketStructuresMap,
+        liquidityByTimeframe: liquidityByTf,
+        regimeReport: a15m.regimeReport,
+        entryStructure: a15m.structure,
+        entryLiquidity: a15m.liquidity,
+        entryPa: a15m.priceAction,
+        momentumReport: momentumSnapshot,
+        zoneReport: a15m.zoneReport,
+        failedBreakout,
+        fibonacci,
+        vwap,
+        orderFlow: orderFlowAnalysis,
+        openInterest: openInterestAnalysis,
+        preTrendReversal: preReversalAnalysis,
+        rsiDivergence: rsiDivNumeric,
+        previousReversalState,
+        triggerResolver: (isShortOpt) => {
+            const optChart =
+                chartPatterns.find(p => p.directionIsShort === isShortOpt && (p.state === "CONFIRMED_BREAKOUT" || p.state === "RETESTING_BREAKOUT")) ??
+                chartPatterns.find(p => p.state === "CONFIRMED_BREAKOUT" || p.state === "RETESTING_BREAKOUT") ??
+                null;
+            const optPatternReport: PatternDetectionReport = {
+                ...a15m.patternReport,
+                primaryConfirmedPattern: optChart
+            };
+            const optTlStructure = tlBreak !== null && tlBreak.brokenAbove === !isShortOpt;
+            const optTlAligned = optTlStructure && tlBreak!.barAge <= 3;
+            return resolveEntryTrigger(
+                isShortOpt,
+                a15m.priceAction,
+                a15m.liquidity,
+                optPatternReport,
+                a15m.structure,
+                "15m",
+                optTlAligned,
+                tlBreak?.description ?? null
+            );
+        },
+        mainTrendTimeframe: "4h",
+        confirmTimeframe: "1h",
+        exhaustedTimeframes
+    });
+
+    const selectedStrategy = adaptivePreResult.selectedStrategy;
+    const candidateIsShort = adaptivePreResult.candidateIsShort;
+    const hasMtfConsensus = (!candidateIsShort && bullishMtf && !bearishMtf) ||
+        (candidateIsShort && bearishMtf && !bullishMtf);
+    const adaptiveMtfAllows = adaptivePreResult.mtfAssessment.allowsCandidate &&
+        !adaptivePreResult.mtfAssessment.conflictBlocksStrategy;
+
+    const primaryConfirmedPattern =
+        chartPatterns.find(p => p.directionIsShort === candidateIsShort && (p.state === "CONFIRMED_BREAKOUT" || p.state === "RETESTING_BREAKOUT")) ??
+        chartPatterns.find(p => p.state === "CONFIRMED_BREAKOUT" || p.state === "RETESTING_BREAKOUT") ??
+        null;
+    const patternReport: PatternDetectionReport = {
+        ...a15m.patternReport,
+        primaryConfirmedPattern
+    };
+
+    const { totalScore: legacyTotalScore, paScore: legacyPriceActionScore } = computeLegacyCategoryTotalAndPaScore({
+        isShort: candidateIsShort,
+        macro: s1d,
+        mainTrend: s4h,
+        confirm: s1h,
+        confirmStructure: htfCausalStructures["1h"]?.analysis ?? null,
+        entry: a15m
+    });
+
     const supports = a15m.priceAction.swingLows.length > 0
         ? a15m.priceAction.swingLows
         : a15m.liquidity.sellSidePools.map(p => p.price);
@@ -746,7 +987,7 @@ export function evaluateCloudSymbolWithCache(
             a15m.zoneReport.zones,
             primaryConfirmedPattern,
             invAnchor,
-            a15m.regimeReport.regime,
+            adaptivePreResult.contextualRegimeReport.regime,
             fibonacci,
             idealEntryZone
         );
@@ -755,6 +996,9 @@ export function evaluateCloudSymbolWithCache(
     if (htfPriceActions["1h"]) tfPriceActionMap["1h"] = htfPriceActions["1h"]!;
     if (htfPriceActions["4h"]) tfPriceActionMap["4h"] = htfPriceActions["4h"]!;
     if (htfPriceActions["1d"]) tfPriceActionMap["1d"] = htfPriceActions["1d"]!;
+
+    const isTrendFollowing = selectedStrategy === AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
+        selectedStrategy === AdaptiveStrategyType.BEARISH_TREND_FOLLOWING;
 
     const obstacleAssessment = assessStructuralObstacles(
         candidateIsShort,
@@ -766,33 +1010,15 @@ export function evaluateCloudSymbolWithCache(
         a15m.priceAction,
         tfPriceActionMap,
         1.5,
-        1.5
+        1.5,
+        0.05,
+        0.03,
+        0.01,
+        selectedStrategy,
+        adaptivePreResult.contextualRegimeReport.regime,
+        adaptivePreResult.lifecycleReport.stage
     );
 
-    const orderFlowAnalysis = analyzeOrderFlow({
-        symbol: cleanSymbol,
-        input: null,
-        candles: closedEntryCandles,
-        volumeSma20: a15m.volumeSmaLast,
-        feedSource,
-        nowMillis
-    });
-    const openInterestAnalysis = analyzeOpenInterest({
-        input: null,
-        latestOpenInterest: openInterest,
-        fundingRate,
-        candles: closedEntryCandles,
-        volumeRatio: a15m.snapshot.volumeRatio,
-        feedSource
-    });
-    const mtfStatusesForConf: Record<string, MtfTrendInput> = {};
-    for (const [tf, snap] of Object.entries(tfSnapshots)) {
-        mtfStatusesForConf[tf] = {
-            trendBias: snap.trendBias,
-            rsi14: snap.rsi14,
-            macdHist: snap.macdHist
-        };
-    }
     const confirmationResult = evaluateAdvancedConfirmation({
         candidateIsShort,
         hasMtfConsensus,
@@ -805,17 +1031,36 @@ export function evaluateCloudSymbolWithCache(
         entryStatus: mtfStatusesForConf["15m"],
         prevMacdHist: a15m.prevMacdHist,
         rsiDivergence: a15m.rsiDivergence,
-        mtfStatuses: mtfStatusesForConf
+        mtfStatuses: mtfStatusesForConf,
+        strategyType: selectedStrategy,
+        allowContextualCountertrend: adaptiveMtfAllows
     });
 
-    // Evaluate 10 Strict Gates (exact parity with HighAccuracySignalEngine.evaluateStrictGates)
-    const gates: SignalGateResult[] = [];
+    const slDistPct = candidatePlan && candidatePlan.entryPrice > 0
+        ? (Math.abs(candidatePlan.entryPrice - candidatePlan.stopLoss) / candidatePlan.entryPrice) * 100
+        : 0;
+    const slValid = candidatePlan !== null && slDistPct >= 0.35 && slDistPct <= 5.5;
+    const minNetRr = 1.5;
+    const rrOk = candidatePlan !== null && (
+        candidatePlan.supportedTakeProfitCount >= 2
+            ? (candidatePlan.netRiskRewardTp2 >= minNetRr && candidatePlan.netRiskRewardTp1 >= 1.05)
+            : candidatePlan.netRiskRewardTp1 >= minNetRr
+    );
+    const lifecycleBlocksContinuation = isTrendFollowing && adaptivePreResult.lifecycleReport.blocksNewContinuation;
+    const obstacleReject = obstacleAssessment.decision === ObstacleDecision.REJECT ||
+        (!obstacleAssessment.passed && obstacleAssessment.decision !== ObstacleDecision.WAIT);
+    const obstacleWait = obstacleAssessment.decision === ObstacleDecision.WAIT;
 
-    // Gate 1: Valid Market Data & Futures Feed
+    // Read-only Adaptive & Hard Safety Telemetry projection (NO legacy strict gate overrides)
+    const gates: SignalGateResult[] = [];
+    const isCountertrendStrategy = selectedStrategy === AdaptiveStrategyType.BULLISH_REVERSAL ||
+        selectedStrategy === AdaptiveStrategyType.BEARISH_REVERSAL;
+    const adaptiveMtfStrictAllows = adaptiveMtfAllows && !adaptivePreResult.mtfAssessment.requiresWait;
+
     const gate1Passed = !isSpotFallback && allDataIssues.length === 0;
     gates.push({
         gateNumber: 1,
-        name: "Valid Market Data & Futures Feed",
+        name: "Market Data & Futures Feed (Hard Safety)",
         passed: gate1Passed,
         reason: isSpotFallback
             ? "Spot mirror fallback active — USD-M Futures perpetual signals disabled"
@@ -824,37 +1069,27 @@ export function evaluateCloudSymbolWithCache(
             : allDataIssues[0]
     });
 
-    // Gate 2: Higher TF Agreement (1D / 4H)
-    const gate2Passed = s1d !== null && s4h !== null && (
-        !candidateIsShort
-            ? (!isBearishBias(s1d.trendBias) && isBullishBias(s4h.trendBias))
-            : (!isBullishBias(s1d.trendBias) && isBearishBias(s4h.trendBias))
-    );
+    const regimeOk = adaptivePreResult.contextualRegimeReport.regime !== "UNCLASSIFIED_INSUFFICIENT_DATA" &&
+        !lifecycleBlocksContinuation;
     gates.push({
         gateNumber: 2,
-        name: "Higher TF Agreement (1D / 4H)",
-        passed: gate2Passed,
-        reason: gate2Passed
-            ? `1D ${s1d!.trendBias} supports 4H ${s4h!.trendBias}`
-            : `MTF conflict: 1D ${s1d?.trendBias ?? "Missing"} vs 4H ${s4h?.trendBias ?? "Missing"}`
+        name: `Market Regime & Lifecycle (${adaptivePreResult.contextualRegimeReport.regime})`,
+        passed: regimeOk,
+        reason: regimeOk
+            ? `${ADAPTIVE_STRATEGY_META[selectedStrategy].label} in ${adaptivePreResult.lifecycleReport.stage}`
+            : `Regime/Lifecycle (${adaptivePreResult.lifecycleReport.stage}) restricts new continuation`
     });
 
-    // Gate 3: Main Trend Confirm (4H & 1H)
-    const mainTrendOk = s4h !== null && s1h !== null && (
-        !candidateIsShort
-            ? (isBullishBias(s4h.trendBias) && isBullishBias(s1h.trendBias) && s4h.adx14 >= 18.0)
-            : (isBearishBias(s4h.trendBias) && isBearishBias(s1h.trendBias) && s4h.adx14 >= 18.0)
-    );
+    const strategyAligned = adaptiveMtfStrictAllows && adaptivePreResult.strategyConfirmationBlocks.length === 0;
     gates.push({
         gateNumber: 3,
-        name: "Main Trend Confirm (4H & 1H)",
-        passed: mainTrendOk,
-        reason: mainTrendOk
-            ? `4H & 1H aligned with 4H ADX ${s4h!.adx14.toFixed(1)}`
-            : `4H (${s4h?.trendBias ?? "Missing"}, ADX ${s4h?.adx14.toFixed(1) ?? "0.0"}) / 1H (${s1h?.trendBias ?? "Missing"}) unconfirmed`
+        name: `Adaptive MTF Role Hierarchy (${ADAPTIVE_STRATEGY_META[selectedStrategy].code})`,
+        passed: strategyAligned,
+        reason: strategyAligned
+            ? adaptivePreResult.mtfAssessment.explanation
+            : (adaptivePreResult.strategyConfirmationBlocks[0]?.message ?? adaptivePreResult.mtfAssessment.explanation)
     });
 
-    // Gate 4: Closed 15m Confirmation
     const last15mCandle = closedEntryCandles[closedEntryCandles.length - 1];
     const candleClosedOk = allowStaleHistorical || last15mCandle.closeTime <= nowMillis;
     const isStrictBullBar = last15mCandle.close > last15mCandle.open;
@@ -864,88 +1099,88 @@ export function evaluateCloudSymbolWithCache(
         : (isStrictBearBar || entryPrice < a15m.ema21Val);
     gates.push({
         gateNumber: 4,
-        name: "Closed 15m Confirmation",
+        name: "Closed 15m Timing Integrity (Hard Safety)",
         passed: candleClosedOk && directionalClose,
         reason: !candleClosedOk
             ? "Latest 15m candle has not closed"
             : directionalClose
-            ? "Evaluated strictly on closed 15m bar"
+            ? "Evaluated strictly on closed 15m candle"
             : "Closed 15m bar failed directional close filter"
     });
 
-    // Gate 5: Momentum Confirmation
-    const momOk = !candidateIsShort
-        ? (a15m.snapshot.macdHist > 0 && a15m.snapshot.rsi14 >= 42 && a15m.snapshot.rsi14 <= 70)
-        : (a15m.snapshot.macdHist < 0 && a15m.snapshot.rsi14 >= 30 && a15m.snapshot.rsi14 <= 58);
+    const reversalMomentumLift = isCountertrendStrategy && (
+        !candidateIsShort
+            ? ((a15m.snapshot.macdHist > 0 || (a15m.snapshot.macdHist > a15m.prevMacdHist && a15m.rsiDivergence === RsiDivergenceType.BULLISH)) &&
+                a15m.snapshot.rsi14 >= 24 && a15m.snapshot.rsi14 <= 68)
+            : ((a15m.snapshot.macdHist < 0 || (a15m.snapshot.macdHist < a15m.prevMacdHist && a15m.rsiDivergence === RsiDivergenceType.BEARISH)) &&
+                a15m.snapshot.rsi14 >= 32 && a15m.snapshot.rsi14 <= 76)
+    );
+    const momOk = reversalMomentumLift || (
+        !candidateIsShort
+            ? (a15m.snapshot.macdHist > 0 && a15m.snapshot.rsi14 >= 42 && a15m.snapshot.rsi14 <= 70)
+            : (a15m.snapshot.macdHist < 0 && a15m.snapshot.rsi14 >= 30 && a15m.snapshot.rsi14 <= 58)
+    );
     gates.push({
         gateNumber: 5,
-        name: "Momentum Confirmation",
+        name: "Strategy Momentum & Weighting",
         passed: momOk,
         reason: momOk
-            ? `MACD Hist aligned & RSI ${a15m.snapshot.rsi14.toFixed(1)} in non-exhausted zone`
+            ? `MACD Hist aligned & RSI ${a15m.snapshot.rsi14.toFixed(1)} • Adaptive score ${adaptivePreResult.weightProfile.normalizedScore}/100`
             : `Weak or exhausted momentum (RSI ${a15m.snapshot.rsi14.toFixed(1)}, MACD Hist ${a15m.snapshot.macdHist.toFixed(4)})`
     });
 
-    // Gate 6: Price Action Confirmation
     const sweep = a15m.liquidity.latestSweep;
     const paConfirmed = legacyPriceActionScore >= 12 ||
         primaryConfirmedPattern !== null ||
-        patternReport.candlestickPatterns.some(p => p.isBullish === !candidateIsShort && p.qualityScore >= 72);
+        patternReport.candlestickPatterns.some(p => p.isBullish === !candidateIsShort && p.qualityScore >= 72) ||
+        adaptivePreResult.entryTriggerType !== "NONE";
 
     gates.push({
         gateNumber: 6,
-        name: "Price Action Confirmation",
+        name: "Entry Trigger & Price Action",
         passed: paConfirmed,
-        reason: paConfirmed ? (a15m.priceAction.details[1] ?? "Confirmed PA / pattern trigger") : "No confirmed breakout, retest, S&R reaction, or reversal candle"
+        reason: paConfirmed
+            ? (adaptivePreResult.entryTriggerDetail || a15m.priceAction.details[1] || "Confirmed PA / structure trigger")
+            : "No confirmed breakout, retest, sweep reclaim, or S&R rejection"
     });
 
-    // Gate 7: Volatility & Trend Clarity
     const atrPct = (a15m.snapshot.atr14 / entryPrice) * 100;
-    const volClarityOk = a15m.snapshot.adx14 >= 18.0 &&
-        a15m.snapshot.bbWidthPct >= 1.2 && a15m.snapshot.bbWidthPct <= 12.0 &&
-        atrPct >= 0.15 && atrPct <= 5.0;
+    const lcStage = adaptivePreResult.lifecycleReport.stage;
+    const extBlockedByLifecycle = lifecycleBlocksContinuation ||
+        ((lcStage === TrendLifecycleStage.EXHAUSTED_TREND || lcStage === TrendLifecycleStage.MATURE_TREND) &&
+            Math.abs(adaptivePreResult.lifecycleReport.extensionAtr) >= 2.2);
+    const extAcceptable = !extBlockedByLifecycle && atrPct >= 0.15 && atrPct <= 6.5 && a15m.bbWidthPct <= 14.0;
     gates.push({
         gateNumber: 7,
-        name: "Volatility & Trend Clarity",
-        passed: volClarityOk,
-        reason: volClarityOk
-            ? `ADX ${a15m.snapshot.adx14.toFixed(1)}, BBW ${a15m.snapshot.bbWidthPct.toFixed(1)}%, ATR ${atrPct.toFixed(2)}%`
-            : `Choppy/extreme market (ADX ${a15m.snapshot.adx14.toFixed(1)}, BBW ${a15m.snapshot.bbWidthPct.toFixed(1)}%, ATR ${atrPct.toFixed(2)}%)`
+        name: "Volatility & Lifecycle Extension",
+        passed: extAcceptable,
+        reason: extAcceptable
+            ? `ADX ${a15m.snapshot.adx14.toFixed(1)}, ATR ${atrPct.toFixed(2)}%, Ext ${Math.abs(adaptivePreResult.lifecycleReport.extensionAtr).toFixed(2)}x ATR`
+            : `Overextended ${Math.abs(adaptivePreResult.lifecycleReport.extensionAtr).toFixed(2)}x ATR in ${adaptivePreResult.lifecycleReport.stage}`
     });
 
-    // Gate 8: Valid Stop-Loss Placement
-    const slDistPct = candidatePlan && candidatePlan.entryPrice > 0
-        ? (Math.abs(candidatePlan.entryPrice - candidatePlan.stopLoss) / candidatePlan.entryPrice) * 100
-        : 0;
-    const slValid = candidatePlan !== null && slDistPct >= 0.35 && slDistPct <= 5.5;
     gates.push({
         gateNumber: 8,
-        name: "Valid Stop-Loss Placement",
+        name: "Structural Stop-Loss Bounds (Hard Safety)",
         passed: slValid,
         reason: slValid
             ? `SL distance ${slDistPct.toFixed(2)}% within [0.35%, 5.5%]`
-            : (candidatePlan === null ? "Trade plan unavailable or geometrically invalid" : `SL distance ${slDistPct.toFixed(2)}% violates structural bounds`)
+            : (candidatePlan === null ? "Trade plan unavailable or geometrically invalid" : `SL distance ${slDistPct.toFixed(2)}% violates [0.35%, 5.5%] bounds`)
     });
 
-    // Gate 9: Minimum Net Risk-to-Reward
-    const minNetRr = 1.5;
-    const rrOk = candidatePlan !== null && (
-        candidatePlan.supportedTakeProfitCount >= 2
-            ? (candidatePlan.netRiskRewardTp2 >= minNetRr && candidatePlan.netRiskRewardTp1 >= 1.05)
-            : candidatePlan.netRiskRewardTp1 >= minNetRr
-    );
     gates.push({
         gateNumber: 9,
-        name: "Minimum Net Risk-to-Reward",
+        name: "Minimum Net Risk-to-Reward (Hard Safety)",
         passed: rrOk,
         reason: rrOk
             ? `Net TP1 ${candidatePlan!.netRiskRewardTp1.toFixed(2)}R • TP2 ${candidatePlan!.netRiskRewardTp2.toFixed(2)}R >= ${minNetRr.toFixed(1)}R`
-            : `Net TP1 ${candidatePlan?.netRiskRewardTp1.toFixed(2) ?? "0.00"}R / TP2 ${candidatePlan?.netRiskRewardTp2.toFixed(2) ?? "0.00"}R insufficient after fees/slippage`
+            : `Net TP1 ${candidatePlan?.netRiskRewardTp1.toFixed(2) ?? "0.00"}R / TP2 ${candidatePlan?.netRiskRewardTp2.toFixed(2) ?? "0.00"}R (min ${minNetRr.toFixed(1)}R) insufficient after fees/slippage/funding`
     });
 
-    // Gate 10: No Contradictory Condition
-    const divConflict = (!candidateIsShort && a15m.rsiDivergence === RsiDivergenceType.BEARISH) ||
-        (candidateIsShort && a15m.rsiDivergence === RsiDivergenceType.BULLISH);
+    const divConflict = !isCountertrendStrategy && (
+        (!candidateIsShort && a15m.rsiDivergence === RsiDivergenceType.BEARISH) ||
+        (candidateIsShort && a15m.rsiDivergence === RsiDivergenceType.BULLISH)
+    );
     const fundingConflict = !isSpotFallback && fundingRate !== null && (
         (!candidateIsShort && fundingRate >= 0.0008) ||
         (candidateIsShort && fundingRate <= -0.0008)
@@ -960,17 +1195,15 @@ export function evaluateCloudSymbolWithCache(
     const noContradiction = !divConflict && !fundingConflict && !opposingSweepTrap && obstacleAssessment.passed && primaryConflict === null;
     gates.push({
         gateNumber: 10,
-        name: "No Contradictory Condition",
+        name: "Structural Obstacle & Trap Check",
         passed: noContradiction,
         reason: divConflict ? "Opposing RSI divergence detected on 15m"
             : fundingConflict ? "Extreme crowded perpetual funding rate against direction"
             : opposingSweepTrap ? `Confirmed opposing ${sweep!.poolType} sweep trap`
             : !obstacleAssessment.passed ? obstacleAssessment.reason
             : primaryConflict !== null ? primaryConflict
-            : `No divergence/funding/liquidity-trap/institutional conflict • ${obstacleAssessment.reason}`
+            : `Clear (${obstacleAssessment.decision}) • ${obstacleAssessment.reason}`
     });
-
-    const allStrictGatesPassed = !isSpotFallback && gates.every(g => g.passed);
 
     const trendReversal = analyzeReversalDetection({
         symbol: cleanSymbol,
@@ -998,7 +1231,30 @@ export function evaluateCloudSymbolWithCache(
         rsiDivergence: a15m.rsiDivergence
     });
 
-    const highAccuracyScorePassed = legacyTotalScore >= 80 &&
+    const preTimingScoreEstimate = isTrendFollowing
+        ? clamp(legacyTotalScore, 0, 100)
+        : clamp(
+            Math.max(
+                clamp(
+                    legacyTotalScore + (adaptiveMtfAllows && adaptivePreResult.entryTriggerType !== "NONE" ? 18 : 0),
+                    0,
+                    100
+                ),
+                adaptivePreResult.weightProfile.normalizedScore
+            ),
+            0,
+            100
+        );
+
+    const hardSafetyFirewallPassed = !isSpotFallback &&
+        allDataIssues.length === 0 &&
+        slValid &&
+        rrOk &&
+        !trendReversal.invalidationTriggered &&
+        !obstacleReject &&
+        !lifecycleBlocksContinuation;
+
+    const highAccuracyScorePassed = (preTimingScoreEstimate >= 80 || obstacleWait) &&
         confirmationResult.signalQualityFilterPassed &&
         !trendReversal.invalidationTriggered;
 
@@ -1029,21 +1285,15 @@ export function evaluateCloudSymbolWithCache(
         liquidity: a15m.liquidity,
         orderFlow: orderFlowAnalysis,
         obstacleAssessment,
-        highAccuracyGatesPassed: allStrictGatesPassed,
+        highAccuracyGatesPassed: hardSafetyFirewallPassed,
         hasMtfConsensus,
-        highAccuracyScorePassed
+        highAccuracyScorePassed,
+        adaptiveStrategy: selectedStrategy,
+        adaptiveMtfAllows
     });
 
-    const tlBreak = detectCausalTrendlineBreak(
-        "15m",
-        closedEntryCandles,
-        a15m.causalStructure.pivotHighs,
-        a15m.causalStructure.pivotLows,
-        a15m.snapshot.atr14
-    );
     const hasTrendlineBreakStructure = tlBreak !== null && tlBreak.brokenAbove === !candidateIsShort;
     const hasTrendlineBreakAligned = hasTrendlineBreakStructure && tlBreak!.barAge <= 3;
-    const priceVsEma20Pct = a15m.ema20Val > 0 ? ((entryPrice - a15m.ema20Val) / a15m.ema20Val) * 100.0 : 0.0;
 
     const elliottWave = evaluateElliottWave({
         symbol: cleanSymbol,
@@ -1063,10 +1313,9 @@ export function evaluateCloudSymbolWithCache(
         isShort: candidateIsShort,
         hasMtfConsensus,
         dataValid: gate1Passed,
-        allStrictGatesPassed,
         slValid,
         rrPassed: rrOk,
-        regimeReport: a15m.regimeReport,
+        regimeReport: adaptivePreResult.contextualRegimeReport,
         mtfSummary,
         entryStructure: a15m.structure,
         entryPa: a15m.priceAction,
@@ -1092,32 +1341,57 @@ export function evaluateCloudSymbolWithCache(
         confirmationConflicts: confirmationResult.conflictReasons,
         scoreThreshold: 80,
         waveConfluenceAdjustment: elliottWave.signalImpact.confluenceAdjustment,
-        waveBlocksSignal: elliottWave.signalImpact.waveBlocksSignal
+        waveBlocksSignal: elliottWave.signalImpact.waveBlocksSignal,
+        adaptivePreResult
     });
 
     const totalScore = scoringResult.scoreBreakdown.finalScore;
-    const timingReady = smartEntryTiming.timingState === SmartEntryTimingState.ENTER_NOW;
-    const coreGatesAndConsensusPassed = !isSpotFallback &&
-        allStrictGatesPassed &&
-        hasMtfConsensus &&
-        totalScore >= 80 &&
+    const effectiveMtfClear = adaptivePreResult.mtfAssessment.allowsCandidate &&
+        !adaptivePreResult.mtfAssessment.conflictBlocksStrategy &&
+        !adaptivePreResult.mtfAssessment.requiresWait;
+    const strategyBlocksClear = adaptivePreResult.strategyConfirmationBlocks.length === 0 &&
+        !lifecycleBlocksContinuation;
+
+    const hardSafetyOk = !isSpotFallback &&
+        allDataIssues.length === 0 &&
+        slValid &&
+        rrOk &&
+        obstacleAssessment.decision === ObstacleDecision.PASS &&
         confirmationResult.signalQualityFilterPassed &&
         !trendReversal.invalidationTriggered &&
         !elliottWave.signalImpact.waveBlocksSignal;
 
-    const allGatesPassed = coreGatesAndConsensusPassed &&
+    const timingReady = smartEntryTiming.timingState === SmartEntryTimingState.ENTER_NOW;
+    const layeredClear = scoringResult.scoreBreakdown.hardRejections.length === 0 &&
+        (scoringResult.finalOutcome === FinalSignalOutcome.CONFIRMED_LONG ||
+            scoringResult.finalOutcome === FinalSignalOutcome.CONFIRMED_SHORT);
+
+    const allGatesPassed = hardSafetyOk &&
+        effectiveMtfClear &&
+        strategyBlocksClear &&
+        totalScore >= 80 &&
         timingReady &&
-        scoringResult.scoreBreakdown.hardRejections.length === 0 &&
-        (scoringResult.finalOutcome === "CONFIRMED_LONG" || scoringResult.finalOutcome === "CONFIRMED_SHORT");
+        layeredClear;
 
     const rejectionReasons: string[] = [];
     if (!allGatesPassed) {
-        scoringResult.scoreBreakdown.hardRejections.forEach(hr => rejectionReasons.push(`Hard Reject: ${hr}`));
-        gates.filter(g => !g.passed).forEach(g => rejectionReasons.push(`Gate ${g.gateNumber} (${g.name}): ${g.reason}`));
-        if (!hasMtfConsensus && !gates.some(g => !g.passed && g.gateNumber >= 2 && g.gateNumber <= 4)) {
-            rejectionReasons.push("MTF disagreement across 1d/4h/1h/15m");
+        scoringResult.scoreBreakdown.hardRejections.forEach(hr => rejectionReasons.push(`Safety/Reject: ${hr}`));
+        adaptivePreResult.strategyConfirmationBlocks.forEach(b => rejectionReasons.push(`${selectedStrategy}: ${b.message}`));
+        if (!effectiveMtfClear) {
+            rejectionReasons.push(adaptivePreResult.mtfAssessment.explanation);
         }
-        if (totalScore < 80) rejectionReasons.push(`Technical Confluence Score ${totalScore}/100 below 80 threshold`);
+        if (lifecycleBlocksContinuation) {
+            rejectionReasons.push(`Trend Lifecycle (${adaptivePreResult.lifecycleReport.stage}) blocks late continuation entry.`);
+        }
+        if (!obstacleAssessment.passed) {
+            rejectionReasons.push(obstacleAssessment.reason);
+        }
+        if (!slValid) {
+            rejectionReasons.push(candidatePlan === null ? "Missing structural Stop-Loss / Trade Plan" : `SL distance ${slDistPct.toFixed(2)}% outside [0.35%, 5.5%]`);
+        } else if (!rrOk) {
+            rejectionReasons.push(`Net R:R after fees/slippage/funding below ${minNetRr.toFixed(1)}R minimum`);
+        }
+        if (totalScore < 80) rejectionReasons.push(`Adaptive Quantitative Score ${totalScore}/100 below 80 threshold`);
         if (!confirmationResult.signalQualityFilterPassed) {
             confirmationResult.conflictReasons.forEach(c => {
                 if (!rejectionReasons.some(r => r.includes(c))) rejectionReasons.push(c);
@@ -1134,9 +1408,27 @@ export function evaluateCloudSymbolWithCache(
         }
     }
 
-    const decision = allGatesPassed
+    const decision: "CONFIRMED_LONG" | "CONFIRMED_SHORT" | "NO_TRADE" = allGatesPassed
         ? (!candidateIsShort ? "CONFIRMED_LONG" : "CONFIRMED_SHORT")
         : "NO_TRADE";
+
+    const finalOutcome: FinalSignalOutcome =
+        decision === "CONFIRMED_LONG" ? FinalSignalOutcome.CONFIRMED_LONG
+        : decision === "CONFIRMED_SHORT" ? FinalSignalOutcome.CONFIRMED_SHORT
+        : (scoringResult.finalOutcome === FinalSignalOutcome.CONFIRMED_LONG || scoringResult.finalOutcome === FinalSignalOutcome.CONFIRMED_SHORT)
+        ? ((adaptivePreResult.mtfAssessment.requiresWait || obstacleWait || !timingReady) &&
+            !adaptivePreResult.mtfAssessment.conflictBlocksStrategy &&
+            !obstacleReject &&
+            !isSpotFallback &&
+            allDataIssues.length === 0
+            ? FinalSignalOutcome.WAIT
+            : FinalSignalOutcome.NO_TRADE)
+        : scoringResult.finalOutcome;
+
+    const waitCondition = finalOutcome === FinalSignalOutcome.WAIT
+        ? (scoringResult.waitMissingConfirmation ??
+            (obstacleWait ? obstacleAssessment.reason : adaptivePreResult.mtfAssessment.requiresWait ? adaptivePreResult.mtfAssessment.explanation : smartEntryTiming.confirmationCondition))
+        : null;
 
     const signalQuality: "ELITE" | "HIGH" | "MODERATE" | "LOW" | "NONE" =
         decision === "NO_TRADE" ? "NONE"
@@ -1149,8 +1441,8 @@ export function evaluateCloudSymbolWithCache(
         `${!candidateIsShort ? "Closed bar below swing low" : "Closed bar above swing high"} ${invAnchor ? invAnchor.toFixed(4) : "structure anchor"}`;
 
     const signalReason = decision !== "NO_TRADE"
-        ? `${scoringResult.entryTriggerDetail} • ${confirmationResult.explanation.tradeVerdictReason}`
-        : (rejectionReasons[0] ?? scoringResult.waitMissingConfirmation ?? "Setup conditions not satisfied");
+        ? `${scoringResult.entryTriggerDetail} • ${ADAPTIVE_STRATEGY_META[selectedStrategy].label} • ${confirmationResult.explanation.tradeVerdictReason}`
+        : (waitCondition ?? rejectionReasons[0] ?? "Setup conditions not satisfied");
 
     const scoreSummary = `${totalScore}/100 (raw ${scoringResult.scoreBreakdown.rawScore} - ${scoringResult.scoreBreakdown.totalPenalty} pen) • ${scoringResult.scoreBreakdown.categories.map(c => `${c.category}:${c.score}/${c.maxScore}`).join(" | ")}`;
 
@@ -1158,6 +1450,25 @@ export function evaluateCloudSymbolWithCache(
         .filter(tf => Boolean(tfSnapshots[tf]))
         .map(tf => `${tf}:${tfSnapshots[tf]!.trendBias}/${tfSnapshots[tf]!.marketStructure}`)
         .join(" | ");
+
+    const adaptiveReport = finalizeDecisionReport({
+        preResult: adaptivePreResult,
+        isSpotFallback,
+        noDataIssues: allDataIssues.length === 0,
+        candidatePlan,
+        obstacleAssessment,
+        smartEntryTiming,
+        trendReversal,
+        confirmationConflicts: confirmationResult.conflictReasons,
+        elliottBlocksSignal: elliottWave.signalImpact.waveBlocksSignal,
+        elliottBlockReason: elliottWave.signalImpact.blockReason,
+        finalOutcome,
+        missingConfirmations: rejectionReasons.slice(0, 6),
+        closedCandleTimeMillis: last15mCandle.closeTime,
+        entryTimeframe: "15m",
+        minNetRr,
+        momentumReport: momentumSnapshot
+    });
 
     const institutionalContext: InstitutionalContextMetrics = {
         closedCandleTimesMs: {
@@ -1233,13 +1544,33 @@ export function evaluateCloudSymbolWithCache(
             supports: supports.slice(0, 4),
             resistances: resistances.slice(0, 4)
         },
-        btcContext: null
+        btcContext: null,
+        adaptiveIntelligence: {
+            selectedStrategy: adaptiveReport.selectedStrategy,
+            regime: adaptiveReport.regime,
+            regimeConfidence: adaptiveReport.regimeConfidence,
+            directionalBias: adaptiveReport.directionalBias,
+            volatilityCondition: adaptiveReport.volatilityCondition,
+            trendStrength: adaptiveReport.trendStrength,
+            lifecycleStage: adaptiveReport.lifecycleReport.stage,
+            reversalState: adaptiveReport.lifecycleReport.reversalState,
+            exhaustionScore: adaptiveReport.lifecycleReport.exhaustionScore,
+            mtfMode: adaptiveReport.mtfAssessment.mode,
+            mtfAllowsCandidate: adaptiveReport.mtfAssessment.allowsCandidate,
+            mtfRequiresWait: adaptiveReport.mtfAssessment.requiresWait,
+            strategyConfidence: adaptiveReport.strategyConfidence,
+            lateEntryDetected: adaptiveReport.lateEntryDetected,
+            blockCodes: adaptiveReport.blockReasons.map(b => b.code),
+            summary: adaptiveReport.summary
+        }
     };
 
     return {
         symbol: cleanSymbol,
         timeframe: "15m",
         decision,
+        finalOutcome,
+        waitCondition,
         confluenceScore: totalScore,
         signalQuality,
         entryPrice,
@@ -1249,7 +1580,7 @@ export function evaluateCloudSymbolWithCache(
         tp3: candidatePlan?.takeProfit3 ?? 0,
         netRrTp1: candidatePlan?.netRiskRewardTp1 ?? 0,
         netRrTp2: candidatePlan?.netRiskRewardTp2 ?? 0,
-        regime: a15m.regimeReport.regime,
+        regime: adaptivePreResult.contextualRegimeReport.regime,
         allGatesPassed,
         gates,
         rejectionReasons: Array.from(new Set(rejectionReasons)),
@@ -1263,6 +1594,7 @@ export function evaluateCloudSymbolWithCache(
         trendReversal,
         elliottWave,
         elliottWaveSummary,
+        adaptiveReport,
         institutionalContext,
         entryZoneLow: candidatePlan?.entryZoneLow ?? null,
         entryZoneHigh: candidatePlan?.entryZoneHigh ?? null,

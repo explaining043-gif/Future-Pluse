@@ -2,20 +2,24 @@ package com.example
 
 import com.example.analysis.HighAccuracySignalEngine
 import com.example.analysis.StructuralObstacleAssessor
+import com.example.model.AdaptiveStrategyType
 import com.example.model.BotConfig
 import com.example.model.BreakoutDirection
 import com.example.model.Candle
 import com.example.model.CandlePatternType
 import com.example.model.HighAccuracyDecision
 import com.example.model.MarketFeedSource
+import com.example.model.MarketRegime8
 import com.example.model.MarketStructureState
 import com.example.model.NetTradePlan
 import com.example.model.ObstacleCategory
+import com.example.model.ObstacleDecision
 import com.example.model.PriceActionSetup
 import com.example.model.SrReactionType
 import com.example.model.StructuralLevel
 import com.example.model.TickerSnapshot
 import com.example.model.Timeframe
+import com.example.model.TrendLifecycleStage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -443,6 +447,133 @@ class StructuralObstacleAssessorTest {
             config = BotConfig()
         )
         assertEquals(ObstacleCategory.NO_SIGNIFICANT_OBSTACLE, result.category)
+        assertEquals(ObstacleDecision.PASS, result.decision)
         assertTrue(result.passed)
+    }
+
+    @Test
+    fun strategyAwareThreeStateObstacleProducesWaitForBreakoutOrPullbackAndRejectForImmediateChoke() {
+        val entryPrice = 10_000.0
+        val atr = 100.0
+        val plan = NetTradePlan(
+            direction = HighAccuracyDecision.CONFIRMED_LONG,
+            entryPrice = entryPrice,
+            stopLoss = 9_850.0,
+            takeProfit1 = 10_225.0,
+            takeProfit2 = 10_375.0,
+            takeProfit3 = 10_525.0,
+            positionSizeUnits = 1.0,
+            notionalUsd = 10_000.0,
+            requiredMarginUsd = 1_000.0,
+            estLiquidationPrice = 9_050.0,
+            estLiquidationDistancePct = 9.5,
+            grossRiskRewardTp1 = 1.5,
+            grossRiskRewardTp2 = 2.5,
+            netRiskRewardTp1 = 1.38,
+            netRiskRewardTp2 = 2.30,
+            roundTripFeeAndSlippagePct = 0.16,
+            estimatedFundingCostPct = 0.01,
+            netRiskDollar = 167.0
+        )
+
+        // Moderate wall at +125 (+1.25x ATR, ~55% TP1, ~0.65R net): not cleared immediately, not severe immediate choke -> WAIT under Adaptive Strategy
+        val waitModerateLevel = StructuralLevel(
+            price = 10_125.0,
+            isResistance = true,
+            reactionCount = 2,
+            weightedReactions = 1.9,
+            lastReactionAgeBars = 6,
+            invalidationCount = 0,
+            isInvalidated = false,
+            rejectionStrength = 0.35,
+            volumeRatioAtLevel = 1.3,
+            sourceTimeframe = Timeframe.M15
+        )
+        val paWait = PriceActionSetup(
+            confirmedBreakout = BreakoutDirection.NONE,
+            breakoutRetest = BreakoutDirection.NONE,
+            structure = MarketStructureState.UPTREND_HH_HL,
+            candlePattern = CandlePatternType.NONE,
+            srReaction = SrReactionType.NONE,
+            swingHighs = listOf(waitModerateLevel.price),
+            swingLows = emptyList(),
+            details = emptyList(),
+            resistanceLevels = listOf(waitModerateLevel)
+        )
+
+        val waitResult = StructuralObstacleAssessor.assess(
+            isShort = false,
+            entryTimeframe = Timeframe.M15,
+            entryClosePrice = entryPrice,
+            atr14 = atr,
+            entryVolumeRatio = 1.2,
+            candidatePlan = plan,
+            entryPa = paWait,
+            tfPriceActionMap = emptyMap(),
+            config = BotConfig(),
+            selectedStrategy = AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+            regime = MarketRegime8.STRONG_BULLISH_TREND,
+            lifecycleStage = TrendLifecycleStage.ACTIVE_TREND
+        )
+        assertEquals(ObstacleCategory.MODERATE_OBSTACLE, waitResult.category)
+        assertEquals(ObstacleDecision.WAIT, waitResult.decision)
+        assertFalse(waitResult.passed)
+        assertTrue(waitResult.reason.startsWith("WAIT:"))
+
+        // Reversal strategy tolerates moderate obstacle at 0.72+ TP1 / 1.05+R net
+        val reversalFriendlyModerate = waitModerateLevel.copy(price = 10_190.0) // +1.90x ATR, ~84% TP1, ~1.04R? wait: (190-17)/167 = 1.036 -> use 10_195 -> (195-17)/167 = 1.066R >= 1.05R
+        val reversalPass = StructuralObstacleAssessor.assess(
+            isShort = false,
+            entryTimeframe = Timeframe.M15,
+            entryClosePrice = entryPrice,
+            atr14 = atr,
+            entryVolumeRatio = 1.2,
+            candidatePlan = plan,
+            entryPa = paWait.copy(
+                swingHighs = listOf(reversalFriendlyModerate.copy(price = 10_195.0).price),
+                resistanceLevels = listOf(reversalFriendlyModerate.copy(price = 10_195.0))
+            ),
+            tfPriceActionMap = emptyMap(),
+            config = BotConfig(),
+            selectedStrategy = AdaptiveStrategyType.BULLISH_REVERSAL,
+            regime = MarketRegime8.TREND_TRANSITION,
+            lifecycleStage = TrendLifecycleStage.REVERSAL_NEW_TREND
+        )
+        assertEquals(ObstacleCategory.MODERATE_OBSTACLE, reversalPass.category)
+        assertEquals(ObstacleDecision.PASS, reversalPass.decision)
+        assertTrue(reversalPass.passed)
+
+        // Direct strong HTF obstacle very close (< 0.75x ATR, < 0.90R) -> REJECT
+        val directStrongWall = StructuralLevel(
+            price = 10_045.0,
+            isResistance = true,
+            reactionCount = 4,
+            weightedReactions = 3.6,
+            lastReactionAgeBars = 4,
+            invalidationCount = 0,
+            isInvalidated = false,
+            rejectionStrength = 0.65,
+            volumeRatioAtLevel = 2.2,
+            sourceTimeframe = Timeframe.H4
+        )
+        val rejectResult = StructuralObstacleAssessor.assess(
+            isShort = false,
+            entryTimeframe = Timeframe.M15,
+            entryClosePrice = entryPrice,
+            atr14 = atr,
+            entryVolumeRatio = 1.2,
+            candidatePlan = plan,
+            entryPa = paWait.copy(swingHighs = listOf(directStrongWall.price), resistanceLevels = listOf(directStrongWall)),
+            tfPriceActionMap = mapOf(
+                Timeframe.H4 to paWait.copy(swingHighs = listOf(directStrongWall.price), resistanceLevels = listOf(directStrongWall))
+            ),
+            config = BotConfig(),
+            selectedStrategy = AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+            regime = MarketRegime8.STRONG_BULLISH_TREND,
+            lifecycleStage = TrendLifecycleStage.ACTIVE_TREND
+        )
+        assertEquals(ObstacleCategory.STRONG_OBSTACLE, rejectResult.category)
+        assertEquals(ObstacleDecision.REJECT, rejectResult.decision)
+        assertFalse(rejectResult.passed)
     }
 }

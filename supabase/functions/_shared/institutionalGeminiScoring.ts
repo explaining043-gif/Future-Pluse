@@ -102,10 +102,11 @@ export function evaluateInstitutionalDecision(params: {
 
         if (!quantTradeEligible) {
             const isWaiting =
-                (smartEntryState === SmartEntryTimingState.WAIT_PULLBACK ||
+                analysis.finalOutcome === "WAIT" ||
+                ((smartEntryState === SmartEntryTimingState.WAIT_PULLBACK ||
                     smartEntryState === SmartEntryTimingState.WAIT_CONFIRMATION) &&
-                !reversalInvalidated &&
-                !waveBlocked;
+                    !reversalInvalidated &&
+                    !waveBlocked);
             return {
                 finalDecision: isWaiting ? "WAIT" : "REJECT",
                 aiDisplayStatus: displayStatus,
@@ -113,7 +114,7 @@ export function evaluateInstitutionalDecision(params: {
                 quantitativeGatesPassed: false,
                 fallbackQuantEligible: false,
                 reasonCodes: [isWaiting ? "QUANT_WAIT_ENTRY_TIMING" : "QUANT_HARD_GATES_FAILED"],
-                explanation: analysis.signalReason
+                explanation: analysis.waitCondition ?? analysis.signalReason
             };
         }
 
@@ -124,7 +125,7 @@ export function evaluateInstitutionalDecision(params: {
             quantitativeGatesPassed: true,
             fallbackQuantEligible: true,
             reasonCodes: [aiExecutionStatus === "QUOTA_LIMITED" ? "AI_QUOTA_LIMITED" : "AI_UNAVAILABLE_FALLBACK"],
-            explanation: `Quantitative 10-gate setup ready (${analysis.decision}), but Gemini review is ${aiExecutionStatus}`
+            explanation: `Adaptive Quantitative setup ready (${analysis.decision}), but Gemini review is ${aiExecutionStatus}`
         };
     }
 
@@ -144,14 +145,20 @@ export function evaluateInstitutionalDecision(params: {
 
     // Hard safety gates cannot be bypassed by Gemini APPROVE
     if (hardStructuralReject) {
+        const adaptiveMtfReady = analysis.adaptiveReport
+            ? (analysis.adaptiveReport.mtfAssessment.allowsCandidate && !analysis.adaptiveReport.mtfAssessment.conflictBlocksStrategy)
+            : true;
         const isTimingWaitOnly =
             !quantTradeEligible &&
-            analysis.gates.every((g) => g.passed) &&
             !reversalInvalidated &&
             !waveBlocked &&
-            (smartEntryState === SmartEntryTimingState.WAIT_PULLBACK ||
-                smartEntryState === SmartEntryTimingState.WAIT_CONFIRMATION ||
-                aiResult.final_decision === "WAIT");
+            (analysis.finalOutcome === "WAIT" ||
+                (slGatePassed &&
+                    rrGatePassed &&
+                    adaptiveMtfReady &&
+                    (smartEntryState === SmartEntryTimingState.WAIT_PULLBACK ||
+                        smartEntryState === SmartEntryTimingState.WAIT_CONFIRMATION ||
+                        aiResult.final_decision === "WAIT")));
 
         reasons.push("HARD_QUANT_SAFETY_GATE_BLOCKED", ...aiResult.reason_codes);
         const mappedDecision: InstitutionalFinalDecision =
@@ -196,7 +203,13 @@ export function evaluateInstitutionalDecision(params: {
         };
     }
 
+    const adaptiveContinuationBlocked =
+        Boolean(analysis.adaptiveReport?.lifecycleReport?.blocksNewContinuation) &&
+        (analysis.adaptiveReport?.selectedStrategy === "BULLISH_TREND_FOLLOWING" ||
+            analysis.adaptiveReport?.selectedStrategy === "BEARISH_TREND_FOLLOWING");
+
     const lateOrExhausted =
+        adaptiveContinuationBlocked ||
         aiResult.trend_maturity === "EXHAUSTED_TREND" ||
         aiResult.trend_maturity === "REVERSAL_CONFIRMED" ||
         aiResult.entry_assessment.timing === "OVEREXTENDED" ||

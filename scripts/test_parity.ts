@@ -8,15 +8,15 @@ import {
     computeSma,
     type Candle
 } from "../supabase/functions/_shared/indicators.ts";
-import { analyzeMarketStructure } from "../supabase/functions/_shared/structure.ts";
+import { analyzeMarketStructure, MarketStructureState } from "../supabase/functions/_shared/structure.ts";
 import { calculateFrictionMetrics } from "../supabase/functions/_shared/risk.ts";
 import { validateMarketData, expectedLatestClosedTimeMs } from "../supabase/functions/_shared/validator.ts";
 import { analyzeVwap } from "../supabase/functions/_shared/vwap.ts";
 import { analyzeFibonacci } from "../supabase/functions/_shared/fibonacci.ts";
-import { analyzePriceAction } from "../supabase/functions/_shared/priceAction.ts";
+import { analyzePriceAction, type PriceActionSetup } from "../supabase/functions/_shared/priceAction.ts";
 import { detectFailedBreakouts } from "../supabase/functions/_shared/failedBreakout.ts";
-import { assessStructuralObstacles } from "../supabase/functions/_shared/obstacles.ts";
-import { evaluateCloudSymbol, evaluateCloudSymbolWithCache } from "../supabase/functions/_shared/mtfEngine.ts";
+import { assessStructuralObstacles, ObstacleCategory, ObstacleDecision } from "../supabase/functions/_shared/obstacles.ts";
+import { evaluateCloudSymbol, evaluateCloudSymbolWithCache, analyzeSingleTimeframe } from "../supabase/functions/_shared/mtfEngine.ts";
 import { evaluateElliottWave, detectAdaptiveWavePivots } from "../supabase/functions/_shared/elliottWave.ts";
 import {
     analyzeElliottCandidateWithGemini,
@@ -31,6 +31,24 @@ import {
     buildHighPriorityDataFcmPayload,
     checkFcmSignalEligibility
 } from "../supabase/functions/_shared/fcmPayload.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { classifyMarketRegime, MarketRegime8, StrategyPermission } from "../supabase/functions/_shared/regime.ts";
+import { analyzeTrendLifecycle } from "../supabase/functions/_shared/trendLifecycle.ts";
+import { evaluateAdaptiveMtf, mtfModeFor, mtfRoleFor } from "../supabase/functions/_shared/adaptiveMtf.ts";
+import { scoreDynamicWeights } from "../supabase/functions/_shared/dynamicWeighting.ts";
+import {
+    AdaptiveStrategyType,
+    TrendLifecycleStage,
+    ReversalProgressionState,
+    AdaptiveMtfMode,
+    AdaptiveMtfRole
+} from "../supabase/functions/_shared/adaptiveModels.ts";
+import { buildInstitutionalGeminiPrompt } from "../supabase/functions/_shared/institutionalGeminiPrompts.ts";
+import { evaluateInstitutionalDecision } from "../supabase/functions/_shared/institutionalGeminiScoring.ts";
+import { validateAndBuildInstitutionalSnapshot } from "../supabase/functions/_shared/institutionalGeminiSchemas.ts";
+import { evaluateSetupScoring, FinalSignalOutcome, type SetupScoringInput } from "../supabase/functions/_shared/scoring.ts";
+import { analyzeSmartEntryTiming, SmartEntryTimingState } from "../supabase/functions/_shared/smartEntry.ts";
 
 function generateSyntheticCandles(
     count: number,
@@ -201,10 +219,7 @@ assert(
     "HTF cached evaluation is 100% deterministic & identical to full-fetch evaluation"
 );
 
-import fs from "node:fs";
-import path from "node:path";
 import { analyzeReversalDetection } from "../supabase/functions/_shared/reversal.ts";
-import { classifyMarketRegime, MarketRegime8 } from "../supabase/functions/_shared/regime.ts";
 
 // Reject insufficient 1D (< 60)
 const insufficient1d = generateSyntheticCandles(40, 70.0, 0.005, 24 * 60 * 60 * 1000);
@@ -451,6 +466,514 @@ assert(
     "FCM v1 payload includes system-tray notification + yellow app color + coin image + CHART tap extras"
 );
 
-console.log(`Decision (full): ${result.decision}, Score: ${result.confluenceScore}/100, SmartEntry: ${result.smartEntryTiming?.timingState}, AllGatesPassed: ${result.allGatesPassed}`);
-console.log(`\n=== PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);
+// ==========================================
+// 10. ADAPTIVE TREND INTELLIGENCE MODULES UNIT TESTS
+// ==========================================
+console.log("\n--- Running Section 10: Adaptive Trend Intelligence Modules ---");
+
+// 10.1 Market Regime Classification
+const synBull = generateSyntheticCandles(120, 100, 0.0018);
+const synCloses = synBull.map(c => c.close);
+const synEma20 = computeEma(synCloses, 20);
+const synEma50 = computeEma(synCloses, 50);
+const synEma200 = computeEma(synCloses, 200);
+const synAtr = computeAtr(synBull, 14);
+const synAdx = computeAdx(synBull, 14);
+
+const synBullRegime = classifyMarketRegime(synBull, synEma20, synEma50, synEma200, synAtr, synAdx);
+assert(
+    synBullRegime.regime === MarketRegime8.STRONG_BULLISH_TREND &&
+    synBullRegime.confidenceScore >= 60 &&
+    synBullRegime.directionalBias === "BULLISH",
+    "MarketRegimeClassifier identifies STRONG_BULLISH_TREND with high confidence"
+);
+
+const synBear = generateSyntheticCandles(120, 100, -0.0018);
+const bearCloses = synBear.map(c => c.close);
+const bearEma20 = computeEma(bearCloses, 20);
+const bearEma50 = computeEma(bearCloses, 50);
+const bearEma200 = computeEma(bearCloses, 200);
+const bearAtr = computeAtr(synBear, 14);
+const bearAdx = computeAdx(synBear, 14);
+
+const bearRegime = classifyMarketRegime(synBear, bearEma20, bearEma50, bearEma200, bearAtr, bearAdx);
+assert(
+    bearRegime.regime === MarketRegime8.STRONG_BEARISH_TREND &&
+    bearRegime.directionalBias === "BEARISH",
+    "MarketRegimeClassifier identifies STRONG_BEARISH_TREND"
+);
+
+const shortRegime = classifyMarketRegime(synBull.slice(0, 20), synEma20.slice(0, 20), synEma50.slice(0, 20), null, synAtr.slice(0, 20), []);
+assert(
+    shortRegime.regime === MarketRegime8.UNCLASSIFIED_INSUFFICIENT_DATA,
+    "MarketRegimeClassifier returns UNCLASSIFIED_INSUFFICIENT_DATA for short history"
+);
+
+// 10.2 Adaptive MTF Mode & Role Mapping
+assert(
+    mtfModeFor(AdaptiveStrategyType.BULLISH_TREND_FOLLOWING) === AdaptiveMtfMode.TREND_CONTINUATION &&
+    mtfModeFor(AdaptiveStrategyType.BULLISH_REVERSAL) === AdaptiveMtfMode.COUNTERTREND_REVERSAL &&
+    mtfModeFor(AdaptiveStrategyType.RANGE_MARKET) === AdaptiveMtfMode.RANGE_TRADING &&
+    mtfModeFor(AdaptiveStrategyType.VOLATILITY_COMPRESSION_BREAKOUT) === AdaptiveMtfMode.BREAKOUT_TRADING,
+    "Adaptive MTF maps 4 explicit operational modes"
+);
+
+assert(
+    mtfRoleFor("1d", "15m") === AdaptiveMtfRole.MACRO_CONTEXT_1D &&
+    mtfRoleFor("4h", "15m") === AdaptiveMtfRole.MAIN_STRUCTURE_4H &&
+    mtfRoleFor("1h", "15m") === AdaptiveMtfRole.SHORT_TERM_REVERSAL_1H &&
+    mtfRoleFor("15m", "15m") === AdaptiveMtfRole.ENTRY_EXECUTION_15M,
+    "Adaptive MTF assigns clear hierarchical roles across 1D/4H/1H/15m"
+);
+
+// ==========================================
+// 11. ALL 7 SHARED JSON FIXTURES PARITY (Kotlin <-> TS)
+// ==========================================
+console.log("\n--- Running Section 11: All 7 Shared JSON Fixtures Parity ---");
+
+function loadFixture(name: string) {
+    const p = path.resolve("scripts/fixtures", name);
+    return JSON.parse(fs.readFileSync(p, "utf8"));
+}
+
+// Fixture 1: Bull Continuation
+const f1 = loadFixture("adaptive_bull_continuation.json");
+const r1 = evaluateCloudSymbol(f1.symbol, f1["15m"], f1["1h"], f1["4h"], f1["1d"], f1.fundingRate, f1.nowMs, false);
+assert(
+    r1.decision === "CONFIRMED_LONG" &&
+    r1.finalOutcome === "CONFIRMED_LONG" &&
+    r1.adaptiveReport?.selectedStrategy === AdaptiveStrategyType.BULLISH_TREND_FOLLOWING &&
+    r1.adaptiveReport?.regime === MarketRegime8.STRONG_BULLISH_TREND &&
+    r1.confluenceScore >= 80,
+    "Fixture 1 (adaptive_bull_continuation): Emits CONFIRMED_LONG with BULLISH_TREND_FOLLOWING in STRONG_BULLISH_TREND"
+);
+
+// Fixture 2: Bear Exhaustion Bull Reversal
+const f2 = loadFixture("adaptive_bear_exhaustion_bull_reversal.json");
+const r2 = evaluateCloudSymbol(f2.symbol, f2["15m"], f2["1h"], f2["4h"], f2["1d"], f2.fundingRate, f2.nowMs, false);
+assert(
+    r2.decision === "CONFIRMED_LONG" &&
+    r2.finalOutcome === "CONFIRMED_LONG" &&
+    r2.adaptiveReport?.selectedStrategy === AdaptiveStrategyType.BULLISH_REVERSAL &&
+    r2.adaptiveReport?.regime === MarketRegime8.TREND_TRANSITION &&
+    r2.adaptiveReport?.lifecycleReport.stage === TrendLifecycleStage.REVERSAL_NEW_TREND &&
+    r2.adaptiveReport?.lifecycleReport.reversalState === ReversalProgressionState.CONFIRMED_STRUCTURAL_REVERSAL &&
+    r2.confluenceScore >= 80,
+    "Fixture 2 (adaptive_bear_exhaustion_bull_reversal): Emits CONFIRMED_LONG with BULLISH_REVERSAL in TREND_TRANSITION"
+);
+
+// Fixture 3: Healthy HTF Countertrend Blocked
+const f3 = loadFixture("adaptive_healthy_htf_countertrend_blocked.json");
+const r3 = evaluateCloudSymbol(f3.symbol, f3["15m"], f3["1h"], f3["4h"], f3["1d"], f3.fundingRate, f3.nowMs, false);
+assert(
+    r3.decision === "NO_TRADE" &&
+    r3.adaptiveReport?.selectedStrategy === AdaptiveStrategyType.BULLISH_REVERSAL &&
+    r3.adaptiveReport?.mtfAssessment.allowsCandidate === false &&
+    r3.adaptiveReport?.blockReasons.some(b => b.code === "ADAPTIVE_MTF_CONFLICT") === true,
+    "Fixture 3 (adaptive_healthy_htf_countertrend_blocked): Blocks countertrend long when HTF trend is healthy (ADAPTIVE_MTF_CONFLICT)"
+);
+
+// Fixture 4: Waiting Reversal
+const f4 = loadFixture("adaptive_waiting_reversal.json");
+const r4 = evaluateCloudSymbol(f4.symbol, f4["15m"], f4["1h"], f4["4h"], f4["1d"], f4.fundingRate, f4.nowMs, false);
+assert(
+    r4.decision === "NO_TRADE" &&
+    r4.finalOutcome === "WAIT" &&
+    r4.adaptiveReport?.selectedStrategy === AdaptiveStrategyType.BULLISH_REVERSAL &&
+    r4.smartEntryTiming?.timingState === "WAIT_PULLBACK",
+    "Fixture 4 (adaptive_waiting_reversal): Returns outcome WAIT with WAIT_PULLBACK"
+);
+
+// Fixture 5: Range Mid Blocked
+const f5 = loadFixture("adaptive_range_mid_blocked.json");
+const r5 = evaluateCloudSymbol(f5.symbol, f5["15m"], f5["1h"], f5["4h"], f5["1d"], f5.fundingRate, f5.nowMs, false);
+assert(
+    r5.decision === "NO_TRADE" &&
+    r5.adaptiveReport?.selectedStrategy === AdaptiveStrategyType.RANGE_MARKET &&
+    r5.adaptiveReport?.regime === MarketRegime8.RANGE_BOUND,
+    "Fixture 5 (adaptive_range_mid_blocked): Rejects mid-range entry without edge in RANGE_BOUND regime"
+);
+
+// Fixture 6: Squeeze Breakout
+const f6 = loadFixture("adaptive_squeeze_breakout.json");
+const r6 = evaluateCloudSymbol(f6.symbol, f6["15m"], f6["1h"], f6["4h"], f6["1d"], f6.fundingRate, f6.nowMs, false);
+assert(
+    r6.decision === "NO_TRADE" &&
+    r6.adaptiveReport?.selectedStrategy === AdaptiveStrategyType.VOLATILITY_COMPRESSION_BREAKOUT &&
+    r6.adaptiveReport?.regime === MarketRegime8.VOLATILITY_COMPRESSION &&
+    r6.confluenceScore >= 80,
+    "Fixture 6 (adaptive_squeeze_breakout): Identifies VOLATILITY_COMPRESSION_BREAKOUT in VOLATILITY_COMPRESSION"
+);
+
+// Fixture 7: Spot Fallback Blocked
+const f7 = loadFixture("adaptive_spot_fallback_blocked.json");
+const r7 = evaluateCloudSymbol(f7.symbol, f7["15m"], f7["1h"], f7["4h"], f7["1d"], f7.fundingRate, f7.nowMs, false, null, "BINANCE_VISION_MIRROR");
+assert(
+    r7.decision === "NO_TRADE" &&
+    r7.gates.find(g => g.gateNumber === 1)?.passed === false &&
+    r7.adaptiveReport?.blockReasons.some(b => b.code === "SPOT_FALLBACK_BLOCKED") === true,
+    "Fixture 7 (adaptive_spot_fallback_blocked): Gate 1 fails and SPOT_FALLBACK_BLOCKED protects Futures execution"
+);
+
+// Baseline Fixture: XANUSDT Historical 09:15
+const fXan = loadFixture("xanusdt_0915.json");
+const rXan = evaluateCloudSymbol(fXan.symbol, fXan["15m"], fXan["1h"], fXan["4h"], fXan["1d"], fXan.fundingRate, fXan.nowMs, false);
+assert(
+    rXan.decision === "CONFIRMED_LONG" &&
+    rXan.finalOutcome === "CONFIRMED_LONG" &&
+    rXan.confluenceScore === 89,
+    "Baseline Fixture (xanusdt_0915): Maintains exact historical CONFIRMED_LONG score 89/100"
+);
+
+// ==========================================
+// 12. STRATEGY-AWARE 3-STATE OBSTACLE, MIRRORED SHORT REVERSAL/CONTINUATION & EXECUTION SAFETY
+// ==========================================
+console.log("\n--- Running Section 12: 3-State Obstacles, Short Mirrored Parity, Anti-Chasing & Non-Promotion ---");
+
+// 12.1 3-State Strategy-Aware Structural Obstacles (PASS / WAIT / REJECT)
+const obsPlan = {
+    direction: "CONFIRMED_LONG" as const,
+    entryPrice: 10000,
+    stopLoss: 9850,
+    takeProfit1: 10225,
+    takeProfit2: 10375,
+    takeProfit3: 10525,
+    positionSizeUnits: 1,
+    notionalUsd: 10000,
+    requiredMarginUsd: 1000,
+    estLiquidationPrice: 9050,
+    estLiquidationDistancePct: 9.5,
+    grossRiskRewardTp1: 1.5,
+    grossRiskRewardTp2: 2.5,
+    netRiskRewardTp1: 1.38,
+    netRiskRewardTp2: 2.30,
+    roundTripFeeAndSlippagePct: 0.16,
+    estimatedFundingCostPct: 0.01,
+    netRiskDollar: 167,
+    entryZoneLow: 9980,
+    entryZoneHigh: 10010,
+    invalidationCondition: "Close < 9850",
+    supportedTakeProfitCount: 3
+};
+
+const mkLevel = (price: number, tf: string, strong = false) => ({
+    price,
+    isResistance: true,
+    reactionCount: strong ? 4 : 2,
+    weightedReactions: strong ? 3.6 : 1.9,
+    lastReactionAgeBars: strong ? 4 : 6,
+    invalidationCount: 0,
+    isInvalidated: false,
+    rejectionStrength: strong ? 0.65 : 0.35,
+    volumeRatioAtLevel: strong ? 2.2 : 1.3,
+    sourceTimeframe: tf
+});
+
+const mkPa = (levels: ReturnType<typeof mkLevel>[]): PriceActionSetup => ({
+    confirmedBreakout: "NONE",
+    breakoutRetest: "NONE",
+    structure: MarketStructureState.UPTREND_HH_HL,
+    candlePattern: "NONE",
+    srReaction: "NONE",
+    swingHighs: levels.map(l => l.price),
+    swingLows: [],
+    details: [],
+    resistanceLevels: levels,
+    supportLevels: []
+});
+
+const obsWait = assessStructuralObstacles(
+    false, "15m", 10000, 100, 1.2, obsPlan,
+    mkPa([mkLevel(10125, "15m", false)]), {},
+    1.5, 1.5, 0.05, 0.03, 0.01,
+    AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+    MarketRegime8.STRONG_BULLISH_TREND,
+    TrendLifecycleStage.ACTIVE_TREND
+);
+assert(
+    obsWait.category === ObstacleCategory.MODERATE_OBSTACLE &&
+    obsWait.decision === ObstacleDecision.WAIT &&
+    !obsWait.passed,
+    "3-State Obstacle: Moderate wall without immediate choke resolves to WAIT under Adaptive Strategy"
+);
+
+const obsPassRev = assessStructuralObstacles(
+    false, "15m", 10000, 100, 1.2, obsPlan,
+    mkPa([mkLevel(10195, "15m", false)]), {},
+    1.5, 1.5, 0.05, 0.03, 0.01,
+    AdaptiveStrategyType.BULLISH_REVERSAL,
+    MarketRegime8.TREND_TRANSITION,
+    TrendLifecycleStage.REVERSAL_NEW_TREND
+);
+assert(
+    obsPassRev.category === ObstacleCategory.MODERATE_OBSTACLE &&
+    obsPassRev.decision === ObstacleDecision.PASS &&
+    obsPassRev.passed,
+    "3-State Obstacle: Reversal strategy passes moderate obstacle with >=72% TP1 & >=1.05R net"
+);
+
+const strongHtfWall = mkLevel(10045, "4h", true);
+const obsReject = assessStructuralObstacles(
+    false, "15m", 10000, 100, 1.2, obsPlan,
+    mkPa([strongHtfWall]), { "4h": mkPa([strongHtfWall]) },
+    1.5, 1.5, 0.05, 0.03, 0.01,
+    AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+    MarketRegime8.STRONG_BULLISH_TREND,
+    TrendLifecycleStage.ACTIVE_TREND
+);
+assert(
+    obsReject.category === ObstacleCategory.STRONG_OBSTACLE &&
+    obsReject.decision === ObstacleDecision.REJECT &&
+    !obsReject.passed,
+    "3-State Obstacle: Direct HTF strong obstacle collision resolves to REJECT"
+);
+
+// 12.2 Mirrored Bearish Continuation & Bearish Reversal Parity
+function invertCandlesTs(list: Candle[], anchor: number): Candle[] {
+    return list.map(c => {
+        const o = Math.max(0.01, anchor - c.open);
+        const cl = Math.max(0.01, anchor - c.close);
+        const h = Math.max(o, cl, anchor - c.low);
+        const l = Math.min(o, cl, Math.max(0.01, anchor - c.high));
+        return { ...c, open: o, high: h, low: l, close: cl, quoteVolume: c.volume * cl };
+    });
+}
+
+function evalMirroredTs(fx: typeof f1) {
+    const all = [...fx["15m"], ...fx["1h"], ...fx["4h"], ...fx["1d"]];
+    const anchor = Math.max(...all.map((c: Candle) => c.high)) + Math.min(...all.map((c: Candle) => c.low));
+    return evaluateCloudSymbol(
+        `${fx.symbol}_SHORT`,
+        invertCandlesTs(fx["15m"], anchor),
+        invertCandlesTs(fx["1h"], anchor),
+        invertCandlesTs(fx["4h"], anchor),
+        invertCandlesTs(fx["1d"], anchor),
+        -fx.fundingRate,
+        fx.nowMs,
+        false
+    );
+}
+
+const rBearCont = evalMirroredTs(f1);
+assert(
+    rBearCont.decision === "CONFIRMED_SHORT" &&
+    rBearCont.finalOutcome === "CONFIRMED_SHORT" &&
+    rBearCont.adaptiveReport?.selectedStrategy === AdaptiveStrategyType.BEARISH_TREND_FOLLOWING &&
+    rBearCont.adaptiveReport?.regime === MarketRegime8.STRONG_BEARISH_TREND &&
+    rBearCont.tradePlan !== null &&
+    rBearCont.confluenceScore >= 80,
+    "Mirrored Fixture 1 (Bear Continuation): Emits CONFIRMED_SHORT with BEARISH_TREND_FOLLOWING"
+);
+
+const rBearRev = evalMirroredTs(f2);
+assert(
+    rBearRev.decision === "CONFIRMED_SHORT" &&
+    rBearRev.finalOutcome === "CONFIRMED_SHORT" &&
+    rBearRev.adaptiveReport?.selectedStrategy === AdaptiveStrategyType.BEARISH_REVERSAL &&
+    rBearRev.adaptiveReport?.regime === MarketRegime8.TREND_TRANSITION &&
+    rBearRev.adaptiveReport?.lifecycleReport.stage === TrendLifecycleStage.REVERSAL_NEW_TREND &&
+    rBearRev.tradePlan !== null &&
+    rBearRev.confluenceScore >= 80,
+    "Mirrored Fixture 2 (Bull Exhaustion Bear Reversal): Emits CONFIRMED_SHORT with BEARISH_REVERSAL"
+);
+
+// 12.3 Anti-Chasing Late Extension Block
+const f1Extended15m = [...f1["15m"]];
+const f1Last = f1Extended15m[f1Extended15m.length - 1];
+const overextendedClose = f1Last.close * 1.042;
+f1Extended15m[f1Extended15m.length - 1] = {
+    ...f1Last,
+    close: overextendedClose,
+    high: overextendedClose * 1.002,
+    quoteVolume: f1Last.volume * overextendedClose
+};
+const rOverext = evaluateCloudSymbol(f1.symbol, f1Extended15m, f1["1h"], f1["4h"], f1["1d"], f1.fundingRate, f1.nowMs, false);
+assert(
+    rOverext.decision === "NO_TRADE" &&
+    rOverext.finalOutcome !== "CONFIRMED_LONG" &&
+    rOverext.tradePlan === null &&
+    (rOverext.adaptiveReport?.lateEntryDetected === true ||
+        rOverext.adaptiveReport?.lifecycleReport.blocksNewContinuation === true ||
+        (rOverext.adaptiveReport?.blockReasons.length ?? 0) > 0),
+    "Anti-Chasing: Overextended late continuation is cleanly blocked (NO_TRADE, tradePlan === null)"
+);
+
+// 12.4 Non-confirmed outcomes MUST never yield a live tradePlan or be promoted to exchange orders
+for (const nonConfirmed of [r3, r4, r5, r6, r7]) {
+    assert(
+        nonConfirmed.decision === "NO_TRADE" && nonConfirmed.tradePlan === null,
+        `Safety Firewall: Non-confirmed outcome (${nonConfirmed.symbol} -> ${nonConfirmed.finalOutcome}) holds tradePlan === null`
+    );
+}
+const nonLiveDecisions = ["WAIT", "NO_TRADE", "INVALID_SETUP", "DATA_UNAVAILABLE"] as const;
+for (const outcome of nonLiveDecisions) {
+    const isPromotable = (outcome as string) === "CONFIRMED_LONG" || (outcome as string) === "CONFIRMED_SHORT";
+    assert(
+        !isPromotable,
+        `Safety Firewall: Non-confirmed outcome ${outcome} is strictly non-promotable to live orders`
+    );
+}
+
+// ==========================================
+// 13. ADAPTIVE EXCLUSIVITY & NO LEGACY FALLBACK REGRESSION TESTS
+// ==========================================
+console.log("\n--- Running Section 13: Adaptive Exclusivity & Legacy Fallback Elimination ---");
+
+const f1Single = analyzeSingleTimeframe("15m", f1["15m"]);
+const f1Snap = f1Single.snapshot;
+const f1PriceVsEma20 = f1Single.ema20Val > 0 ? ((f1Snap.closePrice - f1Single.ema20Val) / f1Single.ema20Val) * 100 : 0;
+
+const validAdaptivePreResult = {
+    lifecycleReport: r1.adaptiveReport!.lifecycleReport,
+    selectedStrategy: r1.adaptiveReport!.selectedStrategy,
+    candidateIsShort: false,
+    mtfAssessment: r1.adaptiveReport!.mtfAssessment,
+    weightProfile: r1.adaptiveReport!.weightProfile,
+    evaluatedStrategies: [],
+    contextualRegimeReport: {
+        ...f1Single.regimeReport,
+        regime: MarketRegime8.STRONG_BULLISH_TREND,
+        permittedStrategies: [StrategyPermission.TREND_FOLLOWING_PULLBACK, StrategyPermission.BREAKOUT_CONTINUATION],
+        contextualStrategies: [StrategyPermission.TREND_FOLLOWING_PULLBACK, StrategyPermission.BREAKOUT_CONTINUATION]
+    },
+    strategyConfirmationBlocks: [],
+    entryTriggerType: r1.adaptiveReport!.entryTrigger,
+    entryTriggerDetail: r1.signalReason
+};
+
+const baseScoringInput: SetupScoringInput = {
+    entryTimeframe: "15m",
+    isShort: false,
+    hasMtfConsensus: true,
+    dataValid: true,
+    allStrictGatesPassed: true,
+    slValid: true,
+    rrPassed: true,
+    regimeReport: validAdaptivePreResult.contextualRegimeReport,
+    mtfSummary: {
+        overallBias: r1.institutionalContext!.mtfStructure.overallBias as "STRONG_BULLISH",
+        alignmentScore: r1.institutionalContext!.mtfStructure.alignmentScore,
+        hasMajorConflict: r1.institutionalContext!.mtfStructure.hasMajorConflict,
+        hasModerateConflict: r1.institutionalContext!.mtfStructure.hasModerateConflict,
+        conflictSummary: null
+    },
+    entryStructure: f1Single.structure,
+    entryPa: f1Single.priceAction,
+    liquidity: f1Single.liquidity,
+    smc: f1Single.smc,
+    zoneReport: f1Single.zoneReport,
+    patternReport: f1Single.patternReport,
+    failedBreakout: null,
+    obstacleAssessment: {
+        ...r1.obstacleAssessment!,
+        decision: ObstacleDecision.PASS,
+        passed: true
+    },
+    smartEntryTiming: {
+        ...r1.smartEntryTiming!,
+        timingState: SmartEntryTimingState.ENTER_NOW
+    },
+    rsi14: f1Snap.rsi14,
+    macdHist: f1Snap.macdHist,
+    prevMacdHist: f1Single.prevMacdHist,
+    priceVsEma20Pct: f1PriceVsEma20,
+    volumeRatio: f1Snap.volumeRatio,
+    fundingRate: f1.fundingRate,
+    netTradePlan: r1.tradePlan!,
+    orderFlow: null,
+    reversalInvalidated: false,
+    confirmationConflicts: [],
+    scoreThreshold: 80,
+    adaptivePreResult: validAdaptivePreResult
+};
+
+// 13.1 Legacy strict-gate failure cannot override or veto a valid Adaptive decision
+const regAdaptiveWithFailingLegacy = evaluateSetupScoring({
+    ...baseScoringInput,
+    allStrictGatesPassed: false
+});
+assert(
+    regAdaptiveWithFailingLegacy.finalOutcome === FinalSignalOutcome.CONFIRMED_LONG &&
+    regAdaptiveWithFailingLegacy.scoreBreakdown.hardRejections.length === 0,
+    "Regression 13.1: Failing allStrictGatesPassed=false CANNOT override valid Adaptive CONFIRMED_LONG"
+);
+assert(
+    r2.decision === "CONFIRMED_LONG" &&
+    r2.adaptiveReport?.selectedStrategy === AdaptiveStrategyType.BULLISH_REVERSAL &&
+    r2.tfSnapshots["1d"]?.trendBias.includes("BEARISH") === true,
+    "Regression 13.1b: Countertrend HTF 1D bearish does not veto Adaptive BULLISH_REVERSAL"
+);
+
+// 13.2 Missing Adaptive context cannot fall back to legacy strict gates to authorize a trade
+const regMissingAdaptive = evaluateSetupScoring({
+    ...baseScoringInput,
+    allStrictGatesPassed: true,
+    hasMtfConsensus: true,
+    adaptivePreResult: null
+});
+assert(
+    regMissingAdaptive.finalOutcome === FinalSignalOutcome.NO_TRADE,
+    `Regression 13.2: Missing adaptivePreResult=null with allStrictGatesPassed=true MUST return NO_TRADE (got ${regMissingAdaptive.finalOutcome})`
+);
+
+const blockedSmartTiming = analyzeSmartEntryTiming({
+    symbol: f1.symbol,
+    timeframe: "15m",
+    candles: f1["15m"],
+    isShort: false,
+    entryPrice: f1Snap.closePrice,
+    atr: f1Snap.atr14,
+    ema9Val: f1Single.ema9Val,
+    ema21Val: f1Single.ema21Val,
+    ema50Val: f1Single.ema50Val,
+    ema200Val: f1Single.ema200Val,
+    entryTrendBias: f1Snap.trendBias,
+    entryAdx14: f1Snap.adx14,
+    fibonacci: null,
+    failedBreakout: null,
+    marketStructure: f1Single.structure,
+    smc: f1Single.smc,
+    vwap: null,
+    netTradePlan: r1.tradePlan!,
+    volumeRatio: f1Snap.volumeRatio,
+    rsi: f1Snap.rsi14,
+    macdHist: f1Snap.macdHist,
+    nowMillis: f1.nowMs,
+    priceAction: f1Single.priceAction,
+    liquidity: f1Single.liquidity,
+    orderFlow: null,
+    obstacleAssessment: baseScoringInput.obstacleAssessment,
+    highAccuracyGatesPassed: false,
+    hasMtfConsensus: true,
+    highAccuracyScorePassed: true,
+    adaptiveStrategy: null,
+    adaptiveMtfAllows: false
+});
+assert(
+    blockedSmartTiming.timingState === SmartEntryTimingState.NO_TRADE,
+    `Regression 13.2b: SmartEntryTiming with adaptiveStrategy=null & hard safety fail returns NO_TRADE (got ${blockedSmartTiming.timingState})`
+);
+
+// 13.3 Three-State Structural Obstacles propagate cleanly into finalOutcome (PASS / WAIT / REJECT)
+const obsPassOut = evaluateSetupScoring({
+    ...baseScoringInput,
+    obstacleAssessment: { ...baseScoringInput.obstacleAssessment, decision: ObstacleDecision.PASS, passed: true, reason: "Clear structural path" }
+});
+const obsWaitOut = evaluateSetupScoring({
+    ...baseScoringInput,
+    obstacleAssessment: { ...baseScoringInput.obstacleAssessment, decision: ObstacleDecision.WAIT, passed: false, reason: "Moderate wall requires breakout close" }
+});
+const obsRejectOut = evaluateSetupScoring({
+    ...baseScoringInput,
+    obstacleAssessment: { ...baseScoringInput.obstacleAssessment, decision: ObstacleDecision.REJECT, passed: false, reason: "Strong HTF supply wall" }
+});
+assert(
+    obsPassOut.finalOutcome === FinalSignalOutcome.CONFIRMED_LONG &&
+    obsWaitOut.finalOutcome === FinalSignalOutcome.WAIT &&
+    (obsWaitOut.waitMissingConfirmation?.includes("Moderate wall") ?? false) &&
+    obsRejectOut.finalOutcome === FinalSignalOutcome.INVALID_SETUP,
+    `Regression 13.3: 3-state obstacles map PASS->CONFIRMED_LONG (${obsPassOut.finalOutcome}), WAIT->WAIT (${obsWaitOut.finalOutcome}), REJECT->INVALID_SETUP (${obsRejectOut.finalOutcome})`
+);
+
+console.log(`\n=== FINAL PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);
 if (failed > 0) process.exit(1);

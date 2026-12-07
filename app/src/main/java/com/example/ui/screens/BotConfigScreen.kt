@@ -180,7 +180,7 @@ fun BotConfigScreen(
                         AnalysisMode.entries.forEach { mode ->
                             val selected = config.analysisMode == mode
                             val subtitle = if (mode == AnalysisMode.HIGH_ACCURACY) {
-                                "1D/4H/1H/Entry closed candles + 10 strict gates (net R:R, SMC, obstacle & volatility checks)"
+                                "Adaptive Trend Intelligence (Regime, Lifecycle, Strategies A–G, Role MTF) + independent SL, Net R:R & data safety firewall"
                             } else {
                                 "Single-TF weighted heuristic scanner with higher signal frequency"
                             }

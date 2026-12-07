@@ -1,12 +1,16 @@
 package com.example.analysis
 
+import com.example.model.AdaptiveStrategyType
 import com.example.model.BotConfig
+import com.example.model.MarketRegime8
 import com.example.model.NetTradePlan
 import com.example.model.ObstacleCategory
+import com.example.model.ObstacleDecision
 import com.example.model.PriceActionSetup
 import com.example.model.StructuralLevel
 import com.example.model.StructuralObstacleAssessment
 import com.example.model.Timeframe
+import com.example.model.TrendLifecycleStage
 import com.example.ui.components.formatPrice
 import java.util.Locale
 import kotlin.math.abs
@@ -15,13 +19,13 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Adaptive Structural Obstacle Assessment engine replacing the binary 0.65x ATR rejection check.
- * Classifies opposing S&R levels into STRONG, MODERATE, WEAK, or NO_SIGNIFICANT_OBSTACLE using:
- * - Recency-weighted historical price reactions and broken-level invalidation
- * - Opposing rejection wick strength and trading volume at the level
- * - Higher-timeframe (1H / 4H / 1D) S&R confluence
- * - Distance from actual proposed entry price in ATR units
- * - Available runway to TP1 and cost-adjusted Net Risk-to-Reward before the obstacle
+ * Strategy-Aware Structural Obstacle Assessment engine replacing binary legacy blocking.
+ * Classifies opposing S&R levels into STRONG, MODERATE, WEAK, or NO_SIGNIFICANT_OBSTACLE and
+ * resolves a 3-state ObstacleDecision (PASS / WAIT / REJECT) using:
+ * - Selected Adaptive Strategy (Trend-Following vs Reversal vs Range vs Compression Breakout)
+ * - Market Regime and Trend Lifecycle stage
+ * - Recency-weighted historical price reactions, rejection wicks, volume, and HTF confluence
+ * - Distance from proposed entry in ATR units & cost-adjusted Net R:R before the obstacle
  */
 object StructuralObstacleAssessor {
 
@@ -47,7 +51,10 @@ object StructuralObstacleAssessor {
         candidatePlan: NetTradePlan?,
         entryPa: PriceActionSetup,
         tfPriceActionMap: Map<Timeframe, PriceActionSetup>,
-        config: BotConfig
+        config: BotConfig,
+        selectedStrategy: AdaptiveStrategyType? = null,
+        regime: MarketRegime8? = null,
+        lifecycleStage: TrendLifecycleStage? = null
     ): StructuralObstacleAssessment {
         val entryPrice = candidatePlan?.entryPrice ?: entryClosePrice
         val safeAtr = atr14.coerceAtLeast(entryPrice * 0.001)
@@ -86,7 +93,6 @@ object StructuralObstacleAssessor {
 
         val matchTol = max(entryPrice * 0.005, safeAtr * 0.65)
 
-        // Merge entry-TF levels with overlapping HTF levels, plus standalone HTF levels in corridor
         val mergedPairs = mutableListOf<Pair<StructuralLevel, List<Timeframe>>>()
         val matchedHtfIds = mutableSetOf<Int>()
 
@@ -107,9 +113,12 @@ object StructuralObstacleAssessor {
             }
         }
 
+        val strategyTag = selectedStrategy?.let { "${it.code}. ${it.label}" } ?: "General"
+
         if (mergedPairs.isEmpty()) {
             return clearAssessment(
-                reason = "No active opposing S&R obstacle within ${String.format(Locale.US, "%.2f", corridorMaxGap / safeAtr)}x ATR corridor (100%+ TP1 space open)"
+                reason = "No active opposing S&R obstacle within ${String.format(Locale.US, "%.2f", corridorMaxGap / safeAtr)}x ATR corridor (100%+ TP1 space open)",
+                strategyContextNote = "$strategyTag cleared: open structural corridor"
             )
         }
 
@@ -127,7 +136,6 @@ object StructuralObstacleAssessor {
             )
         }
 
-        // Exclude distant levels beyond both 1.5x ATR and 1.05x TP1 with sufficient Net R:R
         val activeThreats = evaluated.filter { it.category != ObstacleCategory.NO_SIGNIFICANT_OBSTACLE }
         if (activeThreats.isEmpty()) {
             val farthest = evaluated.minByOrNull { it.tp1SpaceRatio }
@@ -141,7 +149,8 @@ object StructuralObstacleAssessor {
                     "Nearest opposing level @ ${formatPrice(farthest.level.price)} sits ${String.format(Locale.US, "%.2f", farthest.distanceAtr)}x ATR (${String.format(Locale.US, "%.0f", farthest.tp1SpaceRatio * 100)}% TP1, ${String.format(Locale.US, "%.2f", farthest.obstacleNetRr)}R net)"
                 } else {
                     "Full runway open to TP1 & TP2"
-                }
+                },
+                strategyContextNote = "$strategyTag cleared: sufficient runway before opposing structure"
             )
         }
 
@@ -153,31 +162,77 @@ object StructuralObstacleAssessor {
             )
         )!!
 
-        val passed: Boolean
+        val isReversalOrRange = selectedStrategy == AdaptiveStrategyType.BULLISH_REVERSAL ||
+            selectedStrategy == AdaptiveStrategyType.BEARISH_REVERSAL ||
+            selectedStrategy == AdaptiveStrategyType.RANGE_MARKET
+        val isBreakout = selectedStrategy == AdaptiveStrategyType.VOLATILITY_COMPRESSION_BREAKOUT
+        val isContinuation = selectedStrategy == AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
+            selectedStrategy == AdaptiveStrategyType.BEARISH_TREND_FOLLOWING
+
+        val decision: ObstacleDecision
         val reason: String
+        val strategyContextNote: String
         val tp1Pct = primary.tp1SpaceRatio * 100.0
         val htfTag = if (primary.htfConfluence.isEmpty()) "Entry TF" else primary.htfConfluence.joinToString("/") { it.label }
 
         when (primary.category) {
             ObstacleCategory.STRONG_OBSTACLE -> {
                 val requiredNetRr = max(1.15, 0.85 * minNetRr)
-                passed = primary.distanceAtr >= 1.15 &&
+                val clearedStrong = primary.distanceAtr >= 1.15 &&
                     primary.tp1SpaceRatio >= 0.95 &&
                     primary.obstacleNetRr >= requiredNetRr
-                reason = if (passed) {
-                    "STRONG OBSTACLE @ ${formatPrice(primary.level.price)} cleared (${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR • ${String.format(Locale.US, "%.0f", tp1Pct)}% TP1 • ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net)"
-                } else {
-                    "STRONG OBSTACLE @ ${formatPrice(primary.level.price)} (S=${primary.wallStrengthScore}/100): ${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR away • ${primary.level.reactionCount} reactions • ${String.format(Locale.US, "%.2f", primary.level.volumeRatioAtLevel)}x vol • $htfTag • ${String.format(Locale.US, "%.0f", tp1Pct)}% TP1 space • ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net (< ${String.format(Locale.US, "%.2f", requiredNetRr)}R / 95% TP1)"
+                val waitBreakoutClearance = !clearedStrong &&
+                    selectedStrategy != null &&
+                    primary.obstacleNetRr >= 0.90 &&
+                    primary.distanceAtr >= 0.75 &&
+                    (isBreakout || isReversalOrRange || (isContinuation && lifecycleStage != TrendLifecycleStage.EXHAUSTED_TREND))
+
+                decision = when {
+                    clearedStrong -> ObstacleDecision.PASS
+                    waitBreakoutClearance -> ObstacleDecision.WAIT
+                    else -> ObstacleDecision.REJECT
+                }
+                reason = when (decision) {
+                    ObstacleDecision.PASS ->
+                        "STRONG OBSTACLE @ ${formatPrice(primary.level.price)} cleared (${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR • ${String.format(Locale.US, "%.0f", tp1Pct)}% TP1 • ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net)"
+                    ObstacleDecision.WAIT ->
+                        "WAIT: STRONG OBSTACLE @ ${formatPrice(primary.level.price)} (${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR, ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net). Await confirmed breakout close or pullback before entry."
+                    ObstacleDecision.REJECT ->
+                        "STRONG OBSTACLE @ ${formatPrice(primary.level.price)} (S=${primary.wallStrengthScore}/100): ${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR away • ${primary.level.reactionCount} reactions • ${String.format(Locale.US, "%.2f", primary.level.volumeRatioAtLevel)}x vol • $htfTag • ${String.format(Locale.US, "%.0f", tp1Pct)}% TP1 space • ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net (< ${String.format(Locale.US, "%.2f", requiredNetRr)}R / 95% TP1)"
+                }
+                strategyContextNote = when (decision) {
+                    ObstacleDecision.PASS -> "$strategyTag: HTF wall beyond TP1 clearance threshold"
+                    ObstacleDecision.WAIT -> "$strategyTag paused pending breakout/pullback past ${formatPrice(primary.level.price)}"
+                    ObstacleDecision.REJECT -> "$strategyTag blocked: direct collision with HTF strong obstacle"
                 }
             }
 
             ObstacleCategory.MODERATE_OBSTACLE -> {
-                passed = (primary.tp1SpaceRatio >= 0.80 || primary.distanceAtr >= 0.65) &&
+                val reversalOrRangeCleared = isReversalOrRange &&
+                    (primary.tp1SpaceRatio >= 0.72 || primary.distanceAtr >= 0.55) &&
                     primary.obstacleNetRr >= 1.05
-                reason = if (passed) {
-                    "MODERATE OBSTACLE @ ${formatPrice(primary.level.price)} passed clearance (${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR • ${String.format(Locale.US, "%.0f", tp1Pct)}% TP1 • ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net >= 1.05R)"
-                } else {
-                    "MODERATE OBSTACLE @ ${formatPrice(primary.level.price)} (S=${primary.wallStrengthScore}/100): ${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR away • ${primary.level.reactionCount} reactions • $htfTag • ${String.format(Locale.US, "%.0f", tp1Pct)}% TP1 space • ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net (< 1.05R min)"
+                val standardCleared = (primary.tp1SpaceRatio >= 0.80 || primary.distanceAtr >= 0.65) &&
+                    primary.obstacleNetRr >= 1.05
+                val clearedMod = standardCleared || reversalOrRangeCleared
+                val severeImmediateChoke = primary.obstacleNetRr < 0.70 && primary.distanceAtr < 0.40 && !isBreakout
+
+                decision = when {
+                    clearedMod -> ObstacleDecision.PASS
+                    selectedStrategy != null && !severeImmediateChoke -> ObstacleDecision.WAIT
+                    else -> ObstacleDecision.REJECT
+                }
+                reason = when (decision) {
+                    ObstacleDecision.PASS ->
+                        "MODERATE OBSTACLE @ ${formatPrice(primary.level.price)} passed clearance (${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR • ${String.format(Locale.US, "%.0f", tp1Pct)}% TP1 • ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net >= 1.05R)"
+                    ObstacleDecision.WAIT ->
+                        "WAIT: MODERATE OBSTACLE @ ${formatPrice(primary.level.price)} (${String.format(Locale.US, "%.0f", tp1Pct)}% TP1, ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net). Wait for breakout close through wall or pullback restoring >= ${String.format(Locale.US, "%.1f", minNetRr)}R."
+                    ObstacleDecision.REJECT ->
+                        "MODERATE OBSTACLE @ ${formatPrice(primary.level.price)} (S=${primary.wallStrengthScore}/100): ${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR away • ${primary.level.reactionCount} reactions • $htfTag • ${String.format(Locale.US, "%.0f", tp1Pct)}% TP1 space • ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net (< 1.05R min)"
+                }
+                strategyContextNote = when (decision) {
+                    ObstacleDecision.PASS -> "$strategyTag cleared moderate level (${regime?.label ?: "regime"} runway ok)"
+                    ObstacleDecision.WAIT -> "$strategyTag waiting for clean breakout or deeper pullback away from ${formatPrice(primary.level.price)}"
+                    ObstacleDecision.REJECT -> "$strategyTag blocked: reward before moderate obstacle severely choked"
                 }
             }
 
@@ -186,20 +241,30 @@ object StructuralObstacleAssessor {
                     primary.tp1SpaceRatio < 0.50 &&
                     primary.obstacleNetRr < 0.80 &&
                     entryVolumeRatio < 1.15
-                passed = !microChoke
-                reason = if (passed) {
-                    "WEAK OBSTACLE @ ${formatPrice(primary.level.price)} cleared (S=${primary.wallStrengthScore}/100 • ${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR • ${primary.level.reactionCount} touch • ${String.format(Locale.US, "%.2f", primary.level.volumeRatioAtLevel)}x vol • ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net)"
-                } else {
-                    "Immediate WEAK OBSTACLE cap @ ${formatPrice(primary.level.price)} (${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR < 0.25x, ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net < 0.80R, vol ${String.format(Locale.US, "%.2f", entryVolumeRatio)}x)"
+                decision = when {
+                    !microChoke -> ObstacleDecision.PASS
+                    isBreakout -> ObstacleDecision.WAIT
+                    else -> ObstacleDecision.REJECT
                 }
+                reason = when (decision) {
+                    ObstacleDecision.PASS ->
+                        "WEAK OBSTACLE @ ${formatPrice(primary.level.price)} cleared (S=${primary.wallStrengthScore}/100 • ${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR • ${primary.level.reactionCount} touch • ${String.format(Locale.US, "%.2f", primary.level.volumeRatioAtLevel)}x vol • ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net)"
+                    ObstacleDecision.WAIT ->
+                        "WAIT: Weak cap @ ${formatPrice(primary.level.price)} requires volume expansion (>= 1.25x) breakout close"
+                    ObstacleDecision.REJECT ->
+                        "Immediate WEAK OBSTACLE cap @ ${formatPrice(primary.level.price)} (${String.format(Locale.US, "%.2f", primary.distanceAtr)}x ATR < 0.25x, ${String.format(Locale.US, "%.2f", primary.obstacleNetRr)}R net < 0.80R, vol ${String.format(Locale.US, "%.2f", entryVolumeRatio)}x)"
+                }
+                strategyContextNote = "$strategyTag: minor S&R reaction level (${decision.label})"
             }
 
             ObstacleCategory.NO_SIGNIFICANT_OBSTACLE -> {
-                passed = true
+                decision = ObstacleDecision.PASS
                 reason = "No significant S&R obstacle before TP1"
+                strategyContextNote = "$strategyTag cleared: open path to TP1"
             }
         }
 
+        val passed = decision == ObstacleDecision.PASS
         return StructuralObstacleAssessment(
             category = primary.category,
             obstaclePrice = primary.level.price,
@@ -215,7 +280,9 @@ object StructuralObstacleAssessor {
             tp1SpacePct = tp1Pct,
             obstacleNetRr = primary.obstacleNetRr,
             passed = passed,
-            reason = reason
+            reason = reason,
+            decision = decision,
+            strategyContextNote = strategyContextNote
         )
     }
 
@@ -291,7 +358,8 @@ object StructuralObstacleAssessor {
         distancePct: Double? = null,
         tp1SpacePct: Double? = null,
         obstacleNetRr: Double? = null,
-        reason: String
+        reason: String,
+        strategyContextNote: String? = null
     ) = StructuralObstacleAssessment(
         category = ObstacleCategory.NO_SIGNIFICANT_OBSTACLE,
         obstaclePrice = obstaclePrice,
@@ -307,6 +375,8 @@ object StructuralObstacleAssessor {
         tp1SpacePct = tp1SpacePct,
         obstacleNetRr = obstacleNetRr,
         passed = true,
-        reason = reason
+        reason = reason,
+        decision = ObstacleDecision.PASS,
+        strategyContextNote = strategyContextNote
     )
 }

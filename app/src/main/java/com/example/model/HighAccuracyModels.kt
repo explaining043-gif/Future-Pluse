@@ -98,6 +98,12 @@ enum class ObstacleCategory(val label: String) {
     NO_SIGNIFICANT_OBSTACLE("NO SIGNIFICANT OBSTACLE")
 }
 
+enum class ObstacleDecision(val label: String) {
+    PASS("PASS"),
+    WAIT("WAIT"),
+    REJECT("REJECT")
+}
+
 data class StructuralLevel(
     val price: Double,
     val isResistance: Boolean,
@@ -126,7 +132,9 @@ data class StructuralObstacleAssessment(
     val tp1SpacePct: Double?,
     val obstacleNetRr: Double?,
     val passed: Boolean,
-    val reason: String
+    val reason: String,
+    val decision: ObstacleDecision = if (passed) ObstacleDecision.PASS else ObstacleDecision.REJECT,
+    val strategyContextNote: String? = null
 )
 
 data class PriceActionSetup(
@@ -232,7 +240,8 @@ data class HighAccuracyEvaluation(
     },
     val waitCondition: String? = null,
     val explainableReport: ExplainableAnalysisReport? = null,
-    val elliottWave: ElliottWaveAnalysis? = null
+    val elliottWave: ElliottWaveAnalysis? = null,
+    val adaptiveReport: AdaptiveDecisionReport? = null
 )
 
 enum class BacktestRegime(val label: String) {
@@ -275,7 +284,13 @@ data class BacktestTrade(
     val volatilityRegime: BacktestRegime,
     val split: BacktestSplit,
     val setupCategory: String = "Breakout / Structure",
-    val layeredRegime: MarketRegime8 = MarketRegime8.WEAK_TREND
+    val layeredRegime: MarketRegime8 = MarketRegime8.WEAK_TREND,
+    val strategyType: AdaptiveStrategyType = AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+    val lifecycleStage: TrendLifecycleStage = TrendLifecycleStage.ACTIVE_TREND,
+    val holdBars: Int = 1,
+    val hitTp1Partial: Boolean = false,
+    val lateEntryFlag: Boolean = false,
+    val falseReversalFlag: Boolean = false
 )
 
 data class BacktestSegmentStats(
@@ -313,5 +328,9 @@ data class BacktestReport(
     val trades: List<BacktestTrade>,
     val maxConsecutiveLosses: Int = 0,
     val setupCategoryStats: List<BacktestSegmentStats> = emptyList(),
-    val layeredRegimeStats: List<BacktestSegmentStats> = emptyList()
+    val layeredRegimeStats: List<BacktestSegmentStats> = emptyList(),
+    val strategyStats: List<BacktestSegmentStats> = emptyList(),
+    val regimePerformanceReports: List<RegimePerformanceReport> = emptyList(),
+    val qualityDiagnostics: BacktestQualityDiagnostics? = null,
+    val walkForwardFolds: List<WalkForwardFoldSummary> = emptyList()
 )

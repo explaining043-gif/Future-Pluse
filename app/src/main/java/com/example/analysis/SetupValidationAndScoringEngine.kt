@@ -1,5 +1,7 @@
 package com.example.analysis
 
+import com.example.model.AdaptiveDecisionReport
+import com.example.model.AdaptiveStrategyType
 import com.example.model.BotConfig
 import com.example.model.BreakoutDirection
 import com.example.model.Candle
@@ -20,6 +22,7 @@ import com.example.model.MarketStructureState
 import com.example.model.MomentumVolumeReport
 import com.example.model.MultiTimeframeStructureReport
 import com.example.model.NetTradePlan
+import com.example.model.ObstacleDecision
 import com.example.model.OpenInterestAnalysis
 import com.example.model.OrderFlowAnalysis
 import com.example.model.PatternDetectionReport
@@ -90,13 +93,15 @@ object SetupValidationAndScoringEngine {
         failedBreakout: FailedBreakoutAnalysis?,
         trendReversal: TrendReversalAnalysis?,
         smartEntryTiming: SmartEntryTimingAnalysis,
-        strictGates: List<SignalGateResult>,
+        strictGates: List<SignalGateResult> = emptyList(),
         confirmationConflicts: List<String>,
         candidatePlan: NetTradePlan?,
         calibratedProb: Int?,
         calibrationSampleCount: Int,
         calibrationNote: String,
-        elliottWave: ElliottWaveAnalysis? = null
+        elliottWave: ElliottWaveAnalysis? = null,
+        adaptivePreResult: AdaptiveTrendIntelligenceController.PreTimingPlanResult? = null,
+        dataValid: Boolean = !isSpotFallback
     ): EvaluationBundle {
         val (triggerType, triggerDetail) = resolveEntryTrigger(
             isShort = candidateIsShort,
@@ -115,33 +120,47 @@ object SetupValidationAndScoringEngine {
                 it == com.example.model.StructureBreakType.CHOCH_BEARISH
         } == true
 
-        val inferredStrategy = when (triggerType) {
-            EntryTriggerType.CONFIRMED_BREAKOUT,
-            EntryTriggerType.PATTERN_BREAKOUT -> StrategyPermission.BREAKOUT_CONTINUATION
-            EntryTriggerType.BREAKOUT_RETEST -> StrategyPermission.TREND_FOLLOWING_PULLBACK
-            EntryTriggerType.SR_REJECTION -> if (regimeReport.regime == MarketRegime8.RANGE_BOUND) {
-                StrategyPermission.MEAN_REVERSION_SR
-            } else {
-                StrategyPermission.TREND_FOLLOWING_PULLBACK
+        val selectedAdaptiveStrategy = adaptivePreResult?.selectedStrategy
+        val isReversalStrategy = selectedAdaptiveStrategy == AdaptiveStrategyType.BULLISH_REVERSAL ||
+            selectedAdaptiveStrategy == AdaptiveStrategyType.BEARISH_REVERSAL
+        val isBreakoutStrategy = selectedAdaptiveStrategy == AdaptiveStrategyType.VOLATILITY_COMPRESSION_BREAKOUT
+        val isRangeStrategy = selectedAdaptiveStrategy == AdaptiveStrategyType.RANGE_MARKET
+
+        val inferredStrategy = when {
+            isReversalStrategy -> StrategyPermission.REVERSAL_CHOCH_SWEEP
+            isBreakoutStrategy -> StrategyPermission.BREAKOUT_CONTINUATION
+            isRangeStrategy -> StrategyPermission.MEAN_REVERSION_SR
+            else -> when (triggerType) {
+                EntryTriggerType.CONFIRMED_BREAKOUT,
+                EntryTriggerType.PATTERN_BREAKOUT -> StrategyPermission.BREAKOUT_CONTINUATION
+                EntryTriggerType.BREAKOUT_RETEST -> StrategyPermission.TREND_FOLLOWING_PULLBACK
+                EntryTriggerType.SR_REJECTION -> if (regimeReport.regime == MarketRegime8.RANGE_BOUND) {
+                    StrategyPermission.MEAN_REVERSION_SR
+                } else {
+                    StrategyPermission.TREND_FOLLOWING_PULLBACK
+                }
+                EntryTriggerType.LIQUIDITY_SWEEP_CONFIRMATION -> if (isAlignedStrongTrend) {
+                    StrategyPermission.TREND_FOLLOWING_PULLBACK
+                } else {
+                    StrategyPermission.REVERSAL_CHOCH_SWEEP
+                }
+                EntryTriggerType.BOS_CHOCH_CONFIRMATION -> if (isAlignedStrongTrend && !isChochEvent) {
+                    StrategyPermission.TREND_FOLLOWING_PULLBACK
+                } else {
+                    StrategyPermission.REVERSAL_CHOCH_SWEEP
+                }
+                EntryTriggerType.NONE -> StrategyPermission.TREND_FOLLOWING_PULLBACK
             }
-            EntryTriggerType.LIQUIDITY_SWEEP_CONFIRMATION -> if (isAlignedStrongTrend) {
-                StrategyPermission.TREND_FOLLOWING_PULLBACK
-            } else {
-                StrategyPermission.REVERSAL_CHOCH_SWEEP
-            }
-            EntryTriggerType.BOS_CHOCH_CONFIRMATION -> if (isAlignedStrongTrend && !isChochEvent) {
-                StrategyPermission.TREND_FOLLOWING_PULLBACK
-            } else {
-                StrategyPermission.REVERSAL_CHOCH_SWEEP
-            }
-            EntryTriggerType.NONE -> StrategyPermission.TREND_FOLLOWING_PULLBACK
         }
 
+        val activeRegimePerms = adaptivePreResult?.contextualRegimeReport?.contextualStrategies
+            ?: regimeReport.contextualStrategies
         val regimePermits = regimeReport.regime != MarketRegime8.UNCLASSIFIED_INSUFFICIENT_DATA &&
-            (inferredStrategy in regimeReport.permittedStrategies ||
+            (inferredStrategy in activeRegimePerms ||
                 ((regimeReport.regime == MarketRegime8.WEAK_TREND ||
-                    (regimeReport.regime == MarketRegime8.TREND_TRANSITION && hasMtfConsensus)) &&
-                    triggerType != EntryTriggerType.NONE))
+                    (regimeReport.regime == MarketRegime8.TREND_TRANSITION && (hasMtfConsensus || adaptivePreResult?.mtfAssessment?.allowsCandidate == true))) &&
+                    triggerType != EntryTriggerType.NONE) ||
+                selectedAdaptiveStrategy == AdaptiveStrategyType.HIGH_VOLATILITY)
 
         val isOverextended = abs(momentumReport.priceVsEma20Pct) > 4.5 ||
             (smartEntryTiming.timingState == SmartEntryTimingState.WAIT_PULLBACK && abs(momentumReport.priceVsEma20Pct) > 2.8)
@@ -154,47 +173,93 @@ object SetupValidationAndScoringEngine {
             candidatePlan.netRiskRewardTp1 >= minNetRr
         }
 
-        val slValid = strictGates.firstOrNull { it.gateNumber == 8 }?.passed == true
-        val noDataIssues = strictGates.firstOrNull { it.gateNumber == 1 }?.passed == true
-        val noContradiction = strictGates.firstOrNull { it.gateNumber == 10 }?.passed == true
-        val momGateOk = strictGates.firstOrNull { it.gateNumber == 5 }?.passed == true
+        val slDistancePct = if (candidatePlan != null && candidatePlan.entryPrice > 0.0) {
+            abs(candidatePlan.entryPrice - candidatePlan.stopLoss) / candidatePlan.entryPrice * 100.0
+        } else 0.0
+        val slValid = candidatePlan != null && slDistancePct in 0.35..5.5
+        val noDataIssues = dataValid && !isSpotFallback
+        val momGateOk = if (isReversalStrategy) {
+            if (!candidateIsShort) {
+                (momentumReport.macdHist > 0.0 ||
+                    momentumReport.macdHist > entryStatus.macdHist ||
+                    momentumReport.rsiDivergence.contains("Bull", ignoreCase = true)) &&
+                    momentumReport.rsi14 in 24.0..70.0
+            } else {
+                (momentumReport.macdHist < 0.0 ||
+                    momentumReport.macdHist < entryStatus.macdHist ||
+                    momentumReport.rsiDivergence.contains("Bear", ignoreCase = true)) &&
+                    momentumReport.rsi14 in 30.0..76.0
+            }
+        } else {
+            if (!candidateIsShort) {
+                momentumReport.macdHist > 0.0 && momentumReport.rsi14 in 40.0..72.0
+            } else {
+                momentumReport.macdHist < 0.0 && momentumReport.rsi14 in 28.0..60.0
+            }
+        }
         val volGateOk = momentumReport.volumeRatio >= 0.85
 
+        val adaptiveMtfAllows = adaptivePreResult?.mtfAssessment?.let {
+            it.allowsCandidate && !it.conflictBlocksStrategy
+        } ?: false
+        val adaptiveMtfConflict = adaptivePreResult?.mtfAssessment?.conflictBlocksStrategy ?: true
+
+        val obstacleReject = obstacleAssessment.decision == ObstacleDecision.REJECT ||
+            (!obstacleAssessment.passed && obstacleAssessment.decision != ObstacleDecision.WAIT)
+        val obstacleWait = obstacleAssessment.decision == ObstacleDecision.WAIT
+        val opposingTrapBlocked = (!candidateIsShort && failedBreakout?.hasActiveBullTrap == true) ||
+            (candidateIsShort && failedBreakout?.hasActiveBearTrap == true) ||
+            trendReversal?.invalidationTriggered == true
+        val noContradiction = !obstacleReject &&
+            !opposingTrapBlocked &&
+            confirmationConflicts.none { !it.startsWith("Multi-Timeframe") }
+
         val setupCriteria = listOf(
-            SetupCriterionResult(1, "Market Regime Suitability", regimePermits,
-                if (regimePermits) "${regimeReport.regime.label} permits ${inferredStrategy.name}" else "${regimeReport.regime.label} prohibits ${inferredStrategy.name}"),
-            SetupCriterionResult(2, "Higher-Timeframe Alignment", hasMtfConsensus && !mtfReport.hasMajorConflict,
-                mtfReport.conflicts.firstOrNull()?.description ?: "MTF bias ${mtfReport.overallStructuralBias.label} aligned"),
-            SetupCriterionResult(3, "Market Structure Integrity",
+            SetupCriterionResult(1, "Market Regime & Strategy Suitability", regimePermits,
+                if (regimePermits) "${regimeReport.regime.label} permits ${selectedAdaptiveStrategy?.label ?: inferredStrategy.name}" else "${regimeReport.regime.label} prohibits ${selectedAdaptiveStrategy?.label ?: inferredStrategy.name}"),
+            SetupCriterionResult(2, "Adaptive MTF Role Alignment", adaptiveMtfAllows && adaptivePreResult?.mtfAssessment?.requiresWait != true,
+                adaptivePreResult?.mtfAssessment?.explanation ?: mtfReport.conflicts.firstOrNull()?.description ?: "MTF bias ${mtfReport.overallStructuralBias.label} aligned"),
+            SetupCriterionResult(3, "Market Structure & Lifecycle Shift",
                 (!candidateIsShort && entryPa.structure != MarketStructureState.DOWNTREND_LH_LL) ||
-                    (candidateIsShort && entryPa.structure != MarketStructureState.UPTREND_HH_HL),
-                "Entry structure ${entryPa.structure.label}"),
+                    (candidateIsShort && entryPa.structure != MarketStructureState.UPTREND_HH_HL) ||
+                    (isReversalStrategy && adaptivePreResult?.lifecycleReport?.hasChochShift == true),
+                "Structure ${entryPa.structure.label} • Lifecycle ${adaptivePreResult?.lifecycleReport?.stage?.label ?: "N/A"}"),
             SetupCriterionResult(4, "Key Level / Liquidity Context",
                 zoneReport.nearestSupportZone != null || zoneReport.nearestResistanceZone != null || entryPa.confirmedBreakout != BreakoutDirection.NONE,
                 zoneReport.summary),
             SetupCriterionResult(5, "Closed-Candle Entry Trigger", triggerType != EntryTriggerType.NONE,
                 triggerDetail),
-            SetupCriterionResult(6, "Momentum Confirmation", momGateOk,
+            SetupCriterionResult(6, "Strategy Momentum Confirmation", momGateOk,
                 "RSI ${String.format(Locale.US, "%.1f", momentumReport.rsi14)} • MACD Hist ${String.format(Locale.US, "%.4f", momentumReport.macdHist)}"),
             SetupCriterionResult(7, "Volume Confirmation", volGateOk, momentumReport.volumeState),
-            SetupCriterionResult(8, "Anti-Chasing / Pullback Discipline", noExtremeChasing,
+            SetupCriterionResult(8, "Anti-Chasing / Lifecycle Extension", noExtremeChasing && !(isTrendFollowingStrategy(selectedAdaptiveStrategy) && adaptivePreResult?.lifecycleReport?.blocksNewContinuation == true),
                 "Smart Entry: ${smartEntryTiming.timingState.label} (${String.format(Locale.US, "%.2f", momentumReport.priceVsEma20Pct)}% vs EMA20)"),
             SetupCriterionResult(9, "Structural SL & Net Risk-Reward", slValid && rrPassed,
                 if (candidatePlan != null) "Net TP1 ${String.format(Locale.US, "%.2f", candidatePlan.netRiskRewardTp1)}R / TP2 ${String.format(Locale.US, "%.2f", candidatePlan.netRiskRewardTp2)}R" else "Trade plan unavailable"),
-            SetupCriterionResult(10, "No Structural Wall / Reversal Trap", noContradiction && trendReversal?.invalidationTriggered != true,
+            SetupCriterionResult(10, "Structural Obstacle & Trap Check", obstacleAssessment.passed && !opposingTrapBlocked && confirmationConflicts.none { !it.startsWith("Multi-Timeframe") },
                 trendReversal?.invalidationReason ?: obstacleAssessment.reason)
         )
 
         // Exact 8 Weighted Scoring Categories (10 + 15 + 15 + 15 + 10 + 10 + 10 + 15 = 100)
         val cat1Regime = computeRegimeScore(regimeReport, regimePermits) // 10
-        val cat2Htf = computeHtfScore(candidateIsShort, mtfReport, hasMtfConsensus) // 15
+        val cat2Htf = if (adaptivePreResult != null && !adaptivePreResult.mtfAssessment.conflictBlocksStrategy) {
+            val mtfPct = adaptivePreResult.mtfAssessment.alignmentScore
+            when {
+                hasMtfConsensus && !mtfReport.hasMajorConflict -> computeHtfScore(candidateIsShort, mtfReport, true)
+                mtfPct >= 80 -> 13
+                mtfPct >= 60 -> 11
+                else -> 8
+            }
+        } else {
+            computeHtfScore(candidateIsShort, mtfReport, hasMtfConsensus)
+        } // 15
         val cat3Structure = computeStructureScore(candidateIsShort, entryPa, mtfReport, entryTimeframe) // 15
         val cat4ZoneLiq = computeZoneLiquidityScore(candidateIsShort, zoneReport, entryPa, liquidity, smc) // 15
         val rawWaveAdj = elliottWave?.signalImpact?.confluenceAdjustment?.coerceIn(-8, 6) ?: 0
         val waveCatBoost = if (rawWaveAdj > 0) rawWaveAdj else 0
         val cat5PatternBase = computePatternScore(candidateIsShort, patternReport, entryPa) // 10
         val cat5Pattern = (cat5PatternBase + waveCatBoost).coerceIn(0, 10)
-        val cat6Momentum = computeMomentumScore(candidateIsShort, momentumReport, entryStatus) // 10
+        val cat6Momentum = computeMomentumScore(candidateIsShort, momentumReport, entryStatus, isReversalStrategy) // 10
         val cat7Volume = computeVolumeScore(momentumReport.volumeRatio, orderFlow) // 10
         val cat8Trigger = computeTriggerScore(triggerType, smartEntryTiming, regimeReport.regime, isOverextended) // 15
 
@@ -230,13 +295,28 @@ object SetupValidationAndScoringEngine {
             basePenalties
         }
         val totalPenalty = penalties.sumOf { it.pointsDeducted }.coerceIn(0, 35)
-        val finalScore = (rawScore - totalPenalty).coerceIn(0, 100)
+        val baseFinalScore = (rawScore - totalPenalty).coerceIn(0, 100)
+        val isTrendContinuation = isTrendFollowingStrategy(selectedAdaptiveStrategy)
+        val finalScore = if (
+            adaptivePreResult != null &&
+            !isTrendContinuation &&
+            adaptiveMtfAllows &&
+            adaptivePreResult.strategyConfirmationBlocks.isEmpty() &&
+            triggerType != EntryTriggerType.NONE
+        ) {
+            maxOf(baseFinalScore, (adaptivePreResult.weightProfile.normalizedScore - (totalPenalty / 2)).coerceIn(0, 100))
+        } else {
+            baseFinalScore
+        }
 
-        // Hard Rejection Overrides (Non-overridable regardless of score)
+        val lifecycleBlocksContinuation = isTrendContinuation &&
+            adaptivePreResult?.lifecycleReport?.blocksNewContinuation == true
+
+        // Hard Rejection Overrides (Independent Safety Firewall — never bypassed by score)
         val hardRejections = buildList {
             if (!noDataIssues && !isSpotFallback) add(HardRejectionReason.DATA_UNAVAILABLE)
             if (isSpotFallback) add(HardRejectionReason.SPOT_FALLBACK_ACTIVE)
-            if (!hasMtfConsensus || mtfReport.hasMajorConflict) add(HardRejectionReason.MAJOR_HTF_CONFLICT)
+            if (adaptiveMtfConflict) add(HardRejectionReason.MAJOR_HTF_CONFLICT)
             if (!regimePermits) add(HardRejectionReason.REGIME_MISMATCH)
             if (isOverextended) {
                 add(HardRejectionReason.EXTREME_OVEREXTENSION)
@@ -244,7 +324,7 @@ object SetupValidationAndScoringEngine {
             if (triggerType == EntryTriggerType.NONE) add(HardRejectionReason.NO_CONFIRMED_TRIGGER)
             if (!slValid || candidatePlan == null) add(HardRejectionReason.MISSING_INVALIDATION_OR_SL)
             if (!rrPassed) add(HardRejectionReason.POOR_NET_RISK_REWARD)
-            if (!obstacleAssessment.passed) add(HardRejectionReason.OPPOSING_OBSTACLE_WALL)
+            if (obstacleReject) add(HardRejectionReason.OPPOSING_OBSTACLE_WALL)
             if (trendReversal?.invalidationTriggered == true ||
                 elliottWave?.signalImpact?.waveBlocksSignal == true ||
                 (!candidateIsShort && failedBreakout?.hasActiveBullTrap == true) ||
@@ -256,37 +336,62 @@ object SetupValidationAndScoringEngine {
         }.distinct()
 
         val threshold = config.highAccuracyScoreThreshold.coerceIn(50, 98)
-        val tier = SetupTier.fromScore(finalScore, hardRejections.isNotEmpty() || finalScore < threshold)
+        val tier = SetupTier.fromScore(
+            finalScore,
+            hardRejections.isNotEmpty() || obstacleWait || lifecycleBlocksContinuation || finalScore < threshold
+        )
 
         val isInvalidated = HardRejectionReason.TREND_REVERSAL_INVALIDATION in hardRejections ||
             HardRejectionReason.OPPOSING_OBSTACLE_WALL in hardRejections
 
         val isWaitingTrigger = !isSpotFallback &&
             noDataIssues &&
-            hasMtfConsensus &&
-            !mtfReport.hasMajorConflict &&
+            adaptiveMtfAllows &&
+            !adaptiveMtfConflict &&
             !isInvalidated &&
-            (triggerType == EntryTriggerType.NONE ||
+            (adaptivePreResult?.mtfAssessment?.requiresWait == true ||
+                obstacleWait ||
+                lifecycleBlocksContinuation ||
+                !adaptivePreResult?.strategyConfirmationBlocks.isNullOrEmpty() ||
+                triggerType == EntryTriggerType.NONE ||
                 smartEntryTiming.timingState == SmartEntryTimingState.WAIT_PULLBACK ||
                 smartEntryTiming.timingState == SmartEntryTimingState.WAIT_CONFIRMATION ||
                 regimeReport.regime == MarketRegime8.VOLATILITY_COMPRESSION)
 
+        val adaptiveStrategyReady = if (adaptivePreResult != null) {
+            adaptivePreResult.mtfAssessment.allowsCandidate &&
+                !adaptivePreResult.mtfAssessment.conflictBlocksStrategy &&
+                !adaptivePreResult.mtfAssessment.requiresWait &&
+                adaptivePreResult.strategyConfirmationBlocks.isEmpty() &&
+                !lifecycleBlocksContinuation &&
+                obstacleAssessment.decision == ObstacleDecision.PASS
+        } else {
+            false
+        }
+
         val allClear = hardRejections.isEmpty() &&
+            adaptiveStrategyReady &&
             finalScore >= threshold &&
-            smartEntryTiming.timingState == SmartEntryTimingState.ENTER_NOW &&
-            strictGates.all { it.passed }
+            smartEntryTiming.timingState == SmartEntryTimingState.ENTER_NOW
 
         val finalOutcome = when {
             !noDataIssues && !isSpotFallback -> FinalSignalOutcome.DATA_UNAVAILABLE
             isSpotFallback -> FinalSignalOutcome.NO_TRADE
             allClear -> if (!candidateIsShort) FinalSignalOutcome.CONFIRMED_LONG else FinalSignalOutcome.CONFIRMED_SHORT
             isInvalidated -> FinalSignalOutcome.INVALID_SETUP
-            isWaitingTrigger && finalScore >= 60 -> FinalSignalOutcome.WAIT
+            isWaitingTrigger && finalScore >= 55 -> FinalSignalOutcome.WAIT
             else -> FinalSignalOutcome.NO_TRADE
         }
 
         val waitMissing = if (finalOutcome == FinalSignalOutcome.WAIT) {
             when {
+                obstacleWait -> obstacleAssessment.reason
+                lifecycleBlocksContinuation ->
+                    "Trend ${adaptivePreResult?.lifecycleReport?.stage?.label ?: "overextended"}: wait for pullback or structural reset before continuation entry."
+                !adaptivePreResult?.strategyConfirmationBlocks.isNullOrEmpty() ->
+                    adaptivePreResult!!.strategyConfirmationBlocks.first().message
+                adaptivePreResult?.mtfAssessment?.requiresWait == true ->
+                    adaptivePreResult.mtfAssessment.explanation
                 regimeReport.regime == MarketRegime8.VOLATILITY_COMPRESSION ->
                     "Wait for closed-candle volatility squeeze breakout with >= 1.25x volume"
                 triggerType == EntryTriggerType.NONE ->
@@ -383,7 +488,7 @@ object SetupValidationAndScoringEngine {
         )
     }
 
-    private fun resolveEntryTrigger(
+    internal fun resolveEntryTrigger(
         isShort: Boolean,
         entryPa: PriceActionSetup,
         liquidity: LiquidityAnalysis,
@@ -566,32 +671,35 @@ object SetupValidationAndScoringEngine {
     private fun computeMomentumScore(
         isShort: Boolean,
         mom: MomentumVolumeReport,
-        entryStatus: TimeframeTrendStatus
+        entryStatus: TimeframeTrendStatus,
+        isReversalStrategy: Boolean = false
     ): Int {
         val macdPts = if (!isShort) {
             when {
                 mom.macdHist > 0.0 && mom.macdHist > mom.prevMacdHist -> 5
                 mom.macdHist > 0.0 -> 4
-                mom.macdHist > mom.prevMacdHist -> 2
+                mom.macdHist > mom.prevMacdHist -> if (isReversalStrategy) 3 else 2
                 else -> 0
             }
         } else {
             when {
                 mom.macdHist < 0.0 && mom.macdHist < mom.prevMacdHist -> 5
                 mom.macdHist < 0.0 -> 4
-                mom.macdHist < mom.prevMacdHist -> 2
+                mom.macdHist < mom.prevMacdHist -> if (isReversalStrategy) 3 else 2
                 else -> 0
             }
         }
         val rsiPts = if (!isShort) {
             when {
                 entryStatus.rsi14 in 48.0..66.0 -> 5
+                isReversalStrategy && entryStatus.rsi14 in 28.0..68.0 -> 4
                 entryStatus.rsi14 in 42.0..70.0 -> 4
                 else -> 0
             }
         } else {
             when {
                 entryStatus.rsi14 in 34.0..52.0 -> 5
+                isReversalStrategy && entryStatus.rsi14 in 32.0..72.0 -> 4
                 entryStatus.rsi14 in 30.0..58.0 -> 4
                 else -> 0
             }
@@ -656,4 +764,8 @@ object SetupValidationAndScoringEngine {
             add(ScorePenalty("RECENT_FAKEOUT", 6, "Recent failed breakout whip within 4 bars"))
         }
     }
+
+    private fun isTrendFollowingStrategy(strategy: AdaptiveStrategyType?): Boolean =
+        strategy == AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
+            strategy == AdaptiveStrategyType.BEARISH_TREND_FOLLOWING
 }

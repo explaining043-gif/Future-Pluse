@@ -205,18 +205,24 @@ export function classifyAiReviewCandidate(analysis: CloudAnalysisResult): Shortl
     // 2. Potential / confirmed reversal setups with strong confluence context
     const revState = analysis.trendReversal?.lifecycleState ?? "NORMAL";
     const revScore = analysis.trendReversal?.reversalRiskScore ?? 0;
-    if ((revState === "REVERSAL_DEVELOPING" || revState === "REVERSAL_CONFIRMED" || revScore >= 55) && analysis.confluenceScore >= 65) {
+    const adaptiveStrategy = analysis.adaptiveReport?.selectedStrategy ?? null;
+    const isAdaptiveReversal = adaptiveStrategy === "BULLISH_REVERSAL" || adaptiveStrategy === "BEARISH_REVERSAL";
+    if (((revState === "REVERSAL_DEVELOPING" || revState === "REVERSAL_CONFIRMED" || revScore >= 55) || isAdaptiveReversal) &&
+        analysis.confluenceScore >= 62
+    ) {
         return {
             symbol,
-            priorityScore: 700 + revScore + Math.round(analysis.confluenceScore * 0.5),
+            priorityScore: 700 + Math.max(revScore, isAdaptiveReversal ? 60 : 0) + Math.round(analysis.confluenceScore * 0.5),
             category: "REVERSAL_SETUP",
             shouldReview: true
         };
     }
 
-    // 3. Strong setups encountering late-entry / extension risk
+    // 3. Strong setups encountering late-entry / extension risk or adaptive compression WAIT
     const timing = analysis.smartEntryTiming?.timingState ?? "NO_TRADE";
-    if (analysis.confluenceScore >= 72 && (timing === "WAIT_PULLBACK" || analysis.smartEntryTiming?.isOverextended)) {
+    if ((analysis.confluenceScore >= 72 && (timing === "WAIT_PULLBACK" || analysis.smartEntryTiming?.isOverextended)) ||
+        (analysis.finalOutcome === "WAIT" && analysis.confluenceScore >= 65)
+    ) {
         return {
             symbol,
             priorityScore: 500 + analysis.confluenceScore,
@@ -225,10 +231,15 @@ export function classifyAiReviewCandidate(analysis: CloudAnalysisResult): Shortl
         };
     }
 
-    // 4. Key structural shifts (CHoCH / BOS / Elliott flip or invalidation) with elevated confluence
+    // 4. Key structural shifts (CHoCH / BOS / Elliott flip or compression breakout) with elevated confluence
     const ctx = analysis.institutionalContext;
-    const hasKeyStructureShift = Boolean(ctx?.structure15m?.latestChoch || ctx?.structure15m?.latestBos || ctx?.failedBreakout?.detected);
-    if (hasKeyStructureShift && analysis.confluenceScore >= 72) {
+    const hasKeyStructureShift = Boolean(
+        ctx?.structure15m?.latestChoch ||
+        ctx?.structure15m?.latestBos ||
+        ctx?.failedBreakout?.detected ||
+        adaptiveStrategy === "VOLATILITY_COMPRESSION_BREAKOUT"
+    );
+    if (hasKeyStructureShift && analysis.confluenceScore >= 70) {
         return {
             symbol,
             priorityScore: 300 + analysis.confluenceScore,

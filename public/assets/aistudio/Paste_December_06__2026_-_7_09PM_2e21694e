@@ -1,0 +1,1012 @@
+FUTUREPLUS – ADAPTIVE TREND INTELLIGENCE
+
+MASTER ARCHITECTURE & FULL IMPLEMENTATION PROMPT
+
+You are acting as a Senior Quantitative Trading Systems Architect, Senior Kotlin/Android Engineer, Senior TypeScript/Supabase Engineer, Market Structure Researcher, and Automated Testing Engineer.
+
+Your task is to upgrade the EXISTING FuturePlus / FuturesPulse project into a production-oriented Adaptive Trend Intelligence and Multi-Strategy Trading Signal System.
+
+This is a FULL SOURCE CODE IMPLEMENTATION TASK.
+
+Do not only provide recommendations, architecture documents, pseudocode, or implementation plans. Inspect the existing source code, implement the required changes, run available tests, build the application, fix discovered problems, and report the actual results.
+
+==================================================
+PART 1 – ABSOLUTE PROJECT PRESERVATION RULES
+
+1. Work directly with the existing project.
+2. Preserve all working features and existing architecture wherever possible.
+3. Do not create a separate replacement application.
+4. Do not delete existing working trading engines.
+5. Do not remove existing indicators, strategies, analysis layers, or risk controls.
+6. Reuse and integrate existing engines instead of unnecessarily duplicating their logic.
+7. Preserve existing package names, application ID, database structure, authentication, and configuration.
+8. Preserve the existing UI, theme, navigation, chart screens, alerts, scanner, and Bot Config screens.
+9. Do not perform an unnecessary UI redesign.
+10. Preserve existing Binance market data integrations and Bybit integrations.
+11. Preserve demo/testnet and live exchange separation.
+12. Preserve existing Supabase authentication, RLS, security policies, and FCM notifications.
+13. Never expose API secrets, service-role keys, private exchange keys, or credentials in client code or logs.
+14. Do not introduce paid APIs, paid databases, or paid external services. Prefer existing free infrastructure.
+15. Do not add a Profit Card Generator feature.
+16. Do not remove or weaken existing exchange execution safety controls.
+17. Do not claim an implementation, deployment, test, or build succeeded unless it was actually executed and verified.
+
+Before modifying anything, create a complete source backup or use the existing project version-control and recovery facilities.
+
+==================================================
+PART 2 – COMPLETE EXISTING SOURCE AUDIT
+
+First inspect the entire project, including:
+
+ANDROID:
+
+- app/src/main/java/
+- All analysis engines
+- All technical indicator engines
+- All market structure engines
+- All reversal and trend engines
+- All signal validation and scoring engines
+- All entry timing and risk management engines
+- All trading signal models
+- All repositories and ViewModels
+- All background services and notification handlers
+- All existing unit and integration tests
+
+SUPABASE:
+
+- supabase/functions/
+- supabase/functions/_shared/
+- scanner-dispatcher
+- scanner-worker
+- fcm-notifier
+- Existing trading signal functions
+- All existing migrations
+- Existing scanner scheduling and recovery mechanisms
+- Database tables, RPCs, indexes, triggers, and RLS policies
+
+Pay particular attention to these existing Android engines:
+
+- HighAccuracySignalEngine.kt
+- MarketRegimeClassifier.kt
+- SmartEntryTimingEngine.kt
+- ReversalDetectionEngine.kt
+- SetupValidationAndScoringEngine.kt
+
+Also discover and inspect all existing related engines, including:
+
+- TechnicalAnalyzer
+- TechnicalAnalysis and shared indicator engines
+- MarketStructure
+- PriceAction
+- Liquidity
+- SmartMoney
+- VWAP
+- OrderFlow
+- OpenInterest
+- StructuralObstacle
+- RiskManagement
+- SignalStability
+- Fibonacci
+- FailedBreakoutDetector
+- Trend lifecycle and reversal components
+- Elliott Wave and Institutional Gemini analysis components
+
+Inspect corresponding Cloud TypeScript implementations, especially:
+
+- _shared/regime.ts
+- _shared/scoring.ts
+- _shared/reversal.ts
+- _shared/smartEntry.ts
+- _shared/confirmation.ts
+- _shared/mtfEngine.ts
+- _shared/structure.ts
+- _shared/risk.ts
+- scanner-worker/index.ts
+
+Discover actual filenames and dependencies before editing. Do not assume every listed module has identical functionality in Android and Cloud.
+
+IMPORTANT EXISTING PROBLEM TO INVESTIGATE:
+
+The existing HighAccuracySignalEngine has strict Multi-Timeframe Consensus requirements.
+
+Inspect:
+
+- Candidate direction selection.
+- MTF consensus calculation.
+- Strict Gates 2 and 3.
+- The remaining strict gates.
+- coreGatesAndConsensusPassed.
+- SmartEntryTimingEngine NO_TRADE / WAIT decisions.
+- SetupValidationAndScoringEngine hard rejections.
+- Cloud scoring hard rejection MAJOR_HTF_CONFLICT.
+- Cloud regime strategy permissions.
+
+Identify every path where a valid reversal or early trend setup is rejected simply because higher timeframes still show the previous trend.
+
+Create a baseline report showing:
+
+- Existing signal decision flow.
+- Existing rejection reasons.
+- Existing strategy permissions.
+- Existing hard safety controls.
+- Android/Cloud differences.
+- Existing test coverage.
+
+Do not begin deleting or replacing old logic.
+
+==================================================
+PART 3 – NEW MASTER ARCHITECTURE
+
+Implement:
+
+FUTUREPLUS ADAPTIVE TREND INTELLIGENCE CONTROLLER
+
+This must become the central decision coordinator for all trading strategies.
+
+Its responsibility is to:
+
+1. Understand the current market condition.
+2. Classify the market regime.
+3. Identify the current trend lifecycle stage.
+4. Select applicable trading strategies.
+5. Evaluate timeframe-specific market context.
+6. Apply regime-specific logic weights.
+7. Generate and validate trade candidates.
+8. Detect late entries and reversal risks.
+9. Validate entry quality and risk.
+10. Return LONG, SHORT, WAIT, NO_TRADE, or DATA_UNAVAILABLE.
+
+The Controller must NOT calculate every technical indicator again.
+
+Reuse the existing analysis results and engines through a clearly defined decision interface.
+
+Suggested architecture:
+
+Market Data
+↓
+Market Data Validation
+↓
+Market Context Analyzer
+↓
+Market Regime Classifier
+↓
+Trend Lifecycle Intelligence
+↓
+Adaptive Strategy Selector
+↓
+Strategy-Specific Analysis Engines
+↓
+Adaptive MTF Assessment
+↓
+Dynamic Evidence Scoring
+↓
+Smart Entry Timing
+↓
+Signal Quality and Risk Firewall
+↓
+Final Trading Decision
+
+Create appropriate new models and interfaces only when required by the existing project.
+
+Suggested models:
+
+- AdaptiveTrendDecision
+- TrendLifecycleState
+- TrendLifecycleReport
+- StrategySelectionReport
+- AdaptiveWeightProfile
+- AdaptiveMtfAssessment
+- StrategyCandidate
+- SignalBlockReason
+- AdaptiveDecisionReport
+- RegimePerformanceReport
+
+Use existing project naming conventions and avoid duplicate models.
+
+==================================================
+PART 4 – EIGHT MARKET REGIMES
+
+Preserve the existing eight-regime classifier.
+
+1. STRONG_BULLISH_TREND
+2. STRONG_BEARISH_TREND
+3. WEAK_TREND
+4. RANGE_BOUND
+5. HIGH_VOLATILITY
+6. VOLATILITY_COMPRESSION
+7. TREND_TRANSITION
+8. UNCLASSIFIED_INSUFFICIENT_DATA
+
+Improve the classification using available:
+
+- EMA 9/20/21/50/200
+- EMA slope and alignment
+- ADX and directional indicators
+- RSI and RSI divergence
+- MACD and momentum changes
+- ATR and volatility
+- Bollinger Band width and percentile
+- Volume expansion and contraction
+- Price action
+- Higher-high / higher-low structure
+- Lower-high / lower-low structure
+- BOS and CHoCH
+- Liquidity sweeps
+- Failed breakouts
+- Support and resistance reactions
+
+Use only information available at the evaluation timestamp.
+
+Do not use future candles or future indicator values.
+
+Avoid excessive classification switching by introducing appropriate hysteresis and regime confidence checks.
+
+The regime classifier must report:
+
+- Regime.
+- Confidence.
+- Directional bias.
+- Volatility condition.
+- Trend strength.
+- Relevant evidence.
+- Permitted strategies.
+- Restricted strategies.
+- Reason for classification.
+
+==================================================
+PART 5 – TREND LIFECYCLE INTELLIGENCE
+
+Implement a separate Trend Lifecycle Engine.
+
+It must identify five stages:
+
+A. EARLY TREND
+B. ACTIVE TREND
+C. MATURE TREND
+D. EXHAUSTED TREND
+E. REVERSAL / NEW TREND
+
+Use multiple evidence sources:
+
+- Structural progression.
+- Momentum strength and weakening.
+- EMA slope and separation.
+- ADX changes.
+- RSI and MACD divergence.
+- Volume changes.
+- Liquidity sweeps.
+- Failed breakout events.
+- BOS and CHoCH.
+- ATR-normalized price extension.
+- Recent pullback depth.
+- Trend persistence.
+
+Do not determine trend exhaustion using trend age alone.
+
+A mature trend does not automatically mean reversal.
+
+A reversal warning does not automatically mean a confirmed reversal.
+
+Implement separate states for:
+
+- Early exhaustion warning.
+- Developing reversal.
+- Confirmed structural reversal.
+- Failed reversal.
+- New trend established.
+
+Prevent new continuation signals in exhausted conditions unless a fresh continuation setup is structurally justified.
+
+Never issue a SHORT merely because the market has already fallen significantly.
+
+Never issue a LONG merely because the market has already risen significantly.
+
+Detect overextended market conditions and avoid chasing exhausted moves.
+
+==================================================
+PART 6 – ADAPTIVE STRATEGY SELECTION
+
+Implement a Strategy Selector that activates the correct existing engines according to the current chart conditions.
+
+STRATEGY A – BULLISH TREND FOLLOWING
+
+Use:
+
+- Bullish structure.
+- EMA alignment.
+- Momentum confirmation.
+- Pullback detection.
+- Fibonacci retracement.
+- Golden Pocket 0.618–0.65.
+- Bullish BOS.
+- Support retest.
+- Volume confirmation.
+
+STRATEGY B – BEARISH TREND FOLLOWING
+
+Use:
+
+- Bearish structure.
+- EMA alignment.
+- Momentum confirmation.
+- Lower-high detection.
+- Fibonacci retracement.
+- Supply-zone rejection.
+- Bearish BOS.
+- Resistance retest.
+- Volume confirmation.
+
+STRATEGY C – BULLISH REVERSAL
+
+Use:
+
+- Bearish trend exhaustion.
+- Bullish liquidity sweep.
+- Bullish CHoCH.
+- Bullish BOS.
+- RSI/MACD divergence.
+- Failed bearish breakout.
+- Demand-zone reaction.
+- Retest and entry confirmation.
+
+STRATEGY D – BEARISH REVERSAL
+
+Use:
+
+- Bullish trend exhaustion.
+- Bearish liquidity sweep.
+- Bearish CHoCH.
+- Bearish BOS.
+- RSI/MACD divergence.
+- Failed bullish breakout.
+- Supply-zone reaction.
+- Retest and entry confirmation.
+
+STRATEGY E – RANGE MARKET
+
+Use:
+
+- Range high and range low.
+- Support and resistance.
+- Liquidity sweeps.
+- False breakout detection.
+- Mean reversion.
+- Candle confirmation.
+- Range invalidation levels.
+
+Do not trade in the middle of a range without a valid setup.
+
+STRATEGY F – VOLATILITY COMPRESSION / BREAKOUT
+
+Use:
+
+- Bollinger Band compression.
+- ATR contraction.
+- Price consolidation.
+- Volume expansion.
+- Confirmed closed-candle breakout.
+- Breakout retest.
+- False breakout protection.
+
+STRATEGY G – HIGH VOLATILITY
+
+Use:
+
+- Volatility-aware position risk.
+- ATR-based stops.
+- Wider market noise tolerance where justified.
+- Liquidity and structural confirmation.
+- Reduced exposure when appropriate.
+
+Do not disable all strategies simply because volatility is high.
+
+IMPORTANT:
+
+Strategy permissions must become contextual rather than unconditional.
+
+For example:
+
+A STRONG_BEARISH_TREND can still produce a valid bullish reversal candidate if exhaustion and structural reversal evidence develop.
+
+Do not allow the old trend direction to automatically block the new reversal strategy.
+
+However, do not allow weak countertrend signals to bypass confirmation or risk controls.
+
+==================================================
+PART 7 – ADAPTIVE MULTI-TIMEFRAME INTELLIGENCE
+
+Preserve the selected timeframe roles:
+
+15m = Entry and Execution.
+1H = Short-term Trend and Reversal Context.
+4H = Main Market Structure.
+1D = Macro Trend Context.
+
+Every timeframe must have a defined responsibility.
+
+Do not require every timeframe to agree in the same direction for every strategy.
+
+Implement separate MTF assessments for:
+
+1. Trend continuation.
+2. Countertrend reversal.
+3. Range trading.
+4. Breakout trading.
+
+For TREND FOLLOWING:
+
+- Main structural timeframe agreement is important.
+- Entry timeframe must provide a valid trigger.
+- Avoid late continuation entries.
+
+For COUNTER-TREND REVERSAL:
+
+- Higher timeframe conflict must be treated as contextual information, not an automatic rejection.
+- Detect exhaustion in the previous trend.
+- Require meaningful structure shift.
+- Require entry timeframe confirmation.
+- Require valid invalidation and acceptable risk.
+
+Example:
+
+1D = BEARISH
+4H = BEARISH EXHAUSTION
+1H = BULLISH CHoCH
+15m = BULLISH RETEST
+
+This should be evaluated as a potential BULLISH REVERSAL setup.
+
+It must not be automatically rejected because 1D is bearish.
+
+If the structural reversal is not sufficiently confirmed, return WAIT rather than a premature LONG.
+
+Every MTF decision must provide an explanation.
+
+==================================================
+PART 8 – DYNAMIC LOGIC WEIGHTING
+
+Implement a regime-aware evidence weighting system.
+
+Do not use one fixed indicator weighting profile for all market conditions.
+
+Example initial research weights:
+
+STRONG TREND:
+
+- Market Structure: 30%
+- Trend Momentum: 25%
+- Entry Location: 20%
+- Volume / Order Flow: 15%
+- Reversal Risk: 10%
+
+REVERSAL:
+
+- CHoCH / BOS: 25%
+- Liquidity Sweep: 20%
+- Momentum Divergence: 20%
+- Retest / Entry: 20%
+- Volume / Order Flow: 15%
+
+These are initial research values, NOT guaranteed optimal parameters.
+
+Create separate profiles for:
+
+- Bullish continuation.
+- Bearish continuation.
+- Bullish reversal.
+- Bearish reversal.
+- Range trading.
+- Breakout trading.
+- High-volatility trading.
+
+Requirements:
+
+1. Normalize scores consistently.
+2. Prevent duplicated evidence from being counted multiple times.
+3. Account for correlated indicators.
+4. Do not let a high score override a critical risk failure.
+5. Missing data must not be interpreted as positive confirmation.
+6. Avoid double-counting the same BOS or liquidity event across engines.
+7. Keep scoring explainable and auditable.
+8. Calibrate weights using out-of-sample and walk-forward testing.
+9. Do not automatically optimize against the entire historical dataset.
+10. Do not claim a specific win rate without verified test evidence.
+
+==================================================
+PART 9 – THREE MANDATORY PROTECTIONS
+
+PROTECTION A – NO UNNECESSARY BLOCKING
+
+This is mandatory.
+
+Identify and repair unnecessary blocking caused by:
+
+- Strict MTF consensus.
+- Gate 2 and Gate 3.
+- Major timeframe conflict.
+- Strategy permission mismatches.
+- SmartEntryTimingEngine.
+- SetupValidationAndScoringEngine.
+- Cloud MAJOR_HTF_CONFLICT.
+- Any other duplicated confirmation requirements.
+
+Implement strategy-specific gate profiles.
+
+Separate gates into:
+
+HARD SAFETY GATES:
+
+- Invalid market data.
+- Unclosed or invalid candles where closed-candle confirmation is required.
+- Wrong market type or unsafe feed source.
+- Invalid entry or stop loss.
+- Unacceptable net risk/reward.
+- Active structural invalidation.
+- Exchange or execution safety failures.
+
+STRATEGY-SPECIFIC CONFIRMATION GATES:
+
+- Trend direction.
+- MTF agreement.
+- Momentum.
+- Structure.
+- Entry triggers.
+- Regime suitability.
+
+Strategy-specific gates may be evaluated differently depending on the selected strategy.
+
+Do not weaken hard safety gates to increase signal quantity.
+
+A higher-timeframe disagreement must not automatically become a hard rejection for a valid reversal strategy.
+
+Every rejection must include an explicit reason code.
+
+PROTECTION B – SIGNAL QUALITY CONTROL
+
+Prevent low-quality signals even when blocking is reduced.
+
+Implement:
+
+- Late entry detection.
+- Price extension detection.
+- Trend exhaustion protection.
+- Structural invalidation.
+- Liquidity trap detection.
+- Entry location validation.
+- Net R:R validation.
+- Fee and slippage awareness.
+- Opposing structural obstacle detection.
+- Duplicate signal protection.
+- Signal stability checks.
+
+A signal must never be issued simply to increase signal frequency.
+
+PROTECTION C – ADAPTIVE BACKTESTING
+
+Build strategy-specific and regime-specific performance analysis.
+
+Track:
+
+- Win Rate.
+- Profit Factor.
+- Expectancy.
+- Maximum Drawdown.
+- Average R Multiple.
+- Average holding time.
+- Late Entry Rate.
+- False Reversal Rate.
+- Missed Valid Setup Rate.
+- Strategy-specific performance.
+- Market-regime-specific performance.
+
+Include:
+
+- Trading fees.
+- Slippage.
+- Funding costs.
+- Partial take profits.
+- Stop-loss execution.
+- Break-even management.
+- Trailing stops.
+
+Prevent:
+
+- Look-ahead bias.
+- Data leakage.
+- Future candle access.
+- Unrealistic fills.
+- Repainting.
+- Overfitting.
+
+Use chronological train/validation/test splits and walk-forward testing.
+
+==================================================
+PART 10 – SMART ENTRY TIMING
+
+Preserve the existing SmartEntryTimingEngine and improve it.
+
+Support:
+
+- ENTER_NOW
+- WAIT_PULLBACK
+- WAIT_CONFIRMATION
+- NO_TRADE
+
+Improve its ability to identify:
+
+1. Good trend continuation entries.
+2. Reversal confirmation entries.
+3. Fibonacci Golden Pocket entries.
+4. Breakout retests.
+5. Support/resistance reactions.
+6. Liquidity sweep reclaim entries.
+7. Overextended price conditions.
+8. Late trend entries.
+
+A valid strategy candidate must not be forced to wait for every indicator to align if its strategy-specific evidence and required confirmations are already sufficient.
+
+Conversely, a high entry score must never bypass a failed hard safety gate.
+
+Implement clear explanations for every entry decision.
+
+==================================================
+PART 11 – FINAL SIGNAL DECISION ENGINE
+
+The final decision engine must distinguish:
+
+CONFIRMED_LONG
+CONFIRMED_SHORT
+WAIT
+INVALID_SETUP
+NO_TRADE
+DATA_UNAVAILABLE
+
+Also provide:
+
+- Selected strategy.
+- Market regime.
+- Trend lifecycle stage.
+- Directional bias.
+- Strategy confidence.
+- Entry quality.
+- MTF assessment.
+- Entry trigger.
+- Entry price.
+- Stop loss.
+- Take profits.
+- Net risk/reward.
+- Rejection reasons.
+- Missing confirmations.
+- Late-entry warning.
+- Reversal risk.
+- Timestamp and candle timeframe.
+
+Never treat a preliminary candidate as a confirmed trading signal.
+
+Never convert WAIT into a live exchange order.
+
+==================================================
+PART 12 – ANDROID AND SUPABASE LOGIC PARITY
+
+The Android Kotlin engine and Supabase TypeScript Cloud engine must implement the same decision rules.
+
+This is critical.
+
+Do not independently implement different versions of the same strategy.
+
+Create a shared decision specification and matching test fixtures.
+
+Ensure both systems agree on:
+
+- Regime classification.
+- Trend lifecycle.
+- Strategy selection.
+- MTF assessment.
+- Dynamic scoring.
+- Entry timing.
+- Hard rejection rules.
+- Final signal outcomes.
+
+Where exact floating-point calculations differ, define explicit tolerances.
+
+Use identical closed-candle input fixtures.
+
+Run parity tests using the same symbol, timestamp, timeframe candles, indicator inputs, and strategy configuration.
+
+Do not allow the Cloud Scanner to issue a confirmed signal when the equivalent Android decision would reject it for a genuine hard safety reason.
+
+Do not allow the Android app to display a confirmed signal that Cloud marks as invalid due to inconsistent business logic.
+
+==================================================
+PART 13 – SUPABASE CLOUD SCANNER PRESERVATION
+
+Preserve the existing cloud scanner architecture.
+
+Required behavior:
+
+- Cloud scanning must continue when the Android app is closed.
+- Preserve the existing five-minute scanner cycle.
+- Preserve Binance USD-M USDT perpetual market coverage.
+- Preserve the existing worker and batch architecture.
+- Preserve 15m, 1H, 4H, and 1D analysis.
+- Preserve confirmed High Accuracy LONG and SHORT signal requirements.
+- Preserve FCM notification delivery.
+- Preserve signal deduplication.
+- Preserve signal expiry.
+- Preserve stalled-worker recovery.
+- Preserve scanner observability and error logs.
+
+Update the Cloud Trading Intelligence implementation to match the new Adaptive Architecture.
+
+Do not unnecessarily change:
+
+- scanner-dispatcher scheduling.
+- Worker claim/recovery RPCs.
+- FCM token handling.
+- Existing authentication.
+- Existing RLS policies.
+- Existing database permissions.
+
+Inspect all dependencies before changing any Cloud functions.
+
+If new database structures are genuinely required:
+
+- Create a new forward-only migration.
+- Never edit an already deployed migration.
+- Preserve backward compatibility.
+- Add appropriate indexes and RLS policies.
+- Do not expose privileged RPCs to anon users.
+
+Do not claim a migration or Edge Function has been deployed unless deployment was actually performed and verified.
+
+==================================================
+PART 14 – GEMINI AI INTEGRATION
+
+Preserve existing Gemini and Institutional AI analysis integrations.
+
+Use AI as an additional analysis component within the existing architecture.
+
+AI may evaluate:
+
+- Market context.
+- Structure quality.
+- Reversal evidence.
+- Strategy suitability.
+- Conflicting market evidence.
+- Trade-plan reasoning.
+
+AI must not invent candle data, indicator values, or exchange prices.
+
+AI must not override hard safety restrictions.
+
+AI output must be validated against structured schemas.
+
+Use deterministic local and Cloud analysis as the foundation.
+
+Handle Gemini quota exhaustion, timeouts, invalid responses, and unavailable service gracefully.
+
+Do not make the entire scanner dependent on a paid AI call.
+
+==================================================
+PART 15 – BYBIT AND BINANCE EXECUTION SAFETY
+
+Preserve all existing exchange integrations.
+
+The new signal intelligence engine must not silently change exchange execution behavior.
+
+Maintain:
+
+- Demo/testnet separation.
+- Live trading separation.
+- Correct API endpoint selection.
+- Credential protection.
+- Order-side correctness.
+- Quantity precision.
+- Tick size and lot size validation.
+- Minimum order value.
+- Leverage and margin validation.
+- Reduce-only protection where appropriate.
+- Existing order tracking and reconciliation.
+- Duplicate order protection.
+- Exchange error handling.
+
+A WAIT, NO_TRADE, or DATA_UNAVAILABLE decision must never create an order.
+
+Do not send live orders during tests.
+
+Use mocks or exchange testnet/demo environments.
+
+==================================================
+PART 16 – AUTOMATED TESTING
+
+Add comprehensive tests.
+
+REGIME TESTS:
+
+- Strong bullish.
+- Strong bearish.
+- Weak trend.
+- Range.
+- High volatility.
+- Volatility compression.
+- Trend transition.
+- Insufficient data.
+
+LIFECYCLE TESTS:
+
+- Early trend.
+- Active trend.
+- Mature trend.
+- Exhaustion.
+- Developing reversal.
+- Confirmed reversal.
+- Failed reversal.
+
+STRATEGY TESTS:
+
+- Bullish continuation.
+- Bearish continuation.
+- Bullish reversal.
+- Bearish reversal.
+- Range trading.
+- Breakout.
+- High volatility.
+
+MTF TESTS:
+
+- All timeframes aligned.
+- 1D bearish with 4H exhaustion and 1H bullish CHoCH.
+- 4H bullish with 1H temporary pullback.
+- 15m entry against 1H momentum.
+- Missing timeframe data.
+- Conflicting structural evidence.
+
+BLOCKING TESTS:
+
+- Valid reversal must not be blocked solely by macro trend conflict.
+- Weak reversal must not be confirmed prematurely.
+- Hard risk failures must always block.
+- Invalid data must never produce a confirmed signal.
+- Duplicate evidence must not inflate the score.
+
+ENTRY TESTS:
+
+- Good pullback.
+- Golden Pocket.
+- Late LONG.
+- Late SHORT.
+- Breakout retest.
+- Liquidity sweep.
+- Missing entry confirmation.
+
+CLOUD PARITY TESTS:
+Run matching fixtures through Android and TypeScript decision engines.
+
+REGRESSION TESTS:
+All existing tests must continue passing.
+
+Do not delete failing tests simply to obtain a green test result.
+
+Fix the underlying issue or document a genuine pre-existing failure.
+
+==================================================
+PART 17 – PERFORMANCE AND RESOURCE EFFICIENCY
+
+Preserve existing Android performance.
+
+Requirements:
+
+- Avoid repeated indicator calculations.
+- Reuse calculated indicator series.
+- Avoid unnecessary network requests.
+- Avoid duplicate market data subscriptions.
+- Keep Cloud workers within existing free-tier resource constraints.
+- Avoid unnecessary Gemini API calls.
+- Avoid blocking the UI thread.
+- Preserve existing offline-first behavior.
+- Avoid memory leaks.
+- Maintain stable scanner performance.
+
+Do not introduce expensive continuous recomputation.
+
+==================================================
+PART 18 – IMPLEMENTATION EXECUTION
+
+Perform implementation in controlled phases.
+
+PHASE 1:
+Complete source audit, baseline report, backup, dependency analysis, and test inventory.
+
+PHASE 2:
+Implement Adaptive Trend Intelligence Controller and Trend Lifecycle Engine.
+
+PHASE 3:
+Implement Adaptive Strategy Selection, MTF role-based evaluation, and Dynamic Weighting.
+
+PHASE 4:
+Integrate Smart Entry Timing and the three mandatory protections.
+
+PHASE 5:
+Update Supabase Cloud decision logic and Android/Cloud parity.
+
+PHASE 6:
+Implement regime-specific backtesting, regression tests, and demo validation.
+
+PHASE 7:
+Build the Android application and resolve implementation errors.
+
+Do not stop after writing the implementation plan.
+
+Continue through all feasible implementation phases in the current task.
+
+If the environment has execution or context limitations:
+
+- Save the completed work.
+- Record exactly what has been implemented.
+- Record remaining work.
+- Do not pretend unfinished work is complete.
+- Provide a precise continuation instruction.
+
+Do not repeatedly ask the user to approve changes already explicitly authorized by this prompt.
+
+==================================================
+PART 19 – FINAL VERIFICATION REPORT
+
+At completion, provide a factual report containing:
+
+1. Existing architecture findings.
+2. Root causes of unnecessary signal blocking.
+3. New architecture implemented.
+4. Files created.
+5. Files modified.
+6. Files intentionally preserved.
+7. Trend lifecycle implementation details.
+8. Strategy selection implementation details.
+9. MTF changes.
+10. Dynamic weighting changes.
+11. Late-entry protection changes.
+12. Risk protection changes.
+13. Android/Cloud parity status.
+14. Supabase migration status.
+15. Edge Function deployment status.
+16. Automated test results.
+17. Backtesting results.
+18. Android build result.
+19. Remaining issues.
+20. Exact next steps.
+
+For every test, report actual passed/failed/skipped counts.
+
+For every deployment, distinguish:
+
+- Implemented locally.
+- Built locally.
+- Deployed remotely.
+- Verified remotely.
+
+Never claim remote deployment merely because local source files were changed.
+
+==================================================
+FINAL ACCEPTANCE REQUIREMENT
+
+The finished FuturePlus must behave as an ADAPTIVE MULTI-STRATEGY TRADING INTELLIGENCE SYSTEM.
+
+It must not blindly follow the previous trend.
+
+It must not wait until an entire trend has already completed before recognizing the next opportunity.
+
+It must not automatically block valid reversal opportunities due to higher-timeframe disagreement.
+
+It must not generate weak signals simply to increase signal frequency.
+
+It must recognize the market condition, select the correct strategy, assess the appropriate timeframes, identify a good entry, and enforce genuine risk protection.
+
+PRESERVE ALL WORKING FEATURES.
+
+IMPLEMENT THE COMPLETE ARCHITECTURE.
+
+VERIFY WITH REAL TESTS.
+
+DO NOT FABRICATE RESULTS.
+
+Begin with the full source audit and proceed with implementation.

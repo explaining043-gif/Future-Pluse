@@ -25,9 +25,11 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,9 +56,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.AdaptiveMtfRole
 import com.example.model.BacktestReport
 import com.example.model.BacktestSegmentStats
 import com.example.model.BotConfig
@@ -70,7 +74,10 @@ import com.example.model.InstitutionalAnalysisBundle
 import com.example.model.ModuleDataQuality
 import com.example.model.ModuleDirection
 import com.example.model.ObstacleCategory
+import com.example.model.ObstacleDecision
 import com.example.model.SetupTier
+import com.example.model.SignalBlockCategory
+import com.example.model.SmartEntryTimingState
 import com.example.model.StructuralObstacleAssessment
 import com.example.model.Timeframe
 import com.example.model.TrendBias
@@ -187,7 +194,7 @@ fun HighAccuracyVerdictCard(
                     )
                     Spacer(modifier = Modifier.width(7.dp))
                     Text(
-                        text = "High Accuracy Verdict",
+                        text = eval.adaptiveReport?.let { "Adaptive Strategy Verdict" } ?: "High Accuracy Verdict",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary
                     )
@@ -227,6 +234,27 @@ fun HighAccuracyVerdictCard(
                         fgColor = BullEmerald,
                         bgColor = BullEmerald.copy(alpha = 0.14f),
                         borderColor = BullEmerald.copy(alpha = 0.4f)
+                    )
+                }
+            }
+
+            eval.adaptiveReport?.let { rep ->
+                Spacer(modifier = Modifier.height(7.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    V2Badge(
+                        text = "${rep.selectedStrategy.code}. ${rep.selectedStrategy.label}",
+                        fgColor = VioletSignal,
+                        bgColor = VioletSignal.copy(alpha = 0.14f),
+                        borderColor = VioletSignal.copy(alpha = 0.42f)
+                    )
+                    V2Badge(
+                        text = rep.lifecycleReport.stage.label,
+                        fgColor = InfoCyan,
+                        bgColor = InfoCyan.copy(alpha = 0.12f),
+                        borderColor = InfoCyan.copy(alpha = 0.36f)
                     )
                 }
             }
@@ -520,8 +548,15 @@ fun HighAccuracyVerdictCard(
                         "INVALID SETUP — ${eval.rejectionReasons.firstOrNull() ?: "Invalidated by opposing obstacle or reversal trap."}"
                     eval.finalOutcome == FinalSignalOutcome.DATA_UNAVAILABLE ->
                         "DATA UNAVAILABLE — ${eval.rejectionReasons.firstOrNull() ?: "Insufficient validated market candles."}"
-                    else ->
-                        "NO TRADE — Strict confirmation gates or score threshold (${eval.scoreThreshold}/100) not satisfied. Capital preserved."
+                    else -> {
+                        val stratPrefix = eval.adaptiveReport?.let {
+                            "${it.selectedStrategy.code}. ${it.selectedStrategy.label} (${it.regime.label}): "
+                        }.orEmpty()
+                        val primaryBlock = eval.adaptiveReport?.blockReasons?.firstOrNull()?.message
+                            ?: eval.rejectionReasons.firstOrNull()
+                            ?: "Adaptive strategy confirmation or score threshold (${eval.scoreThreshold}/100) not satisfied"
+                        "NO TRADE — $stratPrefix$primaryBlock. Capital preserved."
+                    }
                 }
                 Surface(
                     color = bannerContainer,
@@ -577,76 +612,463 @@ fun HighAccuracyVerdictCard(
 }
 
 @Composable
-fun HighAccuracyChecklistCard(
+fun AdaptiveTrendIntelligenceCard(
     eval: HighAccuracyEvaluation,
     modifier: Modifier = Modifier
 ) {
-    val passedCount = eval.gates.count { it.passed }
-    val allPassed = passedCount == eval.gates.size
-    var showBreakdown by rememberSaveable { mutableStateOf(false) }
+    val report = eval.adaptiveReport ?: return
+    var showWeightsAndStrategies by rememberSaveable { mutableStateOf(false) }
 
     Surface(
-        color = TerminalSurface,
-        border = BorderStroke(1.dp, TerminalBorder),
-        shape = CardShape,
+        color = TerminalSurfaceHigh,
+        border = BorderStroke(1.dp, VioletSignal.copy(alpha = 0.5f)),
+        shape = TileShape,
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "10-Gate Confirmation Checklist",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = Icons.Default.Psychology,
+                        contentDescription = null,
+                        tint = VioletSignal,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Adaptive Trend Intelligence",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
                 V2Badge(
-                    text = "$passedCount/${eval.gates.size} PASSED",
-                    fgColor = if (allPassed) BullEmerald else BinanceGold,
-                    bgColor = (if (allPassed) BullEmerald else BinanceGold).copy(alpha = 0.14f),
-                    borderColor = (if (allPassed) BullEmerald else BinanceGold).copy(alpha = 0.4f)
+                    text = "${report.regime.label} (${report.regimeConfidence}%)",
+                    fgColor = BinanceGold,
+                    bgColor = BinanceGold.copy(alpha = 0.14f),
+                    borderColor = BinanceGold.copy(alpha = 0.4f)
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(9.dp))
 
-            eval.gates.forEachIndexed { idx, gate ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Icon(
-                        imageVector = if (gate.passed) Icons.Default.CheckCircle else Icons.Default.Cancel,
-                        contentDescription = if (gate.passed) "Passed" else "Failed",
-                        tint = if (gate.passed) BullEmerald else BearCrimson,
-                        modifier = Modifier
-                            .padding(top = 1.dp)
-                            .size(17.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("ACTIVE STRATEGY", style = MonoCaption, color = TextMuted)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${report.selectedStrategy.code}. ${report.selectedStrategy.label}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = BullEmerald
                     )
-                    Spacer(modifier = Modifier.width(9.dp))
-                    Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${report.mtfAssessment.mode.label} • Adaptive ${report.weightProfile.normalizedScore}/100",
+                        style = MonoCaption,
+                        color = TextSecondary
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                    Text("TREND LIFECYCLE", style = MonoCaption, color = TextMuted)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = report.lifecycleReport.stage.label,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = InfoCyan
+                    )
+                    Text(
+                        text = "Exh ${report.lifecycleReport.exhaustionScore}/100 • Ext ${String.format(Locale.US, "%+.2f", report.lifecycleReport.extensionAtr)}x ATR",
+                        style = MonoCaption,
+                        color = TextSecondary
+                    )
+                }
+            }
+
+            if (report.mtfAssessment.roleAssessments.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "ADAPTIVE MTF ROLE HIERARCHY (${report.mtfAssessment.alignmentScore}%)",
+                    style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                    color = TextMuted
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                report.mtfAssessment.roleAssessments.forEach { roleItem ->
+                    val shortRoleTag = when (roleItem.role) {
+                        AdaptiveMtfRole.MACRO_CONTEXT_1D -> "Macro"
+                        AdaptiveMtfRole.MAIN_STRUCTURE_4H -> "Main"
+                        AdaptiveMtfRole.SHORT_TERM_REVERSAL_1H -> "Short-Term"
+                        AdaptiveMtfRole.ENTRY_EXECUTION_15M -> "Entry"
+                        AdaptiveMtfRole.MICRO_TIMING_5M -> "Micro"
+                    }
+                    val biasColor = when {
+                        roleItem.trendBias.isBullish -> BullEmerald
+                        roleItem.trendBias.isBearish -> BearCrimson
+                        else -> TextSecondary
+                    }
+                    val flags = buildList {
+                        if (roleItem.isExhausted) add("Exh ${roleItem.exhaustionScore}")
+                        if (roleItem.hasChochTowardCandidate) add("CHoCH")
+                        if (roleItem.hasBosTowardCandidate) add("BOS")
+                        if (roleItem.hasSweepOrTrapTowardCandidate) add("Sweep")
+                    }.joinToString(" · ")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "${gate.gateNumber}. ${gate.name}",
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                            color = if (gate.passed) TextPrimary else BearCrimson
+                            text = "${roleItem.timeframe.label} $shortRoleTag",
+                            style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                            color = TextPrimary,
+                            modifier = Modifier.width(86.dp)
                         )
                         Text(
-                            text = gate.reason,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                            color = TextSecondary
+                            text = "${roleItem.trendBias.label} • ${roleItem.structureState.label}" +
+                                if (flags.isNotBlank()) " ($flags)" else "",
+                            style = MonoCaption,
+                            color = biasColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
-                if (idx < eval.gates.lastIndex) {
-                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+            }
+
+            if (report.blockReasons.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "STRATEGY & HARD SAFETY STATUS",
+                    style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                    color = TextMuted
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                report.blockReasons.take(4).forEach { block ->
+                    val blockColor = when (block.category) {
+                        SignalBlockCategory.HARD_SAFETY_GATE -> BearCrimson
+                        SignalBlockCategory.STRATEGY_CONFIRMATION_GATE -> BinanceGold
+                        SignalBlockCategory.QUALITY_CONTROL -> InfoCyan
+                    }
+                    val tag = when (block.category) {
+                        SignalBlockCategory.HARD_SAFETY_GATE -> "HARD SAFETY"
+                        SignalBlockCategory.STRATEGY_CONFIRMATION_GATE -> "STRATEGY"
+                        SignalBlockCategory.QUALITY_CONTROL -> "QUALITY"
+                    }
+                    Text(
+                        text = "[$tag] ${block.message}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = blockColor,
+                        modifier = Modifier.padding(vertical = 1.dp)
+                    )
                 }
             }
 
-            if (eval.categoryScores.isNotEmpty() || eval.rejectionReasons.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = report.summary,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                color = TextSecondary
+            )
+
+            if (report.lateEntryDetected && report.lateEntryWarning != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    color = BearCrimson.copy(alpha = 0.12f),
+                    shape = TileShape,
+                    border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.3f))
+                ) {
+                    Row(modifier = Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = BearCrimson, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(report.lateEntryWarning, style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp), color = BearCrimson)
+                    }
+                }
+            }
+
+            if (report.weightProfile.entries.isNotEmpty() || report.evaluatedStrategies.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    color = DeepNavyCanvas,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = TileShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(TileShape)
+                        .clickable { showWeightsAndStrategies = !showWeightsAndStrategies }
+                        .testTag("adaptive_weights_strategies_toggle")
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Dynamic Weights (${report.weightProfile.entries.size}) & Strategies A–G (${report.evaluatedStrategies.size})",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                            Icon(
+                                imageVector = if (showWeightsAndStrategies) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        AnimatedVisibility(visible = showWeightsAndStrategies) {
+                            Column(
+                                modifier = Modifier.padding(top = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = "DYNAMIC EVIDENCE WEIGHTING (${report.selectedStrategy.code}. ${report.selectedStrategy.label})",
+                                    style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                                    color = InfoCyan
+                                )
+                                report.weightProfile.entries.forEach { w ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${w.factorName} (${String.format(Locale.US, "%.0f%%", w.weightPct)})",
+                                            style = MonoCaption,
+                                            color = if (w.evidencePresent) TextPrimary else TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = if (w.evidencePresent) {
+                                                "${w.rawNormalizedScore}/100 (+${String.format(Locale.US, "%.1f", w.weightedContribution)})"
+                                            } else {
+                                                "Missing (0)"
+                                            },
+                                            style = MonoCaption,
+                                            color = if (!w.evidencePresent) TextMuted else if (w.rawNormalizedScore >= 65) BullEmerald else BinanceGold
+                                        )
+                                    }
+                                }
+                                if (report.evaluatedStrategies.isNotEmpty()) {
+                                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                                    Text(
+                                        text = "EVALUATED STRATEGIES (A–G)",
+                                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                                        color = VioletSignal
+                                    )
+                                    report.evaluatedStrategies.forEach { cand ->
+                                        val isWinner = cand.strategyType == report.selectedStrategy &&
+                                            cand.candidateIsShort == (report.candidateDirection == HighAccuracyDecision.CONFIRMED_SHORT)
+                                        val candColor = when {
+                                            isWinner -> BullEmerald
+                                            cand.mtfAllows && cand.blockReasons.isEmpty() -> InfoCyan
+                                            else -> TextMuted
+                                        }
+                                        Text(
+                                            text = "${if (isWinner) "▶ " else "• "}${cand.rationale}",
+                                            style = MonoCaption,
+                                            color = candColor
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun HighAccuracyChecklistCard(
+    eval: HighAccuracyEvaluation,
+    modifier: Modifier = Modifier
+) {
+    val adaptive = eval.adaptiveReport
+    val obstacle = eval.obstacleAssessment
+    val smartEntry = eval.institutionalAnalysis?.smartEntryTiming
+    val explainable = eval.explainableReport
+    val (outcomeColor, _) = outcomeColors(eval.finalOutcome)
+    var showBreakdown by rememberSaveable { mutableStateOf(false) }
+
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, VioletSignal.copy(alpha = 0.5f)),
+        shape = CardShape,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("adaptive_strategy_validation_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            if (adaptive != null) {
+                AdaptiveTrendIntelligenceCard(eval = eval)
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = Icons.Default.Verified,
+                        contentDescription = null,
+                        tint = outcomeColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Adaptive Strategy Validation",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                V2Badge(
+                    text = eval.finalOutcome.shortLabel,
+                    fgColor = outcomeColor,
+                    bgColor = outcomeColor.copy(alpha = 0.14f),
+                    borderColor = outcomeColor.copy(alpha = 0.4f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (adaptive != null) {
+                val strategyBlocks = adaptive.blockReasons.filter { it.category == SignalBlockCategory.STRATEGY_CONFIRMATION_GATE }
+                val hardSafetyBlocks = adaptive.blockReasons.filter { it.category == SignalBlockCategory.HARD_SAFETY_GATE }
+                val strategyReady = strategyBlocks.isEmpty() && !adaptive.lifecycleReport.blocksNewContinuation
+                val mtfReady = adaptive.mtfAssessment.allowsCandidate &&
+                    !adaptive.mtfAssessment.conflictBlocksStrategy &&
+                    !adaptive.mtfAssessment.requiresWait
+
+                AdaptiveValidationStatusRow(
+                    title = "Strategy Authority (${adaptive.selectedStrategy.code}. ${adaptive.selectedStrategy.label})",
+                    detail = "${adaptive.candidateDirection.label} • Confidence ${adaptive.strategyConfidence}/100" +
+                        if (strategyBlocks.isNotEmpty()) " • ${strategyBlocks.first().message}" else "",
+                    accent = when {
+                        strategyBlocks.isEmpty() -> BullEmerald
+                        eval.finalOutcome == FinalSignalOutcome.WAIT -> InfoCyan
+                        else -> BearCrimson
+                    },
+                    passed = strategyBlocks.isEmpty(),
+                    isWait = eval.finalOutcome == FinalSignalOutcome.WAIT && strategyBlocks.isNotEmpty()
+                )
+                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+
+                AdaptiveValidationStatusRow(
+                    title = "Trend Lifecycle (${adaptive.lifecycleReport.stage.label})",
+                    detail = "Exhaustion ${adaptive.lifecycleReport.exhaustionScore}/100 • Ext ${String.format(Locale.US, "%+.2f", adaptive.lifecycleReport.extensionAtr)}x ATR" +
+                        when {
+                            adaptive.lifecycleReport.blocksNewContinuation -> " • Late continuation paused"
+                            adaptive.lateEntryWarning != null -> " • ${adaptive.lateEntryWarning}"
+                            else -> ""
+                        },
+                    accent = if (strategyReady && !adaptive.lateEntryDetected) BullEmerald else BinanceGold,
+                    passed = !adaptive.lifecycleReport.blocksNewContinuation && !adaptive.lateEntryDetected,
+                    isWait = adaptive.lifecycleReport.blocksNewContinuation || adaptive.lateEntryDetected
+                )
+                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+
+                AdaptiveValidationStatusRow(
+                    title = "Adaptive MTF Roles (${adaptive.mtfAssessment.mode.label} • ${adaptive.mtfAssessment.alignmentScore}%)",
+                    detail = adaptive.mtfAssessment.explanation,
+                    accent = when {
+                        mtfReady -> BullEmerald
+                        adaptive.mtfAssessment.requiresWait && !adaptive.mtfAssessment.conflictBlocksStrategy -> InfoCyan
+                        else -> BearCrimson
+                    },
+                    passed = mtfReady,
+                    isWait = adaptive.mtfAssessment.requiresWait && !adaptive.mtfAssessment.conflictBlocksStrategy
+                )
+
+                if (obstacle != null) {
+                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                    AdaptiveValidationStatusRow(
+                        title = "Obstacle Decision (${obstacle.decision.label})",
+                        detail = buildString {
+                            append(obstacle.reason)
+                            obstacle.strategyContextNote?.takeIf { it.isNotBlank() }?.let { append(" • $it") }
+                        },
+                        accent = when (obstacle.decision) {
+                            ObstacleDecision.PASS -> BullEmerald
+                            ObstacleDecision.WAIT -> InfoCyan
+                            ObstacleDecision.REJECT -> BearCrimson
+                        },
+                        passed = obstacle.decision == ObstacleDecision.PASS,
+                        isWait = obstacle.decision == ObstacleDecision.WAIT
+                    )
+                }
+
+                if (smartEntry != null) {
+                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                    val timingAccent = when (smartEntry.timingState) {
+                        SmartEntryTimingState.ENTER_NOW -> BullEmerald
+                        SmartEntryTimingState.WAIT_PULLBACK,
+                        SmartEntryTimingState.WAIT_CONFIRMATION -> InfoCyan
+                        SmartEntryTimingState.NO_TRADE -> BearCrimson
+                    }
+                    AdaptiveValidationStatusRow(
+                        title = "Smart Entry Timing (${smartEntry.timingState.label} • ${smartEntry.entryQualityScore}/100)",
+                        detail = smartEntry.confirmationCondition ?: smartEntry.summary,
+                        accent = timingAccent,
+                        passed = smartEntry.timingState == SmartEntryTimingState.ENTER_NOW,
+                        isWait = smartEntry.timingState == SmartEntryTimingState.WAIT_PULLBACK ||
+                            smartEntry.timingState == SmartEntryTimingState.WAIT_CONFIRMATION
+                    )
+                }
+
+                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                val safetyRejects = explainable?.hardRejections.orEmpty()
+                val safetyOk = hardSafetyBlocks.isEmpty() && safetyRejects.isEmpty() && !eval.spotFallbackBlocked
+                AdaptiveValidationStatusRow(
+                    title = "Independent Hard Safety Firewall",
+                    detail = when {
+                        eval.spotFallbackBlocked -> "Spot mirror active — Futures perpetual execution disabled"
+                        hardSafetyBlocks.isNotEmpty() -> hardSafetyBlocks.joinToString(" • ") { it.message }
+                        safetyRejects.isNotEmpty() -> safetyRejects.joinToString(" • ") { it.label }
+                        !eval.waitCondition.isNullOrBlank() -> "Data, closed candles, SL & Net R:R clear • Waiting: ${eval.waitCondition}"
+                        else -> "Data validity, closed candles, SL bounds, min Net R:R & reversal invalidation checks passed"
+                    },
+                    accent = if (safetyOk) BullEmerald else BearCrimson,
+                    passed = safetyOk,
+                    isWait = false
+                )
+            } else {
+                val fallbackMsg = eval.waitCondition
+                    ?: eval.rejectionReasons.firstOrNull()
+                    ?: "Adaptive strategy context unavailable — no signal authorized."
+                AdaptiveValidationStatusRow(
+                    title = "Adaptive Strategy Status (${eval.finalOutcome.label})",
+                    detail = fallbackMsg,
+                    accent = outcomeColor,
+                    passed = eval.decision != HighAccuracyDecision.NO_TRADE,
+                    isWait = eval.finalOutcome == FinalSignalOutcome.WAIT
+                )
+            }
+
+            if (eval.categoryScores.isNotEmpty() || eval.rejectionReasons.isNotEmpty() || !eval.waitCondition.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     color = TerminalSurfaceHigh,
@@ -656,6 +1078,7 @@ fun HighAccuracyChecklistCard(
                         .fillMaxWidth()
                         .clip(TileShape)
                         .clickable { showBreakdown = !showBreakdown }
+                        .testTag("adaptive_validation_breakdown_toggle")
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
                         Row(
@@ -664,7 +1087,7 @@ fun HighAccuracyChecklistCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Score Breakdown & Rejection Notes (${eval.categoryScores.size})",
+                                text = "Quantitative Score & Safety Explanations (${eval.confluenceScore}/100)",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = TextPrimary
                             )
@@ -697,6 +1120,25 @@ fun HighAccuracyChecklistCard(
                                         )
                                     }
                                 }
+                                val penalties = explainable?.scoreBreakdown?.penalties.orEmpty()
+                                if (penalties.isNotEmpty()) {
+                                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                                    penalties.forEach { pen ->
+                                        Text(
+                                            text = "• Penalty -${pen.pointsDeducted} [${pen.code}]: ${pen.reason}",
+                                            style = MonoCaption,
+                                            color = BinanceGold
+                                        )
+                                    }
+                                }
+                                if (!eval.waitCondition.isNullOrBlank()) {
+                                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
+                                    Text(
+                                        text = "• Awaiting confirmation: ${eval.waitCondition}",
+                                        style = MonoCaption,
+                                        color = InfoCyan
+                                    )
+                                }
                                 if (eval.rejectionReasons.isNotEmpty()) {
                                     HorizontalDivider(color = TerminalBorder.copy(alpha = 0.45f))
                                     eval.rejectionReasons.forEach { r ->
@@ -709,7 +1151,6 @@ fun HighAccuracyChecklistCard(
                 }
             }
 
-            val obstacle = eval.obstacleAssessment
             if (obstacle != null) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Gate10DiagnosticPanel(assessment = obstacle)
@@ -723,6 +1164,52 @@ fun HighAccuracyChecklistCard(
                     entryTimeframe = eval.entryTimeframe
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AdaptiveValidationStatusRow(
+    title: String,
+    detail: String,
+    accent: Color,
+    passed: Boolean,
+    isWait: Boolean
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            imageVector = when {
+                passed -> Icons.Default.CheckCircle
+                isWait -> Icons.Default.Warning
+                else -> Icons.Default.Cancel
+            },
+            contentDescription = when {
+                passed -> "Passed"
+                isWait -> "Waiting"
+                else -> "Blocked"
+            },
+            tint = accent,
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(17.dp)
+        )
+        Spacer(modifier = Modifier.width(9.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                color = if (passed) TextPrimary else accent
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                color = TextSecondary
+            )
         }
     }
 }
@@ -1040,7 +1527,11 @@ fun Gate10DiagnosticPanel(
         ObstacleCategory.WEAK_OBSTACLE -> InfoCyan to InfoCyanContainer
         ObstacleCategory.NO_SIGNIFICANT_OBSTACLE -> BullEmerald to BullEmeraldContainer
     }
-    val statusColor = if (assessment.passed) BullEmerald else BearCrimson
+    val statusColor = when (assessment.decision) {
+        ObstacleDecision.PASS -> BullEmerald
+        ObstacleDecision.WAIT -> InfoCyan
+        ObstacleDecision.REJECT -> BearCrimson
+    }
     var expanded by rememberSaveable { mutableStateOf(false) }
 
     Surface(
@@ -1061,7 +1552,7 @@ fun Gate10DiagnosticPanel(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Gate 10 • Structural Obstacle",
+                        text = "Structural Obstacle Assessment",
                         style = MaterialTheme.typography.labelLarge,
                         color = TextPrimary
                     )
@@ -1071,7 +1562,13 @@ fun Gate10DiagnosticPanel(
                         color = TextSecondary
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    V2Badge(
+                        text = assessment.decision.label,
+                        fgColor = statusColor,
+                        bgColor = statusColor.copy(alpha = 0.14f),
+                        borderColor = statusColor.copy(alpha = 0.45f)
+                    )
                     V2Badge(
                         text = assessment.category.label,
                         fgColor = catColor,
@@ -1158,6 +1655,15 @@ fun Gate10DiagnosticPanel(
                         color = if (assessment.htfConfluence.isEmpty()) TextMuted else InfoCyan
                     )
 
+                    assessment.strategyContextNote?.let { ctxNote ->
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = ctxNote,
+                            style = MonoCaption,
+                            color = VioletSignal
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Surface(
@@ -1167,9 +1673,13 @@ fun Gate10DiagnosticPanel(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "${if (assessment.passed) "PASSED" else "REJECTED"}: ${assessment.reason}",
+                            text = "${assessment.decision.label}: ${assessment.reason}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (assessment.passed) TextSecondary else BearCrimson,
+                            color = when (assessment.decision) {
+                                ObstacleDecision.PASS -> TextSecondary
+                                ObstacleDecision.WAIT -> InfoCyan
+                                ObstacleDecision.REJECT -> BearCrimson
+                            },
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
                         )
                     }

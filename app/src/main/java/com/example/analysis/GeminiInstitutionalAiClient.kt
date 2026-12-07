@@ -8,7 +8,9 @@ import com.example.model.CloudInstitutionalAiSummaryDto
 import com.example.model.CloudInstitutionalMtfAssessmentDto
 import com.example.model.CloudInstitutionalScenarioDto
 import com.example.model.ElliottWaveAiInsight
+import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
+import com.example.model.SignalBlockCategory
 import com.example.model.Timeframe
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -137,9 +139,9 @@ class GeminiInstitutionalAiClient(context: Context) {
         content {
             text(
                 "You are the Chief Institutional Crypto Futures Analyst for FuturesPulse. " +
-                    "Analyze closed-candle Binance USDT-M perpetual data, MTF alignment, Smart Entry Timing, " +
-                    "reversal risk, and Elliott Wave counts. " +
-                    "Never invent prices not grounded in the provided data, never override deterministic SL/invalidation rules, " +
+                    "Analyze closed-candle Binance USDT-M perpetual data, Adaptive Trend Intelligence (Strategy A-G), " +
+                    "Trend Lifecycle stage, MTF Role Assessment, Smart Entry Timing, reversal risk, and Elliott Wave counts. " +
+                    "Never invent prices not grounded in the provided data, never override deterministic SL/invalidation or Hard Safety Gates, " +
                     "and never claim Wave Quality Score or confluence equals win probability. " +
                     "Keep every field concise, concrete, and under 2 sentences."
             )
@@ -311,17 +313,33 @@ class GeminiInstitutionalAiClient(context: Context) {
         val plan = ha?.netTradePlan
         val stdPlan = analysis.tradePlan
 
-        val finalDecision = obj.optString("finalDecision", "WAIT").uppercase(Locale.US)
-        val preferredAction = obj.optString("preferredAction", "WAIT_FOR_CONFIRMATION").uppercase(Locale.US)
+        val adaptive = ha?.adaptiveReport ?: ha?.explainableReport?.adaptiveReport
+        val hardSafetyBlocked = adaptive?.blockReasons?.any { it.category == SignalBlockCategory.HARD_SAFETY_GATE } == true ||
+            ha?.finalOutcome == FinalSignalOutcome.DATA_UNAVAILABLE ||
+            ha?.finalOutcome == FinalSignalOutcome.INVALID_SETUP
+        val rawFinalDecision = obj.optString("finalDecision", "WAIT").uppercase(Locale.US)
+        val rawPreferredAction = obj.optString("preferredAction", "WAIT_FOR_CONFIRMATION").uppercase(Locale.US)
+        // AI cannot override deterministic Hard Safety Gates or invalid setups
+        val finalDecision = when {
+            hardSafetyBlocked -> "REJECT"
+            ha?.finalOutcome == FinalSignalOutcome.WAIT && rawFinalDecision == "APPROVE" -> "WAIT"
+            else -> rawFinalDecision
+        }
+        val preferredAction = when {
+            hardSafetyBlocked -> "SKIP_TRADE"
+            ha?.finalOutcome == FinalSignalOutcome.WAIT && rawPreferredAction == "EXECUTE_CONFIRMED_SETUP" -> "WAIT_FOR_CONFIRMATION"
+            else -> rawPreferredAction
+        }
         val marketBias = obj.optString("marketBias", analysis.direction.label)
-        val trendMaturity = obj.optString("trendMaturity", "MID")
-        val marketRegime = obj.optString("marketRegime", analysis.marketRegime)
-        val mtfAlignment = obj.optString("mtfAlignment", "MIXED")
+        val trendMaturity = obj.optString("trendMaturity", adaptive?.lifecycleReport?.stage?.name ?: "MID")
+        val marketRegime = obj.optString("marketRegime", adaptive?.regime?.label ?: analysis.marketRegime)
+        val mtfAlignment = obj.optString("mtfAlignment", adaptive?.mtfAssessment?.mode?.label ?: "MIXED")
         val entryTiming = obj.optString("entryTiming", "WAIT_PULLBACK")
         val entryQuality = obj.optString("entryQuality", "MODERATE")
-        val reversalRisk = obj.optString("reversalRisk", "LOW")
-        val reversalDirection = obj.optString("reversalDirection", "NONE")
-        val trendExhaustion = obj.optBoolean("trendExhaustionDetected", false)
+        val reversalRisk = obj.optString("reversalRisk", adaptive?.reversalRiskLevel?.name ?: "LOW")
+        val reversalDirection = obj.optString("reversalDirection", adaptive?.lifecycleReport?.reversalDirection?.name ?: "NONE")
+        val trendExhaustion = obj.optBoolean("trendExhaustionDetected", false) ||
+            (adaptive?.lifecycleReport?.exhaustionScore ?: 0) >= 55
         val bullishScenario = obj.optString("bullishScenario", "")
         val bearishScenario = obj.optString("bearishScenario", "")
         val primaryDir = obj.optString("primaryDirection", "NEUTRAL")
@@ -337,12 +355,16 @@ class GeminiInstitutionalAiClient(context: Context) {
         val reasonCodes = if (reasonCodesArr != null) {
             (0 until reasonCodesArr.length()).mapNotNull { idx ->
                 reasonCodesArr.optString(idx).takeIf { it.isNotBlank() }
-            }
+            }.toMutableList()
         } else {
-            emptyList()
+            mutableListOf()
+        }
+        if (hardSafetyBlocked && "HARD_SAFETY_VETO" !in reasonCodes) {
+            reasonCodes.add(0, "HARD_SAFETY_VETO")
         }
 
         val displayStatus = when {
+            hardSafetyBlocked -> "SAFETY BLOCKED"
             finalDecision == "APPROVE" && ha?.decision == HighAccuracyDecision.CONFIRMED_LONG -> "CONFIRMED LONG"
             finalDecision == "APPROVE" && ha?.decision == HighAccuracyDecision.CONFIRMED_SHORT -> "CONFIRMED SHORT"
             finalDecision == "APPROVE" -> "AI APPROVED"
@@ -462,6 +484,24 @@ class GeminiInstitutionalAiClient(context: Context) {
                 }
             } else {
                 appendLine("Standard Verdict: ${analysis.direction.name} | Confidence=${analysis.confidencePct}% | Confluence=${analysis.confluenceScore}")
+            }
+
+            (ha?.adaptiveReport ?: ha?.explainableReport?.adaptiveReport)?.let { ad ->
+                appendLine(
+                    "AdaptiveIntelligence: Strategy=${ad.selectedStrategy.name} (${ad.selectedStrategy.label}) | " +
+                        "Outcome=${ad.finalOutcome.name} | Regime=${ad.regime.name} (conf=${ad.regimeConfidence}, dir=${ad.directionalBias.name}, vol=${ad.volatilityCondition.name}) | " +
+                        "Lifecycle=${ad.lifecycleReport.stage.name} | RevState=${ad.lifecycleReport.reversalState.name} (exhaustion=${ad.lifecycleReport.exhaustionScore}/100, ext=${fmt2(ad.lifecycleReport.extensionAtr)}ATR)"
+                )
+                appendLine(
+                    "AdaptiveMTF: Mode=${ad.mtfAssessment.mode.name} | AlignScore=${ad.mtfAssessment.alignmentScore} | Allows=${ad.mtfAssessment.allowsCandidate} | Summary=${ad.mtfAssessment.explanation}"
+                )
+                if (ad.lateEntryDetected && !ad.lateEntryWarning.isNullOrBlank()) {
+                    appendLine("LateEntryWarning: ${ad.lateEntryWarning}")
+                }
+                if (ad.blockReasons.isNotEmpty()) {
+                    val blkStr = ad.blockReasons.joinToString("; ") { "${it.category.name}:${it.code}(${it.message})" }
+                    appendLine("AdaptiveBlocks: $blkStr")
+                }
             }
 
             inst?.smartEntryTiming?.let { timing ->

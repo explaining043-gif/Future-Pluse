@@ -766,7 +766,7 @@ object ReversalDetectionEngine {
             lifecycleState == ReversalLifecycleState.INVALIDATED ->
                 "Prior reversal thesis invalidated; normal directional gate validation applies."
             invalidationTriggered ->
-                "Pending setup invalidated ($activeScore/100). Opposing entry allowed only if all 10 HA gates, MTF alignment & cooldowns pass."
+                "Pending setup invalidated ($activeScore/100). Opposing entry allowed only if Adaptive Strategy confirmation, MTF role alignment & cooldowns pass."
             lifecycleState == ReversalLifecycleState.REVERSAL_DEVELOPING ->
                 "Caution: Reversal developing (${activeScore}/100). Avoid chasing pending entries until resolved."
             lifecycleState == ReversalLifecycleState.EARLY_WARNING ->

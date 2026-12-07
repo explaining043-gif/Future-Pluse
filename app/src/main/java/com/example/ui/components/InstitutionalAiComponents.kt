@@ -253,7 +253,7 @@ fun InstitutionalAiReviewPanel(
                             statusColors.label == "AI UNAVAILABLE" ->
                                 "Gemini AI review is currently unavailable or daily quota is reached. Displayed levels come strictly from the deterministic quantitative MTF & Risk engine — not Gemini approval."
                             else ->
-                                "This signal passed deterministic quantitative gates but was outside the prioritized Gemini AI review batch. Levels come solely from the quantitative MTF & Risk engine."
+                                "This signal was cleared by the deterministic Adaptive Trend & Risk engine but was outside the prioritized Gemini AI review batch. Levels come solely from the deterministic MTF & Risk engine."
                         }
                         Text(
                             text = summary?.reasoning?.takeIf { it.isNotBlank() } ?: fallbackMsg,

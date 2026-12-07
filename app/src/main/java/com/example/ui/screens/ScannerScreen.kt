@@ -623,7 +623,9 @@ private fun ScannerSignalCard(
                     FinalSignalOutcome.WAIT -> ha.waitCondition ?: "Awaiting closed-bar entry trigger"
                     FinalSignalOutcome.CONFIRMED_LONG,
                     FinalSignalOutcome.CONFIRMED_SHORT -> "${ha.signalQuality.label} • ${ha.priceAction.structure.label}"
-                    else -> ha.rejectionReasons.firstOrNull() ?: "Validation gates not satisfied"
+                    else -> ha.rejectionReasons.firstOrNull()
+                        ?: ha.adaptiveReport?.blockReasons?.firstOrNull()?.message
+                        ?: "Adaptive strategy conditions not satisfied"
                 }
             } else {
                 analysis.factors.firstOrNull()?.title ?: analysis.marketRegime
@@ -719,9 +721,12 @@ private fun ScannerSignalCard(
                             color = sigAccent
                         )
                         Text(
-                            text = "Gates ${ha.gates.count { it.passed }}/${ha.gates.size}",
-                            style = MonoCaption.copy(fontSize = 12.sp),
+                            text = ha.adaptiveReport?.let { "${it.selectedStrategy.code}. ${it.selectedStrategy.label}" }
+                                ?: ha.priceAction.structure.label,
+                            style = MonoCaption.copy(fontSize = 11.5.sp),
                             color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )

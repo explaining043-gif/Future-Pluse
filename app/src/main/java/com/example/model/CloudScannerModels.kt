@@ -170,16 +170,20 @@ data class CloudTradingSignalDto(
     @Json(name = "outbox_status") val outboxStatus: String? = null,
     @Json(name = "outbox_event_type") val outboxEventType: String? = null
 ) {
-    fun parsedLifecycleState(): SignalLifecycleState =
-        SignalLifecycleState.fromString(lifecycleStatus)
+    fun parsedLifecycleState(): HighAccuracySignalState =
+        try {
+            if (lifecycleStatus.isNullOrBlank()) HighAccuracySignalState.CONFIRMED
+            else HighAccuracySignalState.valueOf(lifecycleStatus.trim().uppercase())
+        } catch (_: Exception) {
+            HighAccuracySignalState.CONFIRMED
+        }
 
     fun hasWarning(): Boolean =
-        parsedLifecycleState() == SignalLifecycleState.WARNING || !warningReason.isNullOrBlank()
+        parsedLifecycleState() == HighAccuracySignalState.WARNING || !warningReason.isNullOrBlank()
 
     fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean {
         val state = parsedLifecycleState()
-        if (state == SignalLifecycleState.EXPIRED || state == SignalLifecycleState.INVALIDATED ||
-            state == SignalLifecycleState.STOPPED || state == SignalLifecycleState.CANCELLED) {
+        if (state.isTerminal) {
             return true
         }
         if (expiresAtMs <= 0L) return false
@@ -189,10 +193,10 @@ data class CloudTradingSignalDto(
     fun isLiveActive(nowMillis: Long = System.currentTimeMillis()): Boolean {
         val state = parsedLifecycleState()
         if (state.isTerminal) return false
-        if (expiresAtMs > 0L && nowMillis >= expiresAtMs && (state == SignalLifecycleState.ACTIVE || state == SignalLifecycleState.WARNING)) {
+        if (expiresAtMs > 0L && nowMillis >= expiresAtMs && (state == HighAccuracySignalState.CONFIRMED || state == HighAccuracySignalState.WARNING)) {
             return false
         }
-        return state.isActiveMonitoring
+        return state.isLiveActive
     }
 
     fun resolvedAiDisplayStatus(): String =

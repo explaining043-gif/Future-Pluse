@@ -50,6 +50,7 @@ import { validateAndBuildInstitutionalSnapshot } from "../supabase/functions/_sh
 import { evaluateSetupScoring, FinalSignalOutcome, type SetupScoringInput } from "../supabase/functions/_shared/scoring.ts";
 import { analyzeSmartEntryTiming, SmartEntryTimingState } from "../supabase/functions/_shared/smartEntry.ts";
 
+
 function generateSyntheticCandles(
     count: number,
     basePrice: number,
@@ -973,6 +974,214 @@ assert(
     (obsWaitOut.waitMissingConfirmation?.includes("Moderate wall") ?? false) &&
     obsRejectOut.finalOutcome === FinalSignalOutcome.INVALID_SETUP,
     `Regression 13.3: 3-state obstacles map PASS->CONFIRMED_LONG (${obsPassOut.finalOutcome}), WAIT->WAIT (${obsWaitOut.finalOutcome}), REJECT->INVALID_SETUP (${obsRejectOut.finalOutcome})`
+);
+
+import {
+    SignalLifecycleState,
+    canTransitionLifecycle,
+    isTerminalLifecycleState,
+    evaluateActiveSignalMonitoring
+} from "../supabase/functions/_shared/signalLifecycle.ts";
+
+console.log("\n--- Running Section 14: Adaptive Signal Lifecycle & Monitoring Regression Tests ---");
+
+const testWarningEval = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_1",
+    symbol: "BTCUSDT",
+    direction: "LONG",
+    currentStatus: SignalLifecycleState.ACTIVE,
+    entryPrice: 90000,
+    entryZoneLow: 89800,
+    entryZoneHigh: 90200,
+    stopLoss: 88000,
+    tp1: 92000,
+    tp2: 94000,
+    tp3: 96000,
+    expiresAtMs: Date.now() + 3600000,
+    markPrice: 89900,
+    nowMs: Date.now(),
+    opposingDivergenceDetected: true
+});
+assert(
+    testWarningEval.nextStatus === SignalLifecycleState.WARNING && testWarningEval.hasStatusChanged && testWarningEval.eventType === "SIGNAL_WARNING",
+    "Lifecycle 14.1: ACTIVE transitions to WARNING when opposing divergence is detected"
+);
+
+const testRecoveryEval = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_1",
+    symbol: "BTCUSDT",
+    direction: "LONG",
+    currentStatus: SignalLifecycleState.WARNING,
+    entryPrice: 90000,
+    entryZoneLow: 89800,
+    entryZoneHigh: 90200,
+    stopLoss: 88000,
+    tp1: 92000,
+    tp2: 94000,
+    tp3: 96000,
+    expiresAtMs: Date.now() + 3600000,
+    markPrice: 90500,
+    nowMs: Date.now(),
+    opposingDivergenceDetected: false,
+    momentumExhausted: false,
+    structuralObstacleWallAhead: false
+});
+assert(
+    testRecoveryEval.nextStatus === SignalLifecycleState.ACTIVE && testRecoveryEval.hasStatusChanged && testRecoveryEval.eventType === "SIGNAL_ACTIVATED",
+    "Lifecycle 14.1b: WARNING recovers to ACTIVE when warning conditions clear"
+);
+
+const testStopLong = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_2",
+    symbol: "ETHUSDT",
+    direction: "LONG",
+    currentStatus: SignalLifecycleState.ACTIVE,
+    entryPrice: 3000,
+    entryZoneLow: 2980,
+    entryZoneHigh: 3020,
+    stopLoss: 2900,
+    tp1: 3200,
+    tp2: 3400,
+    tp3: 3600,
+    expiresAtMs: Date.now() + 3600000,
+    markPrice: 2890,
+    lowPrice: 2885,
+    nowMs: Date.now()
+});
+assert(
+    testStopLong.nextStatus === SignalLifecycleState.STOPPED && testStopLong.eventType === "SIGNAL_STOPPED",
+    "Lifecycle 14.2: LONG stop loss breach produces STOPPED, not INVALIDATED"
+);
+
+const testStopShort = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_3",
+    symbol: "SOLUSDT",
+    direction: "SHORT",
+    currentStatus: SignalLifecycleState.ACTIVE,
+    entryPrice: 150,
+    entryZoneLow: 148,
+    entryZoneHigh: 152,
+    stopLoss: 158,
+    tp1: 140,
+    tp2: 130,
+    tp3: 120,
+    expiresAtMs: Date.now() + 3600000,
+    markPrice: 159,
+    highPrice: 159.5,
+    nowMs: Date.now()
+});
+assert(
+    testStopShort.nextStatus === SignalLifecycleState.STOPPED && testStopShort.eventType === "SIGNAL_STOPPED",
+    "Lifecycle 14.2b: SHORT stop loss breach produces STOPPED"
+);
+
+const testInvalidated = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_4",
+    symbol: "ADAUSDT",
+    direction: "LONG",
+    currentStatus: SignalLifecycleState.ACTIVE,
+    entryPrice: 0.50,
+    entryZoneLow: 0.49,
+    entryZoneHigh: 0.51,
+    stopLoss: 0.45,
+    tp1: 0.55,
+    tp2: 0.60,
+    tp3: 0.65,
+    expiresAtMs: Date.now() + 3600000,
+    markPrice: 0.48,
+    nowMs: Date.now(),
+    structuralBreakOpposite: true
+});
+assert(
+    testInvalidated.nextStatus === SignalLifecycleState.INVALIDATED && testInvalidated.eventType === "SIGNAL_INVALIDATED",
+    "Lifecycle 14.3: Genuine structural break produces INVALIDATED"
+);
+
+const testTp1Hit = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_5",
+    symbol: "XRPUSDT",
+    direction: "LONG",
+    currentStatus: SignalLifecycleState.ACTIVE,
+    entryPrice: 1.00,
+    entryZoneLow: 0.98,
+    entryZoneHigh: 1.02,
+    stopLoss: 0.95,
+    tp1: 1.05,
+    tp2: 1.10,
+    tp3: 1.15,
+    expiresAtMs: Date.now() + 3600000,
+    markPrice: 1.06,
+    highPrice: 1.06,
+    nowMs: Date.now()
+});
+assert(
+    testTp1Hit.nextStatus === SignalLifecycleState.TP1_HIT && testTp1Hit.eventType === "TP1_HIT",
+    "Lifecycle 14.4: Reaching TP1 produces TP1_HIT"
+);
+
+const testTp2Hit = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_5",
+    symbol: "XRPUSDT",
+    direction: "LONG",
+    currentStatus: SignalLifecycleState.TP1_HIT,
+    entryPrice: 1.00,
+    entryZoneLow: 0.98,
+    entryZoneHigh: 1.02,
+    stopLoss: 0.95,
+    tp1: 1.05,
+    tp2: 1.10,
+    tp3: 1.15,
+    expiresAtMs: Date.now() + 3600000,
+    markPrice: 1.11,
+    highPrice: 1.11,
+    nowMs: Date.now()
+});
+assert(
+    testTp2Hit.nextStatus === SignalLifecycleState.TP2_HIT && testTp2Hit.eventType === "TP2_HIT",
+    "Lifecycle 14.4b: Advancing from TP1_HIT to TP2_HIT produces TP2_HIT"
+);
+
+const testDataUnavail = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_6",
+    symbol: "DOTUSDT",
+    direction: "LONG",
+    currentStatus: SignalLifecycleState.ACTIVE,
+    entryPrice: 7.00,
+    entryZoneLow: 6.8,
+    entryZoneHigh: 7.2,
+    stopLoss: 6.5,
+    tp1: 7.5,
+    tp2: 8.0,
+    tp3: 8.5,
+    expiresAtMs: Date.now() + 3600000,
+    markPrice: null,
+    nowMs: Date.now(),
+    isDataUnavailable: true
+});
+assert(
+    testDataUnavail.nextStatus === SignalLifecycleState.ACTIVE && !testDataUnavail.hasStatusChanged,
+    "Lifecycle 14.5: DATA_UNAVAILABLE preserves current ACTIVE state without invalidating"
+);
+
+const testTerminalImmunity = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_7",
+    symbol: "LINKUSDT",
+    direction: "LONG",
+    currentStatus: SignalLifecycleState.STOPPED,
+    entryPrice: 15.00,
+    entryZoneLow: 14.8,
+    entryZoneHigh: 15.2,
+    stopLoss: 14.0,
+    tp1: 16.5,
+    tp2: 18.0,
+    tp3: 19.5,
+    expiresAtMs: Date.now() + 3600000,
+    markPrice: 16.0,
+    nowMs: Date.now()
+});
+assert(
+    testTerminalImmunity.nextStatus === SignalLifecycleState.STOPPED && !testTerminalImmunity.hasStatusChanged,
+    "Lifecycle 14.6: Terminal STOPPED state is immutable and cannot transition further"
 );
 
 console.log(`\n=== FINAL PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);

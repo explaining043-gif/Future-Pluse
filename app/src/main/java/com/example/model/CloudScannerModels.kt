@@ -156,27 +156,43 @@ data class CloudTradingSignalDto(
     @Json(name = "expired_at") val expiredAt: String? = null,
     @Json(name = "invalidated_at") val invalidatedAt: String? = null,
     @Json(name = "completed_at") val completedAt: String? = null,
+    @Json(name = "setup_fingerprint") val setupFingerprint: String? = null,
+    @Json(name = "warning_reason") val warningReason: String? = null,
+    @Json(name = "warning_at") val warningAt: String? = null,
+    @Json(name = "tp1_hit_at") val tp1HitAt: String? = null,
+    @Json(name = "tp2_hit_at") val tp2HitAt: String? = null,
+    @Json(name = "tp3_hit_at") val tp3HitAt: String? = null,
+    @Json(name = "stopped_at") val stoppedAt: String? = null,
+    @Json(name = "monitoring_status") val monitoringStatus: String? = null,
     @Json(name = "updated_at") val updatedAt: String? = null,
     @Json(name = "created_at") val createdAt: String,
     @Json(name = "outbox_event_id") val outboxEventId: String? = null,
-    @Json(name = "outbox_status") val outboxStatus: String? = null
+    @Json(name = "outbox_status") val outboxStatus: String? = null,
+    @Json(name = "outbox_event_type") val outboxEventType: String? = null
 ) {
+    fun parsedLifecycleState(): SignalLifecycleState =
+        SignalLifecycleState.fromString(lifecycleStatus)
+
+    fun hasWarning(): Boolean =
+        parsedLifecycleState() == SignalLifecycleState.WARNING || !warningReason.isNullOrBlank()
+
     fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean {
-        if (!lifecycleStatus.isNullOrBlank()) {
-            val st = lifecycleStatus.uppercase()
-            if (st == "EXPIRED" || st == "INVALIDATED" || st == "COMPLETED") return true
-            if (st == "ACTIVE") return expiresAtMs > 0L && nowMillis >= expiresAtMs
+        val state = parsedLifecycleState()
+        if (state == SignalLifecycleState.EXPIRED || state == SignalLifecycleState.INVALIDATED ||
+            state == SignalLifecycleState.STOPPED || state == SignalLifecycleState.CANCELLED) {
+            return true
         }
-        if (expiresAtMs <= 0L) return false // In tests without explicit expiry, default to non-expired live active
+        if (expiresAtMs <= 0L) return false
         return nowMillis >= expiresAtMs
     }
 
     fun isLiveActive(nowMillis: Long = System.currentTimeMillis()): Boolean {
-        if (!lifecycleStatus.isNullOrBlank()) {
-            return lifecycleStatus.uppercase() == "ACTIVE" && !isExpired(nowMillis)
+        val state = parsedLifecycleState()
+        if (state.isTerminal) return false
+        if (expiresAtMs > 0L && nowMillis >= expiresAtMs && (state == SignalLifecycleState.ACTIVE || state == SignalLifecycleState.WARNING)) {
+            return false
         }
-        if (expiresAtMs <= 0L) return true
-        return !isExpired(nowMillis)
+        return state.isActiveMonitoring
     }
 
     fun resolvedAiDisplayStatus(): String =

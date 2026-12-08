@@ -9,6 +9,7 @@ import { fetchBinanceMarkPrice } from "./binance.ts";
 import { evaluateZoneConfirmation, type ZoneConfirmationOutcome } from "./geminiConfirmationEngine.ts";
 import type { PredictiveEntryZone } from "./geminiChiefTrader.ts";
 import { sanitizeLogMessage } from "./logger.ts";
+import { buildSetupFingerprint } from "./signalLifecycle.ts";
 
 export interface ActiveSetupRow {
     id: string;
@@ -217,6 +218,15 @@ export async function runPriceWatcherCycle(
 
             // Insert into trading_signals with deterministic dedupe_key based on setup id
             const dedupeKey = `ai_setup_${setup.id}_${confirmationOutcome.decision}`;
+            const fingerprint = buildSetupFingerprint({
+                exchange: "BINANCE_FUTURES",
+                symbol,
+                entryTimeframe: "15m",
+                direction: confirmationOutcome.decision,
+                strategyId: "ZONE",
+                confirmationCandleTimeMs: nowMs,
+                structuralSetupId: setup.id
+            });
             const { data: insertedSignals, error: sigErr } = await supabase.from("trading_signals").upsert({
                 symbol,
                 direction: confirmationOutcome.decision,
@@ -240,6 +250,10 @@ export async function runPriceWatcherCycle(
                 ai_final_decision: "TRADE",
                 candle_confirmation_time_ms: nowMs,
                 expires_at_ms: nowMs + 4 * 15 * 60 * 1000,
+                lifecycle_status: "ACTIVE",
+                setup_fingerprint: fingerprint,
+                last_monitored_at: nowIso,
+                monitoring_status: "MONITORING_HEALTHY",
                 dedupe_key: dedupeKey
             }, { onConflict: "dedupe_key", ignoreDuplicates: true }).select("signal_id");
 

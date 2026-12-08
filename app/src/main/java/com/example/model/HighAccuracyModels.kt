@@ -51,8 +51,20 @@ enum class SignalQuality(val label: String) {
 enum class HighAccuracySignalState(val label: String) {
     PENDING("PENDING"),
     CONFIRMED("CONFIRMED"),
+    WARNING("WARNING"),
+    TP1_HIT("TP1 HIT"),
+    TP2_HIT("TP2 HIT"),
+    TP3_HIT("TP3 HIT"),
+    STOPPED("STOPPED"),
     INVALIDATED("INVALIDATED"),
-    EXPIRED("EXPIRED")
+    EXPIRED("EXPIRED"),
+    CANCELLED("CANCELLED");
+
+    val isLiveActive: Boolean
+        get() = this == CONFIRMED || this == WARNING || this == TP1_HIT || this == TP2_HIT
+
+    val isTerminal: Boolean
+        get() = this == STOPPED || this == INVALIDATED || this == EXPIRED || this == CANCELLED || this == TP3_HIT
 }
 
 enum class HighAccuracyDecision(val label: String, val shortLabel: String) {

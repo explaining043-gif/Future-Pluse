@@ -163,7 +163,13 @@ fun HighAccuracyVerdictCard(
     val (accent, _) = outcomeColors(eval.finalOutcome)
     val stateColor = when (eval.signalState) {
         HighAccuracySignalState.CONFIRMED -> BullEmerald
-        HighAccuracySignalState.INVALIDATED -> BearCrimson
+        HighAccuracySignalState.WARNING -> BinanceGold
+        HighAccuracySignalState.TP1_HIT,
+        HighAccuracySignalState.TP2_HIT,
+        HighAccuracySignalState.TP3_HIT -> BullEmerald
+        HighAccuracySignalState.STOPPED,
+        HighAccuracySignalState.INVALIDATED,
+        HighAccuracySignalState.CANCELLED -> BearCrimson
         HighAccuracySignalState.EXPIRED -> TextMuted
         HighAccuracySignalState.PENDING -> if (eval.finalOutcome == FinalSignalOutcome.WAIT) InfoCyan else BinanceGold
     }

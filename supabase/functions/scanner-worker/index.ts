@@ -25,6 +25,16 @@ import {
     type InstitutionalAiReviewOutcome
 } from "../_shared/institutionalGeminiAnalyst.ts";
 import { createSupabaseInstitutionalCacheRepo } from "../_shared/institutionalGeminiCache.ts";
+import {
+    SignalLifecycleState,
+    canTransitionLifecycle,
+    isTerminalLifecycleState,
+    isActiveMonitoringState,
+    buildSetupFingerprint,
+    evaluateActiveSignalMonitoring,
+    type CanonicalDecisionSnapshot,
+    type LifecycleEventType
+} from "../_shared/signalLifecycle.ts";
 
 const COOLDOWN_MS = 30 * 60 * 1000;
 const BATCH_LEASE_SECONDS = 120;
@@ -238,7 +248,8 @@ Deno.serve(async (req) => {
         const [
             { data: symRows, error: symReadErr },
             { data: tfRows, error: tfReadErr },
-            { data: recentSignals, error: sigReadErr }
+            { data: recentSignals, error: sigReadErr },
+            { data: activeSignalRows, error: activeSigReadErr }
         ] = await Promise.all([
             supabase.from("scanner_symbols").select("symbol, funding_rate, unified_decision, unified_score").in("symbol", symbols),
             supabase.from("scanner_tf_state")
@@ -248,7 +259,11 @@ Deno.serve(async (req) => {
             supabase.from("trading_signals")
                 .select("symbol, direction, entry_timeframe, candle_confirmation_time_ms")
                 .in("symbol", symbols)
-                .gte("candle_confirmation_time_ms", cooldownFloorMs)
+                .gte("candle_confirmation_time_ms", cooldownFloorMs),
+            supabase.from("trading_signals")
+                .select("signal_id, symbol, direction, entry_timeframe, entry_price, entry_zone_low, entry_zone_high, stop_loss, tp1, tp2, tp3, candle_confirmation_time_ms, expires_at_ms, lifecycle_status, warning_reason, setup_fingerprint, decision_snapshot")
+                .in("symbol", symbols)
+                .in("lifecycle_status", ["ACTIVE", "WARNING", "TP1_HIT", "TP2_HIT"])
         ]);
         if (symReadErr) {
             logger.warn("load_scanner_symbols", "SYMBOL_READ_WARN", symReadErr.message, {
@@ -265,6 +280,18 @@ Deno.serve(async (req) => {
         if (sigReadErr) {
             throw new Error(`recent trading_signals read failed: ${sigReadErr.message}`);
         }
+        if (activeSigReadErr) {
+            logger.warn("load_active_signals", "ACTIVE_SIGNALS_READ_WARN", activeSigReadErr.message, {
+                retryCount: batchRetryCount,
+                details: { cycleId, batchId: claimedBatchId }
+            });
+        }
+
+        const activeSignalMap = new Map<string, any>();
+        for (const sig of (activeSignalRows ?? [])) {
+            activeSignalMap.set(sig.symbol, sig);
+        }
+        const lifecycleNotificationEvents: Array<{ signalId: string; eventType: string }> = [];
 
         const fundingMap = new Map<string, number | null>(
             (symRows ?? []).map((r: any) => [
@@ -560,7 +587,92 @@ Deno.serve(async (req) => {
                 }
             }
 
-            // Persist confirmed signals ONLY if Adaptive + Hard Safety checks pass AND Gemini (when active) did not WAIT/REJECT
+            // 6. Signal Lifecycle Management: Canonical Signal Lock & Active Monitoring
+            const existingActive = activeSignalMap.get(sym);
+            if (existingActive) {
+                // CANONICAL SIGNAL LOCK: A confirmed active signal already exists for this symbol.
+                // It CANNOT be replaced or overwritten by fresh scanner candidates while valid.
+                // Instead, continuously monitor it against live market price and technical conditions.
+                const isLong = existingActive.direction === "LONG" ||
+                    existingActive.direction === "CONFIRMED_BUY" ||
+                    existingActive.direction === "CONFIRMED_LONG";
+                const snap15m = analysis.tfSnapshots["15m"];
+
+                const opposingDiv = snap15m
+                    ? (isLong
+                        ? (snap15m.macdHist < 0 && snap15m.rsi14 > 68)
+                        : (snap15m.macdHist > 0 && snap15m.rsi14 < 32))
+                    : false;
+
+                const momExhausted = snap15m
+                    ? (isLong ? snap15m.rsi14 < 38 : snap15m.rsi14 > 62)
+                    : false;
+
+                const obstacleWallAhead = analysis.adaptiveReport?.obstacleAssessment?.category === "STRONG_OBSTACLE" &&
+                    analysis.adaptiveReport.obstacleAssessment.decision === "REJECT";
+
+                const structBreakOpposite = analysis.adaptiveReport?.candidateDirection !== "NO_TRADE" &&
+                    (isLong
+                        ? analysis.adaptiveReport?.candidateDirection === "CONFIRMED_SHORT"
+                        : analysis.adaptiveReport?.candidateDirection === "CONFIRMED_LONG");
+
+                const monResult = evaluateActiveSignalMonitoring({
+                    signalId: existingActive.signal_id,
+                    symbol: sym,
+                    direction: existingActive.direction,
+                    currentStatus: existingActive.lifecycle_status as SignalLifecycleState,
+                    entryPrice: Number(existingActive.entry_price),
+                    entryZoneLow: existingActive.entry_zone_low !== null ? Number(existingActive.entry_zone_low) : null,
+                    entryZoneHigh: existingActive.entry_zone_high !== null ? Number(existingActive.entry_zone_high) : null,
+                    stopLoss: Number(existingActive.stop_loss),
+                    tp1: Number(existingActive.tp1),
+                    tp2: Number(existingActive.tp2),
+                    tp3: Number(existingActive.tp3),
+                    expiresAtMs: Number(existingActive.expires_at_ms),
+                    invalidationPrice: null,
+                    decisionSnapshot: existingActive.decision_snapshot,
+                    markPrice: analysis.entryPrice,
+                    nowMs,
+                    isDataUnavailable: !dataValid,
+                    opposingDivergenceDetected: opposingDiv,
+                    momentumExhausted: momExhausted,
+                    structuralBreakOpposite: structBreakOpposite,
+                    structuralObstacleWallAhead: obstacleWallAhead
+                });
+
+                if (monResult.hasStatusChanged) {
+                    const { error: updErr } = await supabase.rpc("update_monitored_signal_lifecycle", {
+                        p_signal_id: existingActive.signal_id,
+                        p_new_status: monResult.nextStatus,
+                        p_warning_reason: monResult.warningReason,
+                        p_terminal_reason: monResult.terminalReason,
+                        p_monitoring_status: monResult.monitoringStatus,
+                        p_mark_price: analysis.entryPrice,
+                        p_event_type: monResult.eventType
+                    });
+                    if (updErr) {
+                        logger.warn("monitor_signal_update", "RPC_MONITOR_UPDATE_WARN", updErr.message, {
+                            retryCount: batchRetryCount,
+                            details: { cycleId, batchId: claimedBatchId, signalId: existingActive.signal_id }
+                        });
+                    }
+                    if (monResult.eventType) {
+                        lifecycleNotificationEvents.push({
+                            signalId: existingActive.signal_id,
+                            eventType: monResult.eventType
+                        });
+                    }
+                } else {
+                    await supabase.from("trading_signals").update({
+                        last_monitored_at: nowIso,
+                        monitoring_status: monResult.monitoringStatus
+                    }).eq("signal_id", existingActive.signal_id);
+                }
+                // Protected by Canonical Signal Lock: do not evaluate fresh candidate for this symbol
+                continue;
+            }
+
+            // Persist NEW confirmed signals ONLY if no active signal exists, all checks pass, and not in cooldown
             if (analysis.allGatesPassed && analysis.decision !== "NO_TRADE") {
                 if (aiRanCleanly && review && review.decisionValidation.finalDecision !== "TRADE") {
                     aiVetoedCount++;
@@ -582,6 +694,42 @@ Deno.serve(async (req) => {
                 const aiFinalDecision = review?.decisionValidation.finalDecision ?? null;
                 const dedupeKey = `${sym}_${analysis.timeframe}_${analysis.decision}_${analysis.candleConfirmationTime}`;
 
+                const setupFingerprint = buildSetupFingerprint({
+                    exchange: "BINANCE_FUTURES",
+                    symbol: sym,
+                    entryTimeframe: analysis.timeframe,
+                    direction: analysis.decision,
+                    strategyId: analysis.adaptiveReport?.selectedStrategy ?? "A",
+                    confirmationCandleTimeMs: analysis.candleConfirmationTime,
+                    structuralSetupId: analysis.signalReason?.slice(0, 32) ?? "STD"
+                });
+
+                const decisionSnapshot: CanonicalDecisionSnapshot = {
+                    symbol: sym,
+                    direction: analysis.decision,
+                    entryTimeframe: analysis.timeframe,
+                    strategyId: analysis.adaptiveReport?.selectedStrategy ?? "A",
+                    strategyLabel: analysis.adaptiveReport?.selectedStrategyLabel ?? "Trend Following",
+                    entryPrice: analysis.entryPrice,
+                    entryZoneLow: analysis.entryZoneLow,
+                    entryZoneHigh: analysis.entryZoneHigh,
+                    stopLoss: analysis.stopLoss,
+                    tp1: analysis.tp1,
+                    tp2: analysis.tp2,
+                    tp3: analysis.tp3,
+                    netRrTp1: analysis.netRrTp1 ?? 1.8,
+                    netRrTp2: analysis.netRrTp2 ?? 2.5,
+                    regime: analysis.regime,
+                    lifecycleStage: analysis.adaptiveReport?.lifecycleReport?.stage ?? "EARLY_CONFIRMED",
+                    mtfMode: analysis.adaptiveReport?.mtfAssessment?.mode ?? "CONVERGENT",
+                    mtfAlignmentScore: analysis.adaptiveReport?.mtfAssessment?.alignmentScore ?? 85,
+                    entryQualityScore: analysis.institutionalContext?.smartEntryTiming?.entryQualityScore ?? 85,
+                    obstacleWallStrength: analysis.adaptiveReport?.obstacleAssessment?.wallStrengthScore ?? 0,
+                    initialConfluenceScore: analysis.confluenceScore,
+                    candleConfirmationTimeMs: analysis.candleConfirmationTime,
+                    createdAtMs: nowMs
+                };
+
                 const { data: insertedRows, error: sigErr } = await supabase
                     .from("trading_signals")
                     .upsert({
@@ -600,7 +748,7 @@ Deno.serve(async (req) => {
                         confidence_score: analysis.confluenceScore,
                         signal_quality: analysis.signalQuality,
                         regime: analysis.regime,
-                        engine_version: "v3-institutional-ai",
+                        engine_version: "v4-adaptive-persistence",
                         signal_reason: analysis.signalReason,
                         invalidation_condition: analysis.invalidationCondition,
                         score_summary: analysis.scoreSummary,
@@ -616,6 +764,11 @@ Deno.serve(async (req) => {
                         ai_final_decision: aiFinalDecision,
                         candle_confirmation_time_ms: analysis.candleConfirmationTime,
                         expires_at_ms: analysis.candleConfirmationTime + 4 * 15 * 60 * 1000,
+                        lifecycle_status: SignalLifecycleState.ACTIVE,
+                        setup_fingerprint: setupFingerprint,
+                        decision_snapshot: decisionSnapshot,
+                        last_monitored_at: nowIso,
+                        monitoring_status: "MONITORING_HEALTHY",
                         dedupe_key: dedupeKey
                     }, { onConflict: "dedupe_key", ignoreDuplicates: true })
                     .select("signal_id");

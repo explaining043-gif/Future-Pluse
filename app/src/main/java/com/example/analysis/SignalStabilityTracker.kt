@@ -710,10 +710,7 @@ class SignalStabilityTracker(
             return null
         }
         val plan = eval.netTradePlan ?: return null
-        if (eval.signalState != HighAccuracySignalState.CONFIRMED &&
-            eval.signalState != HighAccuracySignalState.INVALIDATED &&
-            eval.signalState != HighAccuracySignalState.EXPIRED
-        ) {
+        if (eval.signalState == HighAccuracySignalState.PENDING) {
             return null
         }
         return PersistedSignalRecord(
@@ -762,11 +759,7 @@ class SignalStabilityTracker(
             ?.takeIf { it == HighAccuracyDecision.CONFIRMED_LONG || it == HighAccuracyDecision.CONFIRMED_SHORT }
             ?: return null
         val state = HighAccuracySignalState.entries.firstOrNull { it.name == signalStateName }
-            ?.takeIf {
-                it == HighAccuracySignalState.CONFIRMED ||
-                    it == HighAccuracySignalState.INVALIDATED ||
-                    it == HighAccuracySignalState.EXPIRED
-            } ?: return null
+            ?: return null
 
         val quality = SignalQuality.entries.firstOrNull { it.name == signalQualityName } ?: SignalQuality.HIGH
         val mode = AnalysisMode.entries.firstOrNull { it.name == modeName } ?: AnalysisMode.HIGH_ACCURACY

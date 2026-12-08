@@ -1,0 +1,444 @@
+/**
+ * FuturePlus Adaptive Signal Lifecycle, Persistence & Anti-Churn Intelligence
+ * Shared TypeScript engine for Supabase Cloud Scanner and Parity Test Suites.
+ */
+
+export const SignalLifecycleState = {
+    DISCOVERED: "DISCOVERED",
+    CONFIRMING: "CONFIRMING",
+    ACTIVE: "ACTIVE",
+    WARNING: "WARNING",
+    TP1_HIT: "TP1_HIT",
+    TP2_HIT: "TP2_HIT",
+    TP3_HIT: "TP3_HIT",
+    STOPPED: "STOPPED",
+    INVALIDATED: "INVALIDATED",
+    EXPIRED: "EXPIRED",
+    CANCELLED: "CANCELLED"
+} as const;
+export type SignalLifecycleState = (typeof SignalLifecycleState)[keyof typeof SignalLifecycleState];
+
+export type LifecycleEventType =
+    | "SIGNAL_DISCOVERED"
+    | "SIGNAL_CONFIRMING"
+    | "SIGNAL_ACTIVATED"
+    | "SIGNAL_WARNING"
+    | "TP1_HIT"
+    | "TP2_HIT"
+    | "TP3_HIT"
+    | "SIGNAL_STOPPED"
+    | "SIGNAL_INVALIDATED"
+    | "SIGNAL_EXPIRED"
+    | "SIGNAL_CANCELLED";
+
+export interface SetupFingerprintComponents {
+    exchange: string;
+    symbol: string;
+    entryTimeframe: string;
+    direction: string;
+    strategyId: string;
+    confirmationCandleTimeMs: number;
+    structuralSetupId: string;
+}
+
+export interface CanonicalDecisionSnapshot {
+    symbol: string;
+    direction: string;
+    entryTimeframe: string;
+    strategyId: string;
+    strategyLabel: string;
+    entryPrice: number;
+    entryZoneLow: number | null;
+    entryZoneHigh: number | null;
+    stopLoss: number;
+    tp1: number;
+    tp2: number;
+    tp3: number;
+    netRrTp1: number;
+    netRrTp2: number;
+    regime: string;
+    lifecycleStage: string;
+    mtfMode: string;
+    mtfAlignmentScore: number;
+    entryQualityScore: number;
+    obstacleWallStrength: number;
+    initialConfluenceScore: number;
+    candleConfirmationTimeMs: number;
+    createdAtMs: number;
+}
+
+export interface ActiveSignalMonitoringInput {
+    signalId: string;
+    symbol: string;
+    direction: "CONFIRMED_BUY" | "CONFIRMED_SELL" | "LONG" | "SHORT";
+    currentStatus: SignalLifecycleState;
+    entryPrice: number;
+    entryZoneLow: number | null;
+    entryZoneHigh: number | null;
+    stopLoss: number;
+    tp1: number;
+    tp2: number;
+    tp3: number;
+    expiresAtMs: number;
+    invalidationPrice?: number | null;
+    decisionSnapshot?: CanonicalDecisionSnapshot | null;
+    markPrice?: number | null;
+    highPrice?: number | null;
+    lowPrice?: number | null;
+    nowMs: number;
+    isDataUnavailable?: boolean;
+    // Current technical context for warning/invalidation evaluation
+    opposingDivergenceDetected?: boolean;
+    momentumExhausted?: boolean;
+    structuralBreakOpposite?: boolean;
+    structuralObstacleWallAhead?: boolean;
+    hardInvalidationReason?: string | null;
+}
+
+export interface ActiveSignalMonitoringResult {
+    nextStatus: SignalLifecycleState;
+    hasStatusChanged: boolean;
+    warningReason: string | null;
+    terminalReason: string | null;
+    monitoringStatus: string;
+    eventType: LifecycleEventType | null;
+}
+
+/**
+ * Checks if a state is terminal (cannot transition further).
+ */
+export function isTerminalLifecycleState(state: SignalLifecycleState): boolean {
+    return (
+        state === SignalLifecycleState.STOPPED ||
+        state === SignalLifecycleState.INVALIDATED ||
+        state === SignalLifecycleState.EXPIRED ||
+        state === SignalLifecycleState.CANCELLED ||
+        state === SignalLifecycleState.TP3_HIT
+    );
+}
+
+/**
+ * Checks if a signal is currently in an active monitoring state.
+ */
+export function isActiveMonitoringState(state: SignalLifecycleState): boolean {
+    return (
+        state === SignalLifecycleState.ACTIVE ||
+        state === SignalLifecycleState.WARNING ||
+        state === SignalLifecycleState.TP1_HIT ||
+        state === SignalLifecycleState.TP2_HIT
+    );
+}
+
+/**
+ * Enforces valid state transition matrix.
+ */
+export function canTransitionLifecycle(
+    from: SignalLifecycleState,
+    to: SignalLifecycleState
+): boolean {
+    if (from === to) return true;
+
+    // Terminal states cannot transition to anything else
+    if (isTerminalLifecycleState(from)) {
+        return false;
+    }
+
+    switch (from) {
+        case SignalLifecycleState.DISCOVERED:
+            return (
+                to === SignalLifecycleState.CONFIRMING ||
+                to === SignalLifecycleState.CANCELLED
+            );
+
+        case SignalLifecycleState.CONFIRMING:
+            return (
+                to === SignalLifecycleState.ACTIVE ||
+                to === SignalLifecycleState.INVALIDATED ||
+                to === SignalLifecycleState.CANCELLED
+            );
+
+        case SignalLifecycleState.ACTIVE:
+            return (
+                to === SignalLifecycleState.WARNING ||
+                to === SignalLifecycleState.TP1_HIT ||
+                to === SignalLifecycleState.TP2_HIT ||
+                to === SignalLifecycleState.TP3_HIT ||
+                to === SignalLifecycleState.STOPPED ||
+                to === SignalLifecycleState.INVALIDATED ||
+                to === SignalLifecycleState.EXPIRED ||
+                to === SignalLifecycleState.CANCELLED
+            );
+
+        case SignalLifecycleState.WARNING:
+            return (
+                to === SignalLifecycleState.ACTIVE || // Recovered from warning!
+                to === SignalLifecycleState.TP1_HIT ||
+                to === SignalLifecycleState.TP2_HIT ||
+                to === SignalLifecycleState.TP3_HIT ||
+                to === SignalLifecycleState.STOPPED ||
+                to === SignalLifecycleState.INVALIDATED ||
+                to === SignalLifecycleState.EXPIRED ||
+                to === SignalLifecycleState.CANCELLED
+            );
+
+        case SignalLifecycleState.TP1_HIT:
+            return (
+                to === SignalLifecycleState.TP2_HIT ||
+                to === SignalLifecycleState.TP3_HIT ||
+                to === SignalLifecycleState.STOPPED || // Trailing stop hit
+                to === SignalLifecycleState.EXPIRED ||
+                to === SignalLifecycleState.CANCELLED
+            );
+
+        case SignalLifecycleState.TP2_HIT:
+            return (
+                to === SignalLifecycleState.TP3_HIT ||
+                to === SignalLifecycleState.STOPPED ||
+                to === SignalLifecycleState.EXPIRED ||
+                to === SignalLifecycleState.CANCELLED
+            );
+
+        default:
+            return false;
+    }
+}
+
+/**
+ * Constructs an immutable canonical setup fingerprint string.
+ */
+export function buildSetupFingerprint(components: SetupFingerprintComponents): string {
+    const exchange = (components.exchange || "BINANCE_FUTURES").trim().toUpperCase();
+    const symbol = components.symbol.trim().toUpperCase();
+    const tf = components.entryTimeframe.trim().toLowerCase();
+    const dir = components.direction.trim().toUpperCase().replace("CONFIRMED_", "");
+    const strat = (components.strategyId || "A").trim().toUpperCase();
+    const candleTime = components.confirmationCandleTimeMs;
+    const setupId = (components.structuralSetupId || "STD").trim().replace(/[^A-Za-z0-9_.-]/g, "_");
+    return `${exchange}:${symbol}:${tf}:${dir}:${strat}:${candleTime}:${setupId}`;
+}
+
+/**
+ * Evaluates active signal monitoring state against current price and technical conditions.
+ * Guarantees that DATA_UNAVAILABLE does not invent price or invalidate signal.
+ * Guarantees that warnings preserve original signal ID, entry, SL, and TPs.
+ */
+export function evaluateActiveSignalMonitoring(
+    input: ActiveSignalMonitoringInput
+): ActiveSignalMonitoringResult {
+    const current = input.currentStatus;
+
+    // If already in a terminal state, maintain it cleanly
+    if (isTerminalLifecycleState(current)) {
+        return {
+            nextStatus: current,
+            hasStatusChanged: false,
+            warningReason: null,
+            terminalReason: null,
+            monitoringStatus: "TERMINAL",
+            eventType: null
+        };
+    }
+
+    // Safety: If data is unavailable, hold status and monitoring state cleanly
+    if (input.isDataUnavailable || input.markPrice === null || input.markPrice === undefined || input.markPrice <= 0) {
+        return {
+            nextStatus: current,
+            hasStatusChanged: false,
+            warningReason: current === SignalLifecycleState.WARNING ? "Awaiting data update" : null,
+            terminalReason: null,
+            monitoringStatus: "DATA_UNAVAILABLE_HOLD",
+            eventType: null
+        };
+    }
+
+    const price = input.markPrice;
+    const high = input.highPrice ?? price;
+    const low = input.lowPrice ?? price;
+    const isLong = input.direction === "LONG" || input.direction === "CONFIRMED_BUY";
+
+    // 1. Check Hard Invalidation First (Independent of Stop Loss)
+    if (input.hardInvalidationReason) {
+        if (canTransitionLifecycle(current, SignalLifecycleState.INVALIDATED)) {
+            return {
+                nextStatus: SignalLifecycleState.INVALIDATED,
+                hasStatusChanged: true,
+                warningReason: null,
+                terminalReason: input.hardInvalidationReason,
+                monitoringStatus: "HARD_INVALIDATED",
+                eventType: "SIGNAL_INVALIDATED"
+            };
+        }
+    }
+
+    if (input.invalidationPrice && input.invalidationPrice > 0) {
+        const invalidationHit = isLong ? price <= input.invalidationPrice : price >= input.invalidationPrice;
+        if (invalidationHit && canTransitionLifecycle(current, SignalLifecycleState.INVALIDATED)) {
+            return {
+                nextStatus: SignalLifecycleState.INVALIDATED,
+                hasStatusChanged: true,
+                warningReason: null,
+                terminalReason: `Price ${price} breached invalidation level ${input.invalidationPrice}`,
+                monitoringStatus: "HARD_INVALIDATED",
+                eventType: "SIGNAL_INVALIDATED"
+            };
+        }
+    }
+
+    if (input.structuralBreakOpposite) {
+        if (canTransitionLifecycle(current, SignalLifecycleState.INVALIDATED)) {
+            return {
+                nextStatus: SignalLifecycleState.INVALIDATED,
+                hasStatusChanged: true,
+                warningReason: null,
+                terminalReason: "Opposing structural break and regime transition confirmed",
+                monitoringStatus: "HARD_INVALIDATED",
+                eventType: "SIGNAL_INVALIDATED"
+            };
+        }
+    }
+
+    // 2. Check Stop Loss -> produces STOPPED (not INVALIDATED)
+    const slHit = isLong ? low <= input.stopLoss : high >= input.stopLoss;
+    if (slHit) {
+        if (canTransitionLifecycle(current, SignalLifecycleState.STOPPED)) {
+            return {
+                nextStatus: SignalLifecycleState.STOPPED,
+                hasStatusChanged: true,
+                warningReason: null,
+                terminalReason: `Stop loss ${input.stopLoss} triggered at price ${isLong ? low : high}`,
+                monitoringStatus: "STOPPED",
+                eventType: "SIGNAL_STOPPED"
+            };
+        }
+    }
+
+    // 3. Check Take Profit Targets (TP3, TP2, TP1)
+    if (input.tp3 > 0) {
+        const tp3Hit = isLong ? high >= input.tp3 : low <= input.tp3;
+        if (tp3Hit && canTransitionLifecycle(current, SignalLifecycleState.TP3_HIT)) {
+            return {
+                nextStatus: SignalLifecycleState.TP3_HIT,
+                hasStatusChanged: true,
+                warningReason: null,
+                terminalReason: `Full target TP3 ${input.tp3} reached`,
+                monitoringStatus: "TP3_TARGET_ACHIEVED",
+                eventType: "TP3_HIT"
+            };
+        }
+    }
+
+    if (input.tp2 > 0) {
+        const tp2Hit = isLong ? high >= input.tp2 : low <= input.tp2;
+        if (tp2Hit && current !== SignalLifecycleState.TP2_HIT && canTransitionLifecycle(current, SignalLifecycleState.TP2_HIT)) {
+            return {
+                nextStatus: SignalLifecycleState.TP2_HIT,
+                hasStatusChanged: true,
+                warningReason: null,
+                terminalReason: null,
+                monitoringStatus: "TP2_TARGET_HIT",
+                eventType: "TP2_HIT"
+            };
+        }
+    }
+
+    if (input.tp1 > 0) {
+        const tp1Hit = isLong ? high >= input.tp1 : low <= input.tp1;
+        if (tp1Hit && current !== SignalLifecycleState.TP1_HIT && current !== SignalLifecycleState.TP2_HIT && canTransitionLifecycle(current, SignalLifecycleState.TP1_HIT)) {
+            return {
+                nextStatus: SignalLifecycleState.TP1_HIT,
+                hasStatusChanged: true,
+                warningReason: null,
+                terminalReason: null,
+                monitoringStatus: "TP1_TARGET_HIT",
+                eventType: "TP1_HIT"
+            };
+        }
+    }
+
+    // 4. Check Maximum Expiry Time
+    if (input.expiresAtMs > 0 && input.nowMs >= input.expiresAtMs) {
+        if (current === SignalLifecycleState.TP1_HIT || current === SignalLifecycleState.TP2_HIT) {
+            return {
+                nextStatus: current,
+                hasStatusChanged: false,
+                warningReason: null,
+                terminalReason: null,
+                monitoringStatus: "TRAILING_TARGET",
+                eventType: null
+            };
+        }
+        if (canTransitionLifecycle(current, SignalLifecycleState.EXPIRED)) {
+            return {
+                nextStatus: SignalLifecycleState.EXPIRED,
+                hasStatusChanged: true,
+                warningReason: null,
+                terminalReason: "Signal exceeded maximum valid candle lifespan without reaching target",
+                monitoringStatus: "EXPIRED",
+                eventType: "SIGNAL_EXPIRED"
+            };
+        }
+    }
+
+    // 5. Evaluate Degrading Conditions (WARNING State) vs Recovery
+    const warningReasons: string[] = [];
+    if (input.opposingDivergenceDetected) {
+        warningReasons.push("Opposing RSI divergence forming on 15m");
+    }
+    if (input.momentumExhausted) {
+        warningReasons.push("Momentum flattening / early exhaustion signs");
+    }
+    if (input.structuralObstacleWallAhead) {
+        warningReasons.push("Approaching heavy structural liquidity obstacle wall");
+    }
+
+    const totalSlDistance = Math.abs(input.entryPrice - input.stopLoss);
+    if (totalSlDistance > 0) {
+        const adverseDistance = isLong ? (input.entryPrice - price) : (price - input.entryPrice);
+        if (adverseDistance > 0 && (adverseDistance / totalSlDistance) >= 0.55) {
+            warningReasons.push(`Adverse excursion: ${((adverseDistance / totalSlDistance) * 100).toFixed(0)}% toward stop-loss`);
+        }
+    }
+
+    if (warningReasons.length > 0) {
+        const fullWarningReason = warningReasons.join(" • ");
+        if (current === SignalLifecycleState.ACTIVE) {
+            return {
+                nextStatus: SignalLifecycleState.WARNING,
+                hasStatusChanged: true,
+                warningReason: fullWarningReason,
+                terminalReason: null,
+                monitoringStatus: "WARNING_ACTIVE",
+                eventType: "SIGNAL_WARNING"
+            };
+        } else if (current === SignalLifecycleState.WARNING) {
+            return {
+                nextStatus: SignalLifecycleState.WARNING,
+                hasStatusChanged: false,
+                warningReason: fullWarningReason,
+                terminalReason: null,
+                monitoringStatus: "WARNING_ACTIVE",
+                eventType: null
+            };
+        }
+    } else {
+        if (current === SignalLifecycleState.WARNING) {
+            return {
+                nextStatus: SignalLifecycleState.ACTIVE,
+                hasStatusChanged: true,
+                warningReason: null,
+                terminalReason: null,
+                monitoringStatus: "MONITORING_HEALTHY",
+                eventType: "SIGNAL_ACTIVATED"
+            };
+        }
+    }
+
+    return {
+        nextStatus: current,
+        hasStatusChanged: false,
+        warningReason: null,
+        terminalReason: null,
+        monitoringStatus: current === SignalLifecycleState.ACTIVE ? "MONITORING_HEALTHY" : current,
+        eventType: null
+    };
+}

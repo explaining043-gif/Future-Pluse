@@ -264,11 +264,7 @@ class SignalStabilityStore(
                 ?.takeIf { it == HighAccuracyDecision.CONFIRMED_LONG || it == HighAccuracyDecision.CONFIRMED_SHORT }
                 ?: return null
             val state = HighAccuracySignalState.entries.firstOrNull { it.name == raw.signalStateName }
-                ?.takeIf {
-                    it == HighAccuracySignalState.CONFIRMED ||
-                        it == HighAccuracySignalState.INVALIDATED ||
-                        it == HighAccuracySignalState.EXPIRED
-                } ?: return null
+                ?: return null
 
             if (raw.signalId.isBlank() || raw.dedupeId.isBlank()) return null
             if (raw.createdAtMillis <= 0L || raw.candleConfirmationTimeMillis <= 0L) return null

@@ -218,8 +218,14 @@ class GeminiInstitutionalAiClient(context: Context) {
             }
             if (e is UnknownException) {
                 return hasCauseOfType(e, IOException::class.java) ||
+                    "eof" in combinedLower ||
+                    "json" in combinedLower ||
+                    "stream" in combinedLower ||
                     TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedLower) ||
                     TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in combinedLower }
+            }
+            if ("eof" in combinedLower || "json" in combinedLower || "stream" in combinedLower) {
+                return true
             }
             return false
         }

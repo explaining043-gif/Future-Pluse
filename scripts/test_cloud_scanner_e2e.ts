@@ -355,6 +355,9 @@ await runTest("4. GitHub workflow strictly fails on missing SUPABASE_ACCESS_TOKE
         assert.ok(workflow.includes(`"${fn}"`), `Workflow deploy list must include ${fn}`);
     }
     assert.ok(workflow.includes("supabase functions list --project-ref"), "Workflow must verify deployed functions");
+    assert.ok(workflow.includes("RELEASE_KEYSTORE_BASE64"), "Workflow must support release keystore signing via secret");
+    assert.ok(workflow.includes("assembleRelease"), "Workflow must support building Release APK for Recaptcha App Check");
+    assert.ok(workflow.includes("rm -f .env futurespulse-release-key.jks"), "Workflow must clean up temporary keystore and .env");
 });
 
 await runTest("5. Incomplete & failing worker invocations report honest inFlight/failed counts without false completed", async () => {

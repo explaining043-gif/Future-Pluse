@@ -170,7 +170,48 @@ jobs:
             echo "::notice::SUPABASE_URL or SUPABASE_ANON_KEY GitHub Secret not configured; building APK with fallback configuration."
           fi
 
-      - name: Build Debug APK
+      - name: Configure Release Signing Keystore (If Configured)
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "${RELEASE_KEYSTORE_BASE64}" ]; then
+            if [ -z "${STORE_PASSWORD}" ] || [ -z "${KEY_PASSWORD}" ]; then
+              echo "::error::RELEASE_KEYSTORE_BASE64 is configured, but STORE_PASSWORD or KEY_PASSWORD GitHub Secret is missing."
+              exit 1
+            fi
+            printf '%s' "${RELEASE_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 -d > futurespulse-release-key.jks
+            chmod 600 futurespulse-release-key.jks
+            if [ ! -s futurespulse-release-key.jks ]; then
+              echo "::error::Decoded futurespulse-release-key.jks is empty. Check RELEASE_KEYSTORE_BASE64."
+              exit 1
+            fi
+            echo "build_mode=release" >> "$GITHUB_OUTPUT"
+            echo "apk_glob=app/build/outputs/apk/release/*.apk" >> "$GITHUB_OUTPUT"
+            echo "Configured release signing keystore for Release APK build (reCAPTCHA App Check active)."
+          else
+            echo "::warning::RELEASE_KEYSTORE_BASE64 is not configured in GitHub Secrets. Falling back to Debug APK (assembleDebug); Firebase AI Logic App Check on physical phones requires either Release signing secrets or registering the phone's Debug App Check token in Firebase Console."
+            echo "build_mode=debug" >> "$GITHUB_OUTPUT"
+            echo "apk_glob=app/build/outputs/apk/debug/*.apk" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Release APK
+        if: steps.signing.outputs.build_mode == 'release'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          ORG_GRADLE_PROJECT_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          ORG_GRADLE_PROJECT_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          KEYSTORE_PATH: ${{ github.workspace }}/futurespulse-release-key.jks
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'futurespulse' }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Build Debug APK (Fallback)
+        if: steps.signing.outputs.build_mode != 'release'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -178,14 +219,14 @@ jobs:
           ORG_GRADLE_PROJECT_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: ./gradlew --no-daemon assembleDebug
 
-      - name: Cleanup Temporary Secrets File
+      - name: Cleanup Temporary Secrets & Keystore
         if: always()
-        run: rm -f .env
+        run: rm -f .env futurespulse-release-key.jks
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: FuturesPulse-Android-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.signing.outputs.apk_glob }}
           if-no-files-found: error
           retention-days: 7

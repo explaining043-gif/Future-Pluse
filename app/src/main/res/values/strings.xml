@@ -42,4 +42,9 @@
     <string name="elliott_wave_toggle_desc">Toggle Elliott Wave overlay on candlestick chart</string>
     <string name="elliott_wave_ai_title">Gemini AI Wave Assistant</string>
     <string name="elliott_wave_unavailable_msg">Insufficient closed bars or wave structure unavailable.</string>
+
+    <string name="channel_profit_guidance_name">AI Profit Guidance</string>
+    <string name="channel_profit_guidance_desc">Read-only AI profit protection, target milestone, and reversal exit alerts for live exchange positions</string>
+    <string name="profit_guidance_title">AI Profit Management</string>
+    <string name="profit_guidance_readonly_badge">READ-ONLY AI GUIDANCE</string>
 </resources>

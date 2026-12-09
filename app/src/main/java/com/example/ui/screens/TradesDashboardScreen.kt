@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.analysis.TradeTrackingEngine
+import com.example.model.ProfitGuidancePersistedSnapshot
 import com.example.model.ReversalDirection
 import com.example.model.ReversalRiskLevel
 import com.example.model.Timeframe
@@ -72,6 +73,7 @@ import com.example.model.TradeMetricsSnapshot
 import com.example.model.TradeNotificationPreferences
 import com.example.model.TrendReversalAnalysis
 import com.example.ui.components.CoinLogo
+import com.example.ui.components.ProfitManagementSection
 import com.example.ui.components.V2Badge
 import com.example.ui.components.V2RecessedTile
 import com.example.ui.components.formatCompactUsd
@@ -132,6 +134,13 @@ fun TradesDashboardScreen(
     onOpenSymbolChart: (String, Timeframe) -> Unit,
     onEnsureBackgroundTracking: () -> Unit,
     onGoToChart: () -> Unit,
+    profitGuidanceSnapshot: ProfitGuidancePersistedSnapshot = ProfitGuidancePersistedSnapshot(),
+    isProfitGuidanceRefreshing: Boolean = false,
+    profitGuidanceError: String? = null,
+    hasExchangeCredentials: Boolean = false,
+    onRefreshProfitGuidance: () -> Unit = {},
+    onToggleProfitGuidanceAlerts: () -> Unit = {},
+    onOpenGuidanceSymbolChart: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by rememberSaveable { mutableStateOf(TradesFilter.ALL) }
@@ -310,6 +319,22 @@ fun TradesDashboardScreen(
                         winningClosedCount = winningClosedCount,
                         totalClosedCount = closedEntries.size,
                         totalTradesCount = allEntries.size
+                    )
+                }
+
+                // Isolated AI-Guided Profit Management (MODE A: Read-Only Exchange Positions)
+                item(key = "ai_profit_management") {
+                    ProfitManagementSection(
+                        activePositions = profitGuidanceSnapshot.activePositions,
+                        closedPositions = profitGuidanceSnapshot.closedPositions,
+                        alertPreferences = profitGuidanceSnapshot.alertPreferences,
+                        isRefreshing = isProfitGuidanceRefreshing,
+                        lastSyncMillis = profitGuidanceSnapshot.lastExchangeSyncMillis,
+                        errorMessage = profitGuidanceError,
+                        hasExchangeCredentials = hasExchangeCredentials,
+                        onRefreshClick = onRefreshProfitGuidance,
+                        onToggleAlerts = onToggleProfitGuidanceAlerts,
+                        onOpenSymbolChart = onOpenGuidanceSymbolChart
                     )
                 }
 

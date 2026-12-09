@@ -23,7 +23,13 @@ import com.example.data.NetworkConnectivityObserver
 import com.example.data.SupabaseAuthRepository
 import com.example.data.SupabaseAuthState
 import com.example.data.BybitTradingApiClient
+import com.example.data.ProfitGuidanceStore
 import com.example.data.TrackedTradesStore
+import com.example.profitmanagement.ProfitGuidanceSupabaseRepository
+import com.example.profitmanagement.TradeGuidanceCoordinator
+import com.example.profitmanagement.TradeGuidanceNotificationManager
+import com.example.model.ProfitGuidancePersistedSnapshot
+import com.example.model.ProfitPositionSide
 import com.example.model.AlertPreferences
 import com.example.model.AlertTriggerCondition
 import com.example.model.AnalysisMode
@@ -276,6 +282,17 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private var activeAiJob: Job? = null
     private var inFlightAiKey: String? = null
 
+    // Strictly Isolated AI-Guided Profit Management (MODE A: Read-Only)
+    private val profitGuidanceStore = ProfitGuidanceStore(application)
+    private val profitGuidanceSupabaseRepo = ProfitGuidanceSupabaseRepository(application)
+    private val profitGuidanceCoordinator = TradeGuidanceCoordinator()
+    private val _profitGuidanceSnapshot = MutableStateFlow(ProfitGuidancePersistedSnapshot())
+    val profitGuidanceSnapshot: StateFlow<ProfitGuidancePersistedSnapshot> = _profitGuidanceSnapshot.asStateFlow()
+    private val _isProfitGuidanceRefreshing = MutableStateFlow(false)
+    val isProfitGuidanceRefreshing: StateFlow<Boolean> = _isProfitGuidanceRefreshing.asStateFlow()
+    private val _profitGuidanceError = MutableStateFlow<String?>(null)
+    val profitGuidanceError: StateFlow<String?> = _profitGuidanceError.asStateFlow()
+
     private var cooldownsCache: Map<String, Long> = emptyMap()
     private var activeChartJob: Job? = null
     private var activeScannerJob: Job? = null
@@ -314,11 +331,20 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             _allPerpContracts.value = repository.getAllPerpContracts()
 
             repository.ensureStabilityRestored()
+            TradeGuidanceNotificationManager.ensureChannel(appContext)
+            _profitGuidanceSnapshot.value = profitGuidanceStore.getSnapshot()
             refreshActiveChart(showLoading = true)
             scanCurrentUniverse()
             launchCloudScannerSync(force = false)
             startAutoRefreshLoop()
             startTradeTrackingLoop()
+            startProfitGuidanceLoop()
+
+            launch {
+                profitGuidanceStore.snapshotFlow.collect { snap ->
+                    _profitGuidanceSnapshot.value = snap
+                }
+            }
 
             launch {
                 connectivityObserver.reconnectedEvents.collect {
@@ -720,6 +746,90 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         val now = System.currentTimeMillis()
         if (now - lastCloudSyncAttemptMs < 5_000L) return
         launchCloudScannerSync(force = false)
+        refreshProfitGuidance(forceMarketRefresh = false)
+    }
+
+    private fun startProfitGuidanceLoop() {
+        viewModelScope.launch {
+            // Initial check right after startup if credentials are configured
+            val cfg = prefsStore.getConfigSnapshot()
+            if (cfg.exchangeApiKey.isNotBlank() && cfg.exchangeApiSecret.isNotBlank()) {
+                refreshProfitGuidance(forceMarketRefresh = false)
+            }
+            while (isActive) {
+                delay(25_000L)
+                val latestCfg = prefsStore.getConfigSnapshot()
+                if (latestCfg.exchangeApiKey.isNotBlank() && latestCfg.exchangeApiSecret.isNotBlank()) {
+                    refreshProfitGuidance(forceMarketRefresh = false)
+                }
+            }
+        }
+    }
+
+    fun refreshProfitGuidance(forceMarketRefresh: Boolean = true) {
+        if (_isProfitGuidanceRefreshing.value) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val cfg = prefsStore.getConfigSnapshot()
+            if (cfg.exchangeApiKey.isBlank() || cfg.exchangeApiSecret.isBlank()) {
+                _profitGuidanceError.value = null
+                return@launch
+            }
+            _isProfitGuidanceRefreshing.value = true
+            try {
+                // Passive read-only signal lookup to tag AUTO vs MANUAL origin without touching TrackedTrades
+                val knownRefs = buildList {
+                    _trackedTrades.value.forEach { t ->
+                        val side = if (t.originalSignal.direction == TradeDirection.LONG) {
+                            ProfitPositionSide.LONG
+                        } else {
+                            ProfitPositionSide.SHORT
+                        }
+                        add(Triple(t.originalSignal.symbol, side, t.originalSignal.signalId))
+                    }
+                    _cloudSignals.value.forEach { cs ->
+                        val dirUpper = cs.direction.uppercase()
+                        val side = when {
+                            dirUpper.contains("LONG") || dirUpper.contains("BUY") -> ProfitPositionSide.LONG
+                            dirUpper.contains("SHORT") || dirUpper.contains("SELL") -> ProfitPositionSide.SHORT
+                            else -> null
+                        }
+                        if (side != null) {
+                            add(Triple(cs.symbol, side, cs.signalId))
+                        }
+                    }
+                }
+                val auth = authRepo.authStateFlow.first()
+                val token = authRepo.getValidAccessToken()
+                val result = profitGuidanceCoordinator.refreshAndEvaluate(
+                    context = appContext,
+                    store = profitGuidanceStore,
+                    repository = repository,
+                    config = cfg,
+                    knownSignalRefs = knownRefs,
+                    supabaseRepo = profitGuidanceSupabaseRepo,
+                    supabaseUserId = auth.userId,
+                    supabaseAccessToken = token,
+                    forceMarketRefresh = forceMarketRefresh
+                )
+                _profitGuidanceSnapshot.value = result.updatedSnapshot
+                _profitGuidanceError.value = result.updatedSnapshot.lastExchangeError
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _profitGuidanceError.value = e.localizedMessage ?: "Unable to sync Bybit positions"
+            } finally {
+                _isProfitGuidanceRefreshing.value = false
+            }
+        }
+    }
+
+    fun toggleProfitGuidanceAlerts() {
+        viewModelScope.launch {
+            val updated = profitGuidanceStore.updateAlertPreferences { prefs ->
+                prefs.copy(enabled = !prefs.enabled)
+            }
+            _profitGuidanceSnapshot.value = updated
+        }
     }
 
     fun refreshCloudScanner() {

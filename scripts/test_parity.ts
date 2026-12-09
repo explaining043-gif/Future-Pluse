@@ -49,6 +49,18 @@ import { evaluateInstitutionalDecision } from "../supabase/functions/_shared/ins
 import { validateAndBuildInstitutionalSnapshot } from "../supabase/functions/_shared/institutionalGeminiSchemas.ts";
 import { evaluateSetupScoring, FinalSignalOutcome, type SetupScoringInput } from "../supabase/functions/_shared/scoring.ts";
 import { analyzeSmartEntryTiming, SmartEntryTimingState } from "../supabase/functions/_shared/smartEntry.ts";
+import {
+    ProfitPositionSide as PmSide,
+    ReversalExitTier as PmRevTier,
+    ProfitExitAction as PmExitAction,
+    calculatePositionProfit,
+    calculateFeeAwareBreakEvenPrice,
+    evaluateMonotonicTrailingStop,
+    classifyReversalExitTier,
+    evaluatePartialProfitPlan,
+    evaluateIntelligentExitDecision,
+    resolveFreshnessConflict
+} from "../supabase/functions/_shared/profitManagement.ts";
 
 
 function generateSyntheticCandles(
@@ -1182,6 +1194,126 @@ const testTerminalImmunity = evaluateActiveSignalMonitoring({
 assert(
     testTerminalImmunity.nextStatus === SignalLifecycleState.STOPPED && !testTerminalImmunity.hasStatusChanged,
     "Lifecycle 14.6: Terminal STOPPED state is immutable and cannot transition further"
+);
+
+// 15. AI Profit Management Parity Tests
+console.log("\n--- 15. AI Profit Management Parity Tests ---");
+
+const pmLongMetrics = calculatePositionProfit({
+    side: PmSide.LONG,
+    currentQuantity: 1.0,
+    weightedEntryPrice: 50000,
+    referencePrice: 51500,
+    leverage: 10,
+    initialRiskPerUnit: 1000,
+    accumulatedRealizedPnlUsd: 250,
+    openedAtMillis: 0,
+    nowMillis: 9 * 3600 * 1000
+});
+assert(
+    pmLongMetrics.grossUnrealizedPnlUsd === 1500 &&
+        pmLongMetrics.estimatedNetUnrealizedPnlUsd < pmLongMetrics.grossUnrealizedPnlUsd &&
+        Math.abs(pmLongMetrics.combinedNetPnlUsd - (pmLongMetrics.estimatedNetUnrealizedPnlUsd + 250)) < 1e-9,
+    "ProfitMgmt 15.1: LONG gross vs net PnL deducts fees, slippage & funding and adds realized partials without double-counting"
+);
+
+const pmBeLong = calculateFeeAwareBreakEvenPrice({
+    side: PmSide.LONG,
+    rawEntryPrice: 50000,
+    referencePrice: 51500,
+    currentRMultiple: pmLongMetrics.currentRMultiple,
+    netRoePct: pmLongMetrics.netRoePct,
+    currentExchangeSl: 49000,
+    elapsedFundingIntervals: 1
+});
+const pmBeShort = calculateFeeAwareBreakEvenPrice({
+    side: PmSide.SHORT,
+    rawEntryPrice: 50000,
+    referencePrice: 48500,
+    currentRMultiple: 1.4,
+    netRoePct: 28,
+    currentExchangeSl: 51000,
+    elapsedFundingIntervals: 1
+});
+assert(
+    pmBeLong.netBreakEvenPrice > 50000 && pmBeLong.isTriggered && pmBeShort.netBreakEvenPrice < 50000 && pmBeShort.isTriggered,
+    "ProfitMgmt 15.2: Fee-aware break-even never equals raw entry when costs apply (LONG > entry, SHORT < entry)"
+);
+
+const pmMonoLong = evaluateMonotonicTrailingStop({
+    side: PmSide.LONG,
+    currentPrice: 52000,
+    atr14: 400,
+    currentExchangeSl: 49500,
+    lastSuggestedSl: 51400,
+    candidateStops: [50800, 51100]
+});
+assert(
+    pmMonoLong.newSuggestedSl === 51400 && pmMonoLong.slRiskWarning !== null && pmMonoLong.monotonicPreserved,
+    "ProfitMgmt 15.3: LONG monotonic trailing stop refuses to loosen below lastSuggestedSl and flags looser exchange SL"
+);
+
+const pmMonoShort = evaluateMonotonicTrailingStop({
+    side: PmSide.SHORT,
+    currentPrice: 48000,
+    atr14: 400,
+    currentExchangeSl: 50500,
+    lastSuggestedSl: 49200,
+    candidateStops: [49800]
+});
+assert(
+    pmMonoShort.newSuggestedSl === 49200 && pmMonoShort.monotonicPreserved,
+    "ProfitMgmt 15.4: SHORT monotonic trailing stop refuses to raise above lastSuggestedSl"
+);
+
+const pmPartialBefore = evaluatePartialProfitPlan({
+    remainingQty: 1.0,
+    initialQty: 1.0,
+    executedPartialQtyTotal: 0.0,
+    allocations: [40, 35, 25]
+});
+const pmPartialAfter = evaluatePartialProfitPlan({
+    remainingQty: 0.6,
+    initialQty: 1.0,
+    executedPartialQtyTotal: 0.4,
+    allocations: [40, 35, 25]
+});
+assert(
+    pmPartialBefore.totalPct <= 100.0001 && !pmPartialBefore.tp1ConfirmedBooked && pmPartialAfter.tp1ConfirmedBooked,
+    "ProfitMgmt 15.5: Partial booking plan sums <= 100% and requires actual qty reduction before TP1 is marked confirmed"
+);
+
+const pmRevTier = classifyReversalExitTier({
+    side: PmSide.LONG,
+    currentPrice: 50100,
+    structuralInvalidationPrice: 49500,
+    invalidationTriggeredByEngine: false,
+    confirmedReversalAgainstPosition: true,
+    earlyReversalWarningAgainstPosition: true,
+    reversalRiskScore: 82,
+    momentumWeakening: true
+});
+const pmExitAction = evaluateIntelligentExitDecision({
+    isDataReliable: true,
+    reversalTier: pmRevTier,
+    reversalRiskScore: 82,
+    hasReachedUnconfirmedTp: false,
+    hasApproachingTp: false,
+    breakEvenTriggered: false,
+    shouldTightenTrailing: false,
+    currentRMultiple: 0.2,
+    currentExchangeSl: 49000,
+    trendStrengthScore: 30
+});
+assert(
+    pmRevTier === PmRevTier.REVERSAL_CONFIRMED && pmExitAction === PmExitAction.EXIT_RECOMMENDED,
+    "ProfitMgmt 15.6: Confirmed strong opposing reversal produces REVERSAL_CONFIRMED and EXIT_RECOMMENDED"
+);
+
+assert(
+    resolveFreshnessConflict(1000, 1000, 2000, 900) === "REMOTE_NEWER" &&
+        resolveFreshnessConflict(2000, 1000, 1500, 3000) === "LOCAL_NEWER",
+    "ProfitMgmt 15.7: Freshness conflict resolution picks newest exchange update timestamp deterministically"
 );
 
 console.log(`\n=== FINAL PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);

@@ -182,7 +182,7 @@ jobs:
               echo "::error::RELEASE_KEYSTORE_BASE64 is configured, but STORE_PASSWORD or KEY_PASSWORD GitHub Secret is missing."
               exit 1
             fi
-            printf '%s' "${RELEASE_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 -d > futurespulse-release-key.jks
+            printf '%s' "${RELEASE_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 -d > futurespulse-release-key.jks
             chmod 600 futurespulse-release-key.jks
             if [ ! -s futurespulse-release-key.jks ]; then
               echo "::error::Decoded futurespulse-release-key.jks is empty. Check RELEASE_KEYSTORE_BASE64."
@@ -190,11 +190,13 @@ jobs:
             fi
             echo "build_mode=release" >> "$GITHUB_OUTPUT"
             echo "apk_glob=app/build/outputs/apk/release/*.apk" >> "$GITHUB_OUTPUT"
+            echo "Android APK Build Mode: **release** (RecaptchaAppCheckProvider active)" >> "$GITHUB_STEP_SUMMARY"
             echo "Configured release signing keystore for Release APK build (reCAPTCHA App Check active)."
           else
             echo "::warning::RELEASE_KEYSTORE_BASE64 is not configured in GitHub Secrets. Falling back to Debug APK (assembleDebug); Firebase AI Logic App Check on physical phones requires either Release signing secrets or registering the phone's Debug App Check token in Firebase Console."
             echo "build_mode=debug" >> "$GITHUB_OUTPUT"
             echo "apk_glob=app/build/outputs/apk/debug/*.apk" >> "$GITHUB_OUTPUT"
+            echo "Android APK Build Mode: **debug** (DebugAppCheckProvider fallback)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Build Release APK

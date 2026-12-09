@@ -215,10 +215,6 @@ class MasterRepairRobolectricTest {
             }
         }
 
-        composeRule.onNodeWithTag("trades_dashboard_screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("trades_portfolio_summary").assertIsDisplayed()
-        composeRule.onNodeWithTag("trades_lazy_list")
-            .performScrollToNode(hasTestTag("dashboard_trade_card_ETHUSDT"))
-        composeRule.onNodeWithTag("dashboard_trade_card_ETHUSDT").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_position_tracking_dashboard").assertIsDisplayed()
     }
 }

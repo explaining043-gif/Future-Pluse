@@ -72,10 +72,10 @@ class GeminiInstitutionalAiClientErrorTest {
         val ex = newUnknownException("Something unexpected happened.", cause)
 
         assertFalse(GeminiInstitutionalAiClient.isTransientAiFailure(ex))
-        assertTrue(
-            GeminiInstitutionalAiClient.formatUserFacingError(ex)
-                .contains("Firebase App Check verification failed")
-        )
+        val formatted = GeminiInstitutionalAiClient.formatUserFacingError(ex)
+        assertTrue(formatted.contains("Firebase App Check verification failed"))
+        assertTrue(formatted.contains("App Check attestation failed with HTTP 403"))
+        assertTrue(formatted.contains("DEBUG/") || formatted.contains("RELEASE/"))
     }
 
     @Test

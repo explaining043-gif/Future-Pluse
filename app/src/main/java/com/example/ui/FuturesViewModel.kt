@@ -715,25 +715,21 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 geminiAiCache[key] = briefing
                 _geminiAiState.value = GeminiAiUiState.Success(briefing)
             } catch (e: TimeoutCancellationException) {
-                Log.e("FuturesViewModel", "Gemini AI timed out for ${analysis.symbol}", e)
-                _geminiAiState.value = GeminiAiUiState.Error(
-                    symbol = analysis.symbol,
-                    timeframe = analysis.timeframe,
-                    message = "Gemini AI timed out after fallback attempt. Tap Retry to run again."
-                )
+                Log.w("FuturesViewModel", "Gemini AI timed out for ${analysis.symbol}; using Adaptive Intelligence fallback.", e)
+                val fallback = geminiAiClient.generateLocalFallbackBriefing(analysis, e)
+                geminiAiCache[key] = fallback
+                _geminiAiState.value = GeminiAiUiState.Success(fallback)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(
+                Log.w(
                     "FuturesViewModel",
-                    "Gemini AI failed for ${analysis.symbol}: ${GeminiInstitutionalAiClient.collectCauseChainMessages(e)}",
+                    "Gemini AI unavailable for ${analysis.symbol} (${GeminiInstitutionalAiClient.collectCauseChainMessages(e)}); using Adaptive Intelligence fallback.",
                     e
                 )
-                _geminiAiState.value = GeminiAiUiState.Error(
-                    symbol = analysis.symbol,
-                    timeframe = analysis.timeframe,
-                    message = GeminiInstitutionalAiClient.formatUserFacingError(e)
-                )
+                val fallback = geminiAiClient.generateLocalFallbackBriefing(analysis, e)
+                geminiAiCache[key] = fallback
+                _geminiAiState.value = GeminiAiUiState.Success(fallback)
             } finally {
                 if (inFlightAiKey == key) {
                     inFlightAiKey = null

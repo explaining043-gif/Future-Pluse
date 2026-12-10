@@ -24,14 +24,74 @@ enum class BreakoutDirection(val label: String) {
     NONE("None")
 }
 
-enum class CandlePatternType(val label: String) {
-    BULLISH_ENGULFING("Bullish Engulfing"),
-    BEARISH_ENGULFING("Bearish Engulfing"),
-    BULLISH_PIN_BAR("Bullish Pin Bar"),
-    BEARISH_PIN_BAR("Bearish Pin Bar"),
-    STRONG_BULL_MARUBOZU("Bullish Momentum Candle"),
-    STRONG_BEAR_MARUBOZU("Bearish Momentum Candle"),
-    NONE("None")
+enum class CandlePatternType(
+    val label: String,
+    val isBullish: Boolean = false,
+    val isBearish: Boolean = false
+) {
+    HAMMER("Hammer", isBullish = true),
+    INVERTED_HAMMER("Inverted Hammer", isBullish = true),
+    SHOOTING_STAR("Shooting Star", isBearish = true),
+    HANGING_MAN("Hanging Man", isBearish = true),
+    BULLISH_PIN_BAR("Bullish Pin Bar", isBullish = true),
+    BEARISH_PIN_BAR("Bearish Pin Bar", isBearish = true),
+    BULLISH_ENGULFING("Bullish Engulfing", isBullish = true),
+    BEARISH_ENGULFING("Bearish Engulfing", isBearish = true),
+    MORNING_STAR("Morning Star", isBullish = true),
+    EVENING_STAR("Evening Star", isBearish = true),
+    PIERCING_PATTERN("Piercing Pattern", isBullish = true),
+    DARK_CLOUD_COVER("Dark Cloud Cover", isBearish = true),
+    TWEEZER_BOTTOM("Tweezer Bottom", isBullish = true),
+    TWEEZER_TOP("Tweezer Top", isBearish = true),
+    THREE_WHITE_SOLDIERS("Three White Soldiers", isBullish = true),
+    THREE_BLACK_CROWS("Three Black Crows", isBearish = true),
+    BULLISH_HARAMI("Bullish Harami", isBullish = true),
+    BEARISH_HARAMI("Bearish Harami", isBearish = true),
+    BULLISH_HARAMI_CROSS("Bullish Harami Cross", isBullish = true),
+    BEARISH_HARAMI_CROSS("Bearish Harami Cross", isBearish = true),
+    STRONG_BULL_MARUBOZU("Bullish Momentum Candle", isBullish = true),
+    STRONG_BEAR_MARUBOZU("Bearish Momentum Candle", isBearish = true),
+    DOJI("Doji"),
+    DRAGONFLY_DOJI("Dragonfly Doji", isBullish = true),
+    GRAVESTONE_DOJI("Gravestone Doji", isBearish = true),
+    SPINNING_TOP("Spinning Top"),
+    INSIDE_BAR("Inside Bar"),
+    OUTSIDE_BAR("Outside Bar", isBullish = true),
+    NONE("None");
+
+    companion object {
+        fun fromKind(kind: com.example.model.CandlestickPatternKind?): CandlePatternType = when (kind) {
+            com.example.model.CandlestickPatternKind.HAMMER -> HAMMER
+            com.example.model.CandlestickPatternKind.INVERTED_HAMMER -> INVERTED_HAMMER
+            com.example.model.CandlestickPatternKind.SHOOTING_STAR -> SHOOTING_STAR
+            com.example.model.CandlestickPatternKind.HANGING_MAN -> HANGING_MAN
+            com.example.model.CandlestickPatternKind.BULLISH_PIN_BAR -> BULLISH_PIN_BAR
+            com.example.model.CandlestickPatternKind.BEARISH_PIN_BAR -> BEARISH_PIN_BAR
+            com.example.model.CandlestickPatternKind.BULLISH_ENGULFING -> BULLISH_ENGULFING
+            com.example.model.CandlestickPatternKind.BEARISH_ENGULFING -> BEARISH_ENGULFING
+            com.example.model.CandlestickPatternKind.MORNING_STAR -> MORNING_STAR
+            com.example.model.CandlestickPatternKind.EVENING_STAR -> EVENING_STAR
+            com.example.model.CandlestickPatternKind.PIERCING_PATTERN -> PIERCING_PATTERN
+            com.example.model.CandlestickPatternKind.DARK_CLOUD_COVER -> DARK_CLOUD_COVER
+            com.example.model.CandlestickPatternKind.TWEEZER_BOTTOM -> TWEEZER_BOTTOM
+            com.example.model.CandlestickPatternKind.TWEEZER_TOP -> TWEEZER_TOP
+            com.example.model.CandlestickPatternKind.THREE_WHITE_SOLDIERS -> THREE_WHITE_SOLDIERS
+            com.example.model.CandlestickPatternKind.THREE_BLACK_CROWS -> THREE_BLACK_CROWS
+            com.example.model.CandlestickPatternKind.BULLISH_HARAMI -> BULLISH_HARAMI
+            com.example.model.CandlestickPatternKind.BEARISH_HARAMI -> BEARISH_HARAMI
+            com.example.model.CandlestickPatternKind.BULLISH_HARAMI_CROSS -> BULLISH_HARAMI_CROSS
+            com.example.model.CandlestickPatternKind.BEARISH_HARAMI_CROSS -> BEARISH_HARAMI_CROSS
+            com.example.model.CandlestickPatternKind.BULLISH_MARUBOZU -> STRONG_BULL_MARUBOZU
+            com.example.model.CandlestickPatternKind.BEARISH_MARUBOZU -> STRONG_BEAR_MARUBOZU
+            com.example.model.CandlestickPatternKind.DOJI -> DOJI
+            com.example.model.CandlestickPatternKind.DRAGONFLY_DOJI -> DRAGONFLY_DOJI
+            com.example.model.CandlestickPatternKind.GRAVESTONE_DOJI -> GRAVESTONE_DOJI
+            com.example.model.CandlestickPatternKind.SPINNING_TOP -> SPINNING_TOP
+            com.example.model.CandlestickPatternKind.INSIDE_BAR -> INSIDE_BAR
+            com.example.model.CandlestickPatternKind.OUTSIDE_BAR -> OUTSIDE_BAR
+            null -> NONE
+        }
+    }
 }
 
 enum class SrReactionType(val label: String) {

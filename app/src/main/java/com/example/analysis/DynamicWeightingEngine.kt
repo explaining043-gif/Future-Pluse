@@ -277,6 +277,9 @@ object DynamicWeightingEngine {
         }
         val nearZone = if (wantBull) zoneReport.nearestSupportZone else zoneReport.nearestResistanceZone
         if (nearZone != null && nearZone.distanceAtr <= 1.25) pts += 25
+        if ((wantBull && pa.candlePattern.isBullish) || (!wantBull && pa.candlePattern.isBearish)) {
+            pts += 20
+        }
         if ((wantBull && pa.breakoutRetest == BreakoutDirection.BULLISH) ||
             (!wantBull && pa.breakoutRetest == BreakoutDirection.BEARISH)
         ) {

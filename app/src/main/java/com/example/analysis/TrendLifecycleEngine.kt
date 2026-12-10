@@ -1,6 +1,7 @@
 package com.example.analysis
 
 import com.example.model.Candle
+import com.example.model.CandlestickPatternKind
 import com.example.model.DirectionalBias
 import com.example.model.FailedBreakoutAnalysis
 import com.example.model.IndicatorSeries
@@ -178,13 +179,37 @@ object TrendLifecycleEngine {
         val bullDivPresent = rsiDivergence > 0 || (dominantBias == DirectionalBias.BEARISH && rsi <= 30.0 && rsi > rsiPrev3 && macdHist > macdHistPrev3 && macdHistPrev3 < 0.0)
         val bearDivPresent = rsiDivergence < 0 || (dominantBias == DirectionalBias.BULLISH && rsi >= 72.0 && rsi < rsiPrev3 && macdHist < macdHistPrev3 && macdHistPrev3 > 0.0)
 
+        val detectedCandlePatterns = CandlestickPatternDetector.detect(
+            candles = closedCandles,
+            atr = atr14,
+            volumeSma20 = series.volumeSma20,
+            evalIndex = evalIndex,
+            zoneReport = null
+        )
+        val hasBearCandleReversal = detectedCandlePatterns.any {
+            !it.kind.isBullish && (it.kind == CandlestickPatternKind.SHOOTING_STAR ||
+                it.kind == CandlestickPatternKind.EVENING_STAR ||
+                it.kind == CandlestickPatternKind.BEARISH_PIN_BAR ||
+                it.kind == CandlestickPatternKind.DARK_CLOUD_COVER ||
+                it.kind == CandlestickPatternKind.TWEEZER_TOP ||
+                it.kind == CandlestickPatternKind.BEARISH_ENGULFING)
+        }
+        val hasBullCandleReversal = detectedCandlePatterns.any {
+            it.kind.isBullish && (it.kind == CandlestickPatternKind.HAMMER ||
+                it.kind == CandlestickPatternKind.MORNING_STAR ||
+                it.kind == CandlestickPatternKind.BULLISH_PIN_BAR ||
+                it.kind == CandlestickPatternKind.PIERCING_PATTERN ||
+                it.kind == CandlestickPatternKind.TWEEZER_BOTTOM ||
+                it.kind == CandlestickPatternKind.BULLISH_ENGULFING)
+        }
+
         val macdClimaxFlipBull = macdHist > 0.0 && macdHistPrev3 < 0.0
         val macdClimaxFlipBear = macdHist < 0.0 && macdHistPrev3 > 0.0
 
         val acceleratingAlignedMomentum = (dominantBias == DirectionalBias.BULLISH &&
-            macdHist > 0.0 && macdHist >= macdHistPrev1 * 0.98 && close > ema20 && !chochBear && !bearSweep && !bullTrap && !bearDivPresent) ||
+            macdHist > 0.0 && macdHist >= macdHistPrev1 * 0.98 && close > ema20 && !chochBear && !bearSweep && !bullTrap && !bearDivPresent && !hasBearCandleReversal) ||
             (dominantBias == DirectionalBias.BEARISH &&
-                macdHist < 0.0 && macdHist <= macdHistPrev1 * 0.98 && close < ema20 && !chochBull && !bullSweep && !bearTrap && !bullDivPresent)
+                macdHist < 0.0 && macdHist <= macdHistPrev1 * 0.98 && close < ema20 && !chochBull && !bullSweep && !bearTrap && !bullDivPresent && !hasBullCandleReversal)
 
         val evidence = mutableListOf<String>()
         var exhaustionScore = 0
@@ -207,6 +232,10 @@ object TrendLifecycleEngine {
                 if (bearDivPresent) {
                     exhaustionScore += 18
                     evidence += "Bearish RSI/MACD divergence present"
+                }
+                if (hasBearCandleReversal) {
+                    exhaustionScore += 16
+                    evidence += "Bearish reversal candlestick (${detectedCandlePatterns.first { !it.kind.isBullish }.kind.label})"
                 }
                 if (bullMomentumFading || macdClimaxFlipBear) {
                     exhaustionScore += 12
@@ -258,6 +287,10 @@ object TrendLifecycleEngine {
                     exhaustionScore += 18
                     evidence += "Bullish RSI/MACD divergence present"
                 }
+                if (hasBullCandleReversal) {
+                    exhaustionScore += 16
+                    evidence += "Bullish reversal candlestick (${detectedCandlePatterns.first { it.kind.isBullish }.kind.label})"
+                }
                 if (bearMomentumFading || macdClimaxFlipBull) {
                     exhaustionScore += 12
                     evidence += "Bearish downside momentum decelerating / lifting"
@@ -292,20 +325,25 @@ object TrendLifecycleEngine {
                 }
             }
             DirectionalBias.NEUTRAL -> {
-                if (chochBull || bullSweep || bearTrap) {
+                if (chochBull || bullSweep || bearTrap || hasBullCandleReversal) {
                     exhaustionScore += 24
-                    evidence += "Range-low reversal cluster (CHoCH/sweep/trap)"
+                    evidence += "Range-low reversal cluster (CHoCH/sweep/trap/candle)"
                 }
-                if (chochBear || bearSweep || bullTrap) {
+                if (chochBear || bearSweep || bullTrap || hasBearCandleReversal) {
                     exhaustionScore += 24
-                    evidence += "Range-high reversal cluster (CHoCH/sweep/trap)"
+                    evidence += "Range-high reversal cluster (CHoCH/sweep/trap/candle)"
                 }
             }
         }
 
-        val freshBreakoutReset = ((dominantBias == DirectionalBias.BULLISH && close > ema20 && macdHist > 0.0 && rsi < 78.0 && (bosBull || pullbackDepthPct in 0.4..3.5)) ||
+        val totalWindowRangeAtr = if (atr14 > 0.0) (winHigh - winLow) / atr14 else 0.0
+        val isLateStageTrend = totalWindowRangeAtr >= 3.2 || absExtensionAtr >= 1.6 || (adx14 >= 36.0 && adxDelta5 < 0.0)
+
+        val freshBreakoutReset = !isLateStageTrend &&
+            ((dominantBias == DirectionalBias.BULLISH && close > ema20 && macdHist > 0.0 && rsi < 78.0 && (bosBull || pullbackDepthPct in 0.4..3.5)) ||
             (dominantBias == DirectionalBias.BEARISH && close < ema20 && macdHist < 0.0 && rsi > 22.0 && (bosBear || pullbackDepthPct in 0.4..3.5))) &&
-            !chochBull && !chochBear && !bullSweep && !bearSweep && !bullTrap && !bearTrap && !bullDivPresent && !bearDivPresent
+            !chochBull && !chochBear && !bullSweep && !bearSweep && !bullTrap && !bearTrap && !bullDivPresent && !bearDivPresent &&
+            !hasBullCandleReversal && !hasBearCandleReversal
 
         // Integrate existing ReversalDetectionEngine scores without letting a strong active breakout be misclassified as exhausted
         val bullRevEngineScore = trendReversal?.bullishReversalScore ?: 0
@@ -324,12 +362,12 @@ object TrendLifecycleEngine {
 
         // Determine Reversal Direction & Progression State cleanly
         val reversalDirection = when {
-            dominantBias == DirectionalBias.BEARISH && (bullRevEngineScore >= 25 || chochBull || bullSweep || bearTrap || cappedExhaustion >= 32) ->
+            dominantBias == DirectionalBias.BEARISH && (bullRevEngineScore >= 25 || chochBull || bullSweep || bearTrap || hasBullCandleReversal || cappedExhaustion >= 32) ->
                 ReversalDirection.BULLISH_REVERSAL
-            dominantBias == DirectionalBias.BULLISH && (bearRevEngineScore >= 25 || chochBear || bearSweep || bullTrap || cappedExhaustion >= 32) ->
+            dominantBias == DirectionalBias.BULLISH && (bearRevEngineScore >= 25 || chochBear || bearSweep || bullTrap || hasBearCandleReversal || cappedExhaustion >= 32) ->
                 ReversalDirection.BEARISH_REVERSAL
-            bullRevEngineScore > bearRevEngineScore + 10 || chochBull -> ReversalDirection.BULLISH_REVERSAL
-            bearRevEngineScore > bullRevEngineScore + 10 || chochBear -> ReversalDirection.BEARISH_REVERSAL
+            bullRevEngineScore > bearRevEngineScore + 10 || chochBull || hasBullCandleReversal -> ReversalDirection.BULLISH_REVERSAL
+            bearRevEngineScore > bullRevEngineScore + 10 || chochBear || hasBearCandleReversal -> ReversalDirection.BEARISH_REVERSAL
             else -> trendReversal?.reversalDirection ?: ReversalDirection.NONE
         }
 
@@ -344,6 +382,7 @@ object TrendLifecycleEngine {
             hasCounterBos,
             hasCounterSweep,
             hasCounterDiv,
+            (reversalIsBull && hasBullCandleReversal) || (reversalIsBear && hasBearCandleReversal),
             (reversalIsBull && macdHist > 0.0 && close > ema20) || (reversalIsBear && macdHist < 0.0 && close < ema20)
         ).count { it }
 

@@ -288,10 +288,10 @@ class GeminiInstitutionalAiClient(context: Context) {
         analysis: ChartAnalysis,
         onStreamingChars: (Int) -> Unit = {}
     ): LiveGeminiAiBriefing {
-        ensureFirebaseInitialized()
-        val prompt = buildCompactPrompt(analysis)
-        val (jsonString, usedModel) = try {
-            runWithFallback { model, modelName ->
+        return try {
+            ensureFirebaseInitialized()
+            val prompt = buildCompactPrompt(analysis)
+            val (jsonString, usedModel) = runWithFallback { model, modelName ->
                 val buffer = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->
                     val delta = chunk.text
@@ -302,18 +302,13 @@ class GeminiInstitutionalAiClient(context: Context) {
                 }
                 buffer.toString() to modelName
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Gemini cloud AI analysis failed (${collectCauseChainMessages(e)}); falling back to local Adaptive Intelligence synthesis.", e)
-            return generateLocalFallbackBriefing(analysis, e)
-        }
 
-        if (jsonString.isBlank()) {
-            Log.w(TAG, "Gemini AI returned empty response; falling back to local Adaptive Intelligence synthesis.")
-            return generateLocalFallbackBriefing(analysis, IllegalStateException("Empty response from AI"))
-        }
+            if (jsonString.isBlank()) {
+                Log.w(TAG, "Gemini AI returned empty response; falling back to local Adaptive Intelligence synthesis.")
+                return generateLocalFallbackBriefing(analysis, IllegalStateException("Empty response from AI"))
+            }
 
-        val nowMs = System.currentTimeMillis()
-        return try {
+            val nowMs = System.currentTimeMillis()
             parseBriefingJson(
                 rawJson = jsonString,
                 analysis = analysis,
@@ -321,12 +316,12 @@ class GeminiInstitutionalAiClient(context: Context) {
                 nowMs = nowMs
             )
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse Gemini AI JSON response; falling back to local Adaptive Intelligence synthesis.", e)
+            Log.w(TAG, "Gemini AI analysis unavailable (${collectCauseChainMessages(e)}); activating local Adaptive Intelligence synthesis.", e)
             generateLocalFallbackBriefing(analysis, e)
         }
     }
 
-    private fun generateLocalFallbackBriefing(analysis: ChartAnalysis, e: Throwable): LiveGeminiAiBriefing {
+    internal fun generateLocalFallbackBriefing(analysis: ChartAnalysis, e: Throwable): LiveGeminiAiBriefing {
         val nowMs = System.currentTimeMillis()
         val ha = analysis.highAccuracy
         val adaptive = ha?.adaptiveReport ?: ha?.explainableReport?.adaptiveReport

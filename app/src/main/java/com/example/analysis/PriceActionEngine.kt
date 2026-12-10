@@ -213,7 +213,7 @@ object PriceActionEngine {
         }
 
         // 4. Closed Candle Pattern Detection
-        val candlePattern = detectCandlePattern(current, prev, atr)
+        val candlePattern = detectCandlePattern(candles, volumeSma20, evalIndex, atr)
         if (candlePattern != CandlePatternType.NONE) {
             details += "Candle Pattern: ${candlePattern.label}"
         }
@@ -315,53 +315,20 @@ object PriceActionEngine {
     }
 
 
-    private fun detectCandlePattern(curr: Candle, prev: Candle, atr: Double): CandlePatternType {
-        val range = (curr.high - curr.low).coerceAtLeast(1e-9)
-        val body = abs(curr.close - curr.open)
-        val upperWick = curr.high - max(curr.open, curr.close)
-        val lowerWick = min(curr.open, curr.close) - curr.low
-        val prevBody = abs(prev.close - prev.open)
-
-        val currBull = curr.close > curr.open
-        val currBear = curr.close < curr.open
-        val prevBull = prev.close > prev.open
-        val prevBear = prev.close < prev.open
-
-        val bullishEngulfing = currBull && prevBear &&
-            curr.open <= prev.close * 1.001 &&
-            curr.close >= prev.open &&
-            body > prevBody * 1.05 &&
-            body >= atr * 0.35
-
-        if (bullishEngulfing) return CandlePatternType.BULLISH_ENGULFING
-
-        val bearishEngulfing = currBear && prevBull &&
-            curr.open >= prev.close * 0.999 &&
-            curr.close <= prev.open &&
-            body > prevBody * 1.05 &&
-            body >= atr * 0.35
-
-        if (bearishEngulfing) return CandlePatternType.BEARISH_ENGULFING
-
-        val bullishPin = lowerWick >= max(body * 2.0, atr * 0.45) &&
-            upperWick <= range * 0.25 &&
-            (curr.close - curr.low) / range >= 0.60
-
-        if (bullishPin) return CandlePatternType.BULLISH_PIN_BAR
-
-        val bearishPin = upperWick >= max(body * 2.0, atr * 0.45) &&
-            lowerWick <= range * 0.25 &&
-            (curr.high - curr.close) / range >= 0.60
-
-        if (bearishPin) return CandlePatternType.BEARISH_PIN_BAR
-
-        if (currBull && body / range >= 0.72 && body >= atr * 0.85) {
-            return CandlePatternType.STRONG_BULL_MARUBOZU
-        }
-        if (currBear && body / range >= 0.72 && body >= atr * 0.85) {
-            return CandlePatternType.STRONG_BEAR_MARUBOZU
-        }
-        return CandlePatternType.NONE
+    private fun detectCandlePattern(
+        candles: List<Candle>,
+        volumeSma20: List<Double?>,
+        evalIndex: Int,
+        atr: Double
+    ): CandlePatternType {
+        val patterns = CandlestickPatternDetector.detect(
+            candles = candles,
+            atr = atr,
+            volumeSma20 = volumeSma20,
+            evalIndex = evalIndex
+        )
+        val best = patterns.firstOrNull() ?: return CandlePatternType.NONE
+        return CandlePatternType.fromKind(best.kind)
     }
 
     private fun clusterPivotZones(

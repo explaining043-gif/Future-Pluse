@@ -402,13 +402,9 @@ object SmartEntryTimingEngine {
             val hasSrBounce = priceAction != null && ((!isShort && priceAction.srReaction == SrReactionType.SUPPORT_BOUNCE) ||
                 (isShort && priceAction.srReaction == SrReactionType.RESISTANCE_REJECTION))
             val hasCandlePattern = priceAction != null && if (!isShort) {
-                priceAction.candlePattern == CandlePatternType.BULLISH_ENGULFING ||
-                    priceAction.candlePattern == CandlePatternType.BULLISH_PIN_BAR ||
-                    priceAction.candlePattern == CandlePatternType.STRONG_BULL_MARUBOZU
+                priceAction.candlePattern.isBullish
             } else {
-                priceAction.candlePattern == CandlePatternType.BEARISH_ENGULFING ||
-                    priceAction.candlePattern == CandlePatternType.BEARISH_PIN_BAR ||
-                    priceAction.candlePattern == CandlePatternType.STRONG_BEAR_MARUBOZU
+                priceAction.candlePattern.isBearish
             }
             val pd = smc?.premiumDiscount
             val pdFavorable = pd != null && ((!isShort && pd.zone == DealingRangePosition.DISCOUNT) ||
@@ -589,11 +585,8 @@ object SmartEntryTimingEngine {
         val volAtrMissing = mutableListOf<String>()
         val atrHealthy = atrPct in 0.10..5.0
         val hasStructuralBreakTrigger = breakoutAtZone || hasPaBreakoutOrRetest || hasAlignedSweep
-        val emaChaseLimit = if (hasStructuralBreakTrigger && !rsiExhausted && !fibOverextended && !vwapOverextended) {
-            3.40
-        } else {
-            2.15
-        }
+
+        val emaChaseLimit = if (hasStructuralBreakTrigger && !rsiExhausted && !fibOverextended && !vwapOverextended) 3.40 else 2.15
         val emaOverextended = distFromEma21Atr != null && distFromEma21Atr > emaChaseLimit
         val atrExtScore = run {
             var pts = 0

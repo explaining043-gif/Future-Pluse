@@ -534,15 +534,7 @@ object SetupValidationAndScoringEngine {
 
         val hasSr = (!isShort && entryPa.srReaction == SrReactionType.SUPPORT_BOUNCE) ||
             (isShort && entryPa.srReaction == SrReactionType.RESISTANCE_REJECTION)
-        val hasCandle = if (!isShort) {
-            entryPa.candlePattern == CandlePatternType.BULLISH_ENGULFING ||
-                entryPa.candlePattern == CandlePatternType.BULLISH_PIN_BAR ||
-                entryPa.candlePattern == CandlePatternType.STRONG_BULL_MARUBOZU
-        } else {
-            entryPa.candlePattern == CandlePatternType.BEARISH_ENGULFING ||
-                entryPa.candlePattern == CandlePatternType.BEARISH_PIN_BAR ||
-                entryPa.candlePattern == CandlePatternType.STRONG_BEAR_MARUBOZU
-        }
+        val hasCandle = if (!isShort) entryPa.candlePattern.isBullish else entryPa.candlePattern.isBearish
         if (hasSr || hasCandle) {
             return EntryTriggerType.SR_REJECTION to
                 "${entryPa.srReaction.label} / ${entryPa.candlePattern.label} closed-bar reaction"

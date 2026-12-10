@@ -234,6 +234,27 @@ enum class ChartPatternKind(
     CUP_AND_HANDLE("Cup & Handle", PatternCategory.CONTINUATION, true)
 }
 
+enum class CandlestickConfirmationState {
+    PROVISIONAL,
+    CONFIRMED
+}
+
+data class CandleMetrics(
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+    val body: Double,
+    val upperWick: Double,
+    val lowerWick: Double,
+    val range: Double,
+    val bodyRatio: Double,
+    val upperWickRatio: Double,
+    val lowerWickRatio: Double,
+    val volumeRatio: Double,
+    val isBullish: Boolean
+)
+
 enum class CandlestickPatternKind(
     val label: String,
     val isBullish: Boolean
@@ -246,10 +267,24 @@ enum class CandlestickPatternKind(
     BEARISH_ENGULFING("Bearish Engulfing", false),
     MORNING_STAR("Morning Star", true),
     EVENING_STAR("Evening Star", false),
+    PIERCING_PATTERN("Piercing Pattern", true),
+    DARK_CLOUD_COVER("Dark Cloud Cover", false),
+    TWEEZER_BOTTOM("Tweezer Bottom", true),
+    TWEEZER_TOP("Tweezer Top", false),
     THREE_WHITE_SOLDIERS("Three White Soldiers", true),
     THREE_BLACK_CROWS("Three Black Crows", false),
     BULLISH_PIN_BAR("Bullish Pin Bar", true),
     BEARISH_PIN_BAR("Bearish Pin Bar", false),
+    DOJI("Doji", false),
+    DRAGONFLY_DOJI("Dragonfly Doji", true),
+    GRAVESTONE_DOJI("Gravestone Doji", false),
+    SPINNING_TOP("Spinning Top", false),
+    INSIDE_BAR("Inside Bar", false),
+    OUTSIDE_BAR("Outside Bar", true),
+    BULLISH_HARAMI("Bullish Harami", true),
+    BEARISH_HARAMI("Bearish Harami", false),
+    BULLISH_HARAMI_CROSS("Bullish Harami Cross", true),
+    BEARISH_HARAMI_CROSS("Bearish Harami Cross", false),
     BULLISH_MARUBOZU("Bullish Momentum Candle", true),
     BEARISH_MARUBOZU("Bearish Momentum Candle", false)
 }
@@ -287,7 +322,9 @@ data class DetectedCandlestickPattern(
     val closedAtMillis: Long,
     val contextZoneNote: String?,
     val volumeRatio: Double,
-    val qualityScore: Int
+    val qualityScore: Int,
+    val confirmationState: CandlestickConfirmationState = CandlestickConfirmationState.CONFIRMED,
+    val metrics: CandleMetrics? = null
 )
 
 data class PatternDetectionReport(

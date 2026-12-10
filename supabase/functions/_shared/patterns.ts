@@ -1,6 +1,28 @@
 import type { Candle } from "./indicators.ts";
 import type { ZoneLiquidityReport } from "./zones.ts";
 
+export const CandlestickConfirmationState = {
+    PROVISIONAL: "PROVISIONAL",
+    CONFIRMED: "CONFIRMED"
+} as const;
+export type CandlestickConfirmationState = (typeof CandlestickConfirmationState)[keyof typeof CandlestickConfirmationState];
+
+export interface CandleMetrics {
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    body: number;
+    upperWick: number;
+    lowerWick: number;
+    range: number;
+    bodyRatio: number;
+    upperWickRatio: number;
+    lowerWickRatio: number;
+    volumeRatio: number;
+    isBullish: boolean;
+}
+
 export const CandlestickPatternKind = {
     HAMMER: "HAMMER",
     INVERTED_HAMMER: "INVERTED_HAMMER",
@@ -10,10 +32,24 @@ export const CandlestickPatternKind = {
     BEARISH_ENGULFING: "BEARISH_ENGULFING",
     MORNING_STAR: "MORNING_STAR",
     EVENING_STAR: "EVENING_STAR",
+    PIERCING_PATTERN: "PIERCING_PATTERN",
+    DARK_CLOUD_COVER: "DARK_CLOUD_COVER",
+    TWEEZER_BOTTOM: "TWEEZER_BOTTOM",
+    TWEEZER_TOP: "TWEEZER_TOP",
     THREE_WHITE_SOLDIERS: "THREE_WHITE_SOLDIERS",
     THREE_BLACK_CROWS: "THREE_BLACK_CROWS",
     BULLISH_PIN_BAR: "BULLISH_PIN_BAR",
     BEARISH_PIN_BAR: "BEARISH_PIN_BAR",
+    DOJI: "DOJI",
+    DRAGONFLY_DOJI: "DRAGONFLY_DOJI",
+    GRAVESTONE_DOJI: "GRAVESTONE_DOJI",
+    SPINNING_TOP: "SPINNING_TOP",
+    INSIDE_BAR: "INSIDE_BAR",
+    OUTSIDE_BAR: "OUTSIDE_BAR",
+    BULLISH_HARAMI: "BULLISH_HARAMI",
+    BEARISH_HARAMI: "BEARISH_HARAMI",
+    BULLISH_HARAMI_CROSS: "BULLISH_HARAMI_CROSS",
+    BEARISH_HARAMI_CROSS: "BEARISH_HARAMI_CROSS",
     BULLISH_MARUBOZU: "BULLISH_MARUBOZU",
     BEARISH_MARUBOZU: "BEARISH_MARUBOZU"
 } as const;
@@ -27,6 +63,8 @@ export interface DetectedCandlestickPattern {
     contextZoneNote: string | null;
     volumeRatio: number;
     qualityScore: number;
+    confirmationState?: CandlestickConfirmationState;
+    metrics?: CandleMetrics;
 }
 
 export const ChartPatternKind = {

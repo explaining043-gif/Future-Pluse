@@ -115,6 +115,10 @@ export interface AdaptiveMtfAssessment {
     allowsCandidate: boolean;
     requiresWait: boolean;
     explanation: string;
+    alignedCount?: number;
+    neutralCount?: number;
+    opposingCount?: number;
+    missingCount?: number;
 }
 
 export interface AdaptiveWeightEntry {

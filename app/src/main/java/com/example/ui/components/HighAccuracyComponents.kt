@@ -174,7 +174,9 @@ fun HighAccuracyVerdictCard(
         HighAccuracySignalState.PENDING -> if (eval.finalOutcome == FinalSignalOutcome.WAIT) InfoCyan else BinanceGold
     }
     val tier = eval.explainableReport?.scoreBreakdown?.tier
-    var showExtraDetails by rememberSaveable { mutableStateOf(false) }
+    var showExtraDetails by rememberSaveable(eval.symbol, eval.entryTimeframe.code, "ha_extra_details") {
+        mutableStateOf(false)
+    }
 
     Surface(
         color = TerminalSurface,
@@ -334,14 +336,15 @@ fun HighAccuracyVerdictCard(
                 }
             }
 
+            val contextKey = "${eval.symbol}_${eval.entryTimeframe.code}"
             eval.institutionalAnalysis?.smartEntryTiming?.let { timing ->
                 Spacer(modifier = Modifier.height(10.dp))
-                SmartEntryTimingCard(timing = timing)
+                SmartEntryTimingCard(timing = timing, contextKey = contextKey)
             }
 
             eval.institutionalAnalysis?.trendReversal?.let { reversal ->
                 Spacer(modifier = Modifier.height(10.dp))
-                ReversalDetectionCard(reversal = reversal)
+                ReversalDetectionCard(reversal = reversal, contextKey = contextKey)
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -623,7 +626,9 @@ fun AdaptiveTrendIntelligenceCard(
     modifier: Modifier = Modifier
 ) {
     val report = eval.adaptiveReport ?: return
-    var showWeightsAndStrategies by rememberSaveable { mutableStateOf(false) }
+    var showWeightsAndStrategies by rememberSaveable(eval.symbol, eval.entryTimeframe.code, "adaptive_weights") {
+        mutableStateOf(false)
+    }
 
     Surface(
         color = TerminalSurfaceHigh,
@@ -914,7 +919,9 @@ fun HighAccuracyChecklistCard(
     val smartEntry = eval.institutionalAnalysis?.smartEntryTiming
     val explainable = eval.explainableReport
     val (outcomeColor, _) = outcomeColors(eval.finalOutcome)
-    var showBreakdown by rememberSaveable { mutableStateOf(false) }
+    var showBreakdown by rememberSaveable(eval.symbol, eval.entryTimeframe.code, "ha_checklist_breakdown") {
+        mutableStateOf(false)
+    }
 
     Surface(
         color = TerminalSurface,
@@ -1159,7 +1166,7 @@ fun HighAccuracyChecklistCard(
 
             if (obstacle != null) {
                 Spacer(modifier = Modifier.height(10.dp))
-                Gate10DiagnosticPanel(assessment = obstacle)
+                Gate10DiagnosticPanel(assessment = obstacle, symbol = eval.symbol)
             }
 
             val institutional = eval.institutionalAnalysis
@@ -1167,7 +1174,8 @@ fun HighAccuracyChecklistCard(
                 Spacer(modifier = Modifier.height(10.dp))
                 InstitutionalAnalysisAccordion(
                     bundle = institutional,
-                    entryTimeframe = eval.entryTimeframe
+                    entryTimeframe = eval.entryTimeframe,
+                    symbol = eval.symbol
                 )
             }
         }
@@ -1224,9 +1232,12 @@ private fun AdaptiveValidationStatusRow(
 fun InstitutionalAnalysisAccordion(
     bundle: InstitutionalAnalysisBundle,
     entryTimeframe: Timeframe,
+    symbol: String = "",
     modifier: Modifier = Modifier
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable(symbol, entryTimeframe.code, "institutional_accordion") {
+        mutableStateOf(false)
+    }
 
     Surface(
         color = DeepNavyCanvas,
@@ -1525,6 +1536,7 @@ fun InstitutionalAnalysisAccordion(
 @Composable
 fun Gate10DiagnosticPanel(
     assessment: StructuralObstacleAssessment,
+    symbol: String = "",
     modifier: Modifier = Modifier
 ) {
     val (catColor, _) = when (assessment.category) {
@@ -1538,7 +1550,9 @@ fun Gate10DiagnosticPanel(
         ObstacleDecision.WAIT -> InfoCyan
         ObstacleDecision.REJECT -> BearCrimson
     }
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable(symbol, assessment.obstaclePrice, assessment.decision.name, "gate10_panel") {
+        mutableStateOf(false)
+    }
 
     Surface(
         color = DeepNavyCanvas,

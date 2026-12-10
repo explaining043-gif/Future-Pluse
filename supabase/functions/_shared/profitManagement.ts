@@ -367,3 +367,213 @@ export function resolveFreshnessConflict(
     if (remoteAnalysisAtMs > localAnalysisAtMs) return "REMOTE_NEWER";
     return "LOCAL_NEWER";
 }
+
+export const AdaptiveTp1DecisionTs = {
+    HOLD_FOR_EXPANSION: "HOLD_FOR_EXPANSION",
+    TAKE_PARTIAL_TP1: "TAKE_PARTIAL_TP1",
+    HOLD_AND_MOVE_SL_INSTEAD: "HOLD_AND_MOVE_SL_INSTEAD",
+    FULL_EXIT_SMALL_POSITION: "FULL_EXIT_SMALL_POSITION",
+    COMPLETED_LOCKED: "COMPLETED_LOCKED"
+} as const;
+export type AdaptiveTp1DecisionTs = (typeof AdaptiveTp1DecisionTs)[keyof typeof AdaptiveTp1DecisionTs];
+
+export const AdaptiveRunnerStateTs = {
+    STRONG_CONTINUATION: "STRONG_CONTINUATION",
+    HEALTHY_CONTINUATION: "HEALTHY_CONTINUATION",
+    MOMENTUM_WEAKENING: "MOMENTUM_WEAKENING",
+    REVERSAL_WARNING: "REVERSAL_WARNING",
+    CONFIRMED_STRUCTURAL_REVERSAL: "CONFIRMED_STRUCTURAL_REVERSAL",
+    TRADE_THESIS_INVALIDATED: "TRADE_THESIS_INVALIDATED"
+} as const;
+export type AdaptiveRunnerStateTs = (typeof AdaptiveRunnerStateTs)[keyof typeof AdaptiveRunnerStateTs];
+
+export const BreakEvenTierTs = {
+    NONE: "NONE",
+    ENTRY_PRICE_ONLY: "ENTRY_PRICE_ONLY",
+    FEE_AWARE_NET: "FEE_AWARE_NET",
+    PROFIT_LOCK_STOP: "PROFIT_LOCK_STOP"
+} as const;
+export type BreakEvenTierTs = (typeof BreakEvenTierTs)[keyof typeof BreakEvenTierTs];
+
+export function floorToQtyStep(rawQty: number, qtyStep: number): number {
+    if (!Number.isFinite(rawQty) || rawQty <= 0) return 0;
+    if (!Number.isFinite(qtyStep) || qtyStep <= 0) return rawQty;
+    const steps = Math.floor((rawQty + 1e-12) / qtyStep);
+    return Number((steps * qtyStep).toFixed(8));
+}
+
+export function evaluateAdaptiveTp1Parity(params: {
+    positionQty: number;
+    minOrderQty: number;
+    qtyStep: number;
+    tp1Completed: boolean;
+    tp1Reached: boolean;
+    trendStrengthScore: number;
+    reversalRiskScore: number;
+    hasStrongStructuralObstacleAhead: boolean;
+    volatilityExpanding: boolean;
+    momentumStrong: boolean;
+}): {
+    decision: AdaptiveTp1DecisionTs;
+    recommendedClosePct: number;
+    adjustedQty: number;
+    tooSmallToSplit: boolean;
+} {
+    if (params.tp1Completed) {
+        return {
+            decision: AdaptiveTp1DecisionTs.COMPLETED_LOCKED,
+            recommendedClosePct: 0,
+            adjustedQty: 0,
+            tooSmallToSplit: false
+        };
+    }
+
+    const strongOpenRunway =
+        params.trendStrengthScore >= 72 &&
+        params.reversalRiskScore < 28 &&
+        !params.hasStrongStructuralObstacleAhead &&
+        params.volatilityExpanding &&
+        params.momentumStrong;
+
+    if (strongOpenRunway) {
+        return {
+            decision: AdaptiveTp1DecisionTs.HOLD_FOR_EXPANSION,
+            recommendedClosePct: 0,
+            adjustedQty: 0,
+            tooSmallToSplit: false
+        };
+    }
+
+    // Dynamic adaptive percentage (never a universal fixed constant)
+    let closePct = 35;
+    if (params.reversalRiskScore >= 55) closePct += 20;
+    else if (params.reversalRiskScore >= 38) closePct += 10;
+    if (params.hasStrongStructuralObstacleAhead) closePct += 15;
+    if (params.trendStrengthScore >= 70 && !params.hasStrongStructuralObstacleAhead) closePct -= 15;
+    closePct = Math.max(15, Math.min(75, closePct));
+
+    if (!params.tp1Reached && params.reversalRiskScore < 40) {
+        return {
+            decision: AdaptiveTp1DecisionTs.HOLD_FOR_EXPANSION,
+            recommendedClosePct: closePct,
+            adjustedQty: 0,
+            tooSmallToSplit: false
+        };
+    }
+
+    const rawClose = params.positionQty * (closePct / 100.0);
+    const adjusted = floorToQtyStep(rawClose, params.qtyStep);
+    const remaining = Math.max(0, params.positionQty - adjusted);
+
+    if (adjusted < params.minOrderQty || remaining < params.minOrderQty) {
+        return {
+            decision: params.reversalRiskScore >= 60
+                ? AdaptiveTp1DecisionTs.FULL_EXIT_SMALL_POSITION
+                : AdaptiveTp1DecisionTs.HOLD_AND_MOVE_SL_INSTEAD,
+            recommendedClosePct: closePct,
+            adjustedQty: 0,
+            tooSmallToSplit: true
+        };
+    }
+
+    return {
+        decision: AdaptiveTp1DecisionTs.TAKE_PARTIAL_TP1,
+        recommendedClosePct: closePct,
+        adjustedQty: adjusted,
+        tooSmallToSplit: false
+    };
+}
+
+export function evaluateAdaptiveRunnerParity(params: {
+    tp1Completed: boolean;
+    currentRoiPct: number;
+    trendStrengthScore: number;
+    adx14: number;
+    emaAligned: boolean;
+    mtfAlignedCount: number;
+    reversalTier: ReversalExitTier;
+    reversalRiskScore: number;
+    hasStrongObstacleAhead: boolean;
+}): {
+    isActive: boolean;
+    runnerState: AdaptiveRunnerStateTs;
+    recommendedExitFull: boolean;
+    recommendedPartialClosePct: number | null;
+} {
+    if (!params.tp1Completed) {
+        return {
+            isActive: false,
+            runnerState: AdaptiveRunnerStateTs.HEALTHY_CONTINUATION,
+            recommendedExitFull: false,
+            recommendedPartialClosePct: null
+        };
+    }
+
+    if (params.reversalTier === ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED) {
+        return {
+            isActive: true,
+            runnerState: AdaptiveRunnerStateTs.TRADE_THESIS_INVALIDATED,
+            recommendedExitFull: true,
+            recommendedPartialClosePct: null
+        };
+    }
+    if (params.reversalTier === ReversalExitTier.REVERSAL_CONFIRMED || params.reversalRiskScore >= 76) {
+        return {
+            isActive: true,
+            runnerState: AdaptiveRunnerStateTs.CONFIRMED_STRUCTURAL_REVERSAL,
+            recommendedExitFull: true,
+            recommendedPartialClosePct: null
+        };
+    }
+    if (params.reversalTier === ReversalExitTier.EARLY_REVERSAL_WARNING || params.reversalRiskScore >= 55) {
+        return {
+            isActive: true,
+            runnerState: AdaptiveRunnerStateTs.REVERSAL_WARNING,
+            recommendedExitFull: false,
+            recommendedPartialClosePct: 35
+        };
+    }
+    if (params.reversalTier === ReversalExitTier.MOMENTUM_WEAKENING || params.reversalRiskScore >= 38) {
+        return {
+            isActive: true,
+            runnerState: AdaptiveRunnerStateTs.MOMENTUM_WEAKENING,
+            recommendedExitFull: false,
+            recommendedPartialClosePct: params.hasStrongObstacleAhead ? 25 : null
+        };
+    }
+
+    // Notice: Zero ROI ceiling! Even at 200%+ ROI, healthy/strong trend holds the runner.
+    if (params.trendStrengthScore >= 70 && params.adx14 >= 22 && params.emaAligned && params.mtfAlignedCount >= 2) {
+        return {
+            isActive: true,
+            runnerState: AdaptiveRunnerStateTs.STRONG_CONTINUATION,
+            recommendedExitFull: false,
+            recommendedPartialClosePct: null
+        };
+    }
+
+    return {
+        isActive: true,
+        runnerState: AdaptiveRunnerStateTs.HEALTHY_CONTINUATION,
+        recommendedExitFull: false,
+        recommendedPartialClosePct: null
+    };
+}
+
+export function classifyBreakEvenTierParity(params: {
+    tp1Completed: boolean;
+    currentRMultiple: number;
+    profitLockTriggerR?: number;
+    breakEvenTriggerR?: number;
+}): BreakEvenTierTs {
+    const beR = params.breakEvenTriggerR ?? 1.0;
+    const lockR = params.profitLockTriggerR ?? 1.5;
+    if (params.tp1Completed && params.currentRMultiple >= lockR) {
+        return BreakEvenTierTs.PROFIT_LOCK_STOP;
+    }
+    if (params.tp1Completed || params.currentRMultiple >= beR) {
+        return BreakEvenTierTs.FEE_AWARE_NET;
+    }
+    return BreakEvenTierTs.NONE;
+}
+

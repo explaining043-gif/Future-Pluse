@@ -18,6 +18,25 @@ export const SignalLifecycleState = {
 } as const;
 export type SignalLifecycleState = (typeof SignalLifecycleState)[keyof typeof SignalLifecycleState];
 
+export const SignalLifecycleDecision = {
+    WAIT: "WAIT",
+    WATCH: "WATCH",
+    CONFIRMED: "CONFIRMED",
+    REJECTED: "REJECTED",
+    EXPIRED: "EXPIRED",
+    INVALIDATED: "INVALIDATED"
+} as const;
+export type SignalLifecycleDecision = (typeof SignalLifecycleDecision)[keyof typeof SignalLifecycleDecision];
+
+export const SignalAlertCategory = {
+    NORMAL_SIGNAL_UPDATE: "NORMAL_SIGNAL_UPDATE",
+    ENTRY_SIGNAL: "ENTRY_SIGNAL",
+    CONFIRMED_REVERSAL: "CONFIRMED_REVERSAL",
+    POSITION_INVALIDATION: "POSITION_INVALIDATION",
+    EMERGENCY_RISK_WARNING: "EMERGENCY_RISK_WARNING"
+} as const;
+export type SignalAlertCategory = (typeof SignalAlertCategory)[keyof typeof SignalAlertCategory];
+
 export type LifecycleEventType =
     | "SIGNAL_DISCOVERED"
     | "SIGNAL_CONFIRMING"
@@ -442,3 +461,91 @@ export function evaluateActiveSignalMonitoring(
         eventType: null
     };
 }
+
+export interface ReconcileSignalTransitionInput {
+    activeSignalId: string | null;
+    activeDirection: "CONFIRMED_LONG" | "CONFIRMED_SHORT" | null;
+    activeVersion: number;
+    activeCooldownRemainingMs: number;
+    candidateDirection: "CONFIRMED_LONG" | "CONFIRMED_SHORT" | "NO_TRADE";
+    isConfirmedStructuralReversal: boolean;
+}
+
+export interface ReconcileSignalTransitionResult {
+    lifecycleDecision: SignalLifecycleDecision;
+    supersedeActiveSignal: boolean;
+    bypassCooldown: boolean;
+    nextVersion: number;
+    alertCategory: SignalAlertCategory;
+    reason: string;
+}
+
+export function resolveCandidateTransition(input: ReconcileSignalTransitionInput): ReconcileSignalTransitionResult {
+    const hasOppositeActive = input.activeDirection !== null &&
+        input.candidateDirection !== "NO_TRADE" &&
+        input.activeDirection !== input.candidateDirection;
+
+    if (hasOppositeActive && !input.isConfirmedStructuralReversal) {
+        return {
+            lifecycleDecision: SignalLifecycleDecision.REJECTED,
+            supersedeActiveSignal: false,
+            bypassCooldown: false,
+            nextVersion: Math.max(1, input.activeVersion),
+            alertCategory: SignalAlertCategory.NORMAL_SIGNAL_UPDATE,
+            reason: `Blocked by active opposite ${input.activeDirection} signal until invalidated/expired`
+        };
+    }
+
+    if (hasOppositeActive && input.isConfirmedStructuralReversal) {
+        return {
+            lifecycleDecision: SignalLifecycleDecision.CONFIRMED,
+            supersedeActiveSignal: true,
+            bypassCooldown: true,
+            nextVersion: Math.max(1, input.activeVersion) + 2,
+            alertCategory: SignalAlertCategory.CONFIRMED_REVERSAL,
+            reason: `Confirmed structural reversal supersedes prior ${input.activeDirection}`
+        };
+    }
+
+    if (input.candidateDirection !== "NO_TRADE" && input.activeCooldownRemainingMs > 0) {
+        if (input.isConfirmedStructuralReversal) {
+            return {
+                lifecycleDecision: SignalLifecycleDecision.CONFIRMED,
+                supersedeActiveSignal: false,
+                bypassCooldown: true,
+                nextVersion: Math.max(1, input.activeVersion) + 1,
+                alertCategory: SignalAlertCategory.CONFIRMED_REVERSAL,
+                reason: "Confirmed structural reversal bypassed cooldown"
+            };
+        }
+        return {
+            lifecycleDecision: SignalLifecycleDecision.WAIT,
+            supersedeActiveSignal: false,
+            bypassCooldown: false,
+            nextVersion: Math.max(1, input.activeVersion),
+            alertCategory: SignalAlertCategory.NORMAL_SIGNAL_UPDATE,
+            reason: "Signal cooldown active"
+        };
+    }
+
+    if (input.candidateDirection !== "NO_TRADE") {
+        return {
+            lifecycleDecision: SignalLifecycleDecision.CONFIRMED,
+            supersedeActiveSignal: false,
+            bypassCooldown: false,
+            nextVersion: Math.max(1, input.activeVersion) + 1,
+            alertCategory: SignalAlertCategory.ENTRY_SIGNAL,
+            reason: `Confirmed ${input.candidateDirection}`
+        };
+    }
+
+    return {
+        lifecycleDecision: input.activeDirection ? SignalLifecycleDecision.CONFIRMED : SignalLifecycleDecision.WAIT,
+        supersedeActiveSignal: false,
+        bypassCooldown: false,
+        nextVersion: Math.max(1, input.activeVersion),
+        alertCategory: SignalAlertCategory.NORMAL_SIGNAL_UPDATE,
+        reason: input.activeDirection ? "Active signal retained during pullback" : "Awaiting setup confirmation"
+    };
+}
+

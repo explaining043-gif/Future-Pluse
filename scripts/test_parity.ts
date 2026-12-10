@@ -53,13 +53,20 @@ import {
     ProfitPositionSide as PmSide,
     ReversalExitTier as PmRevTier,
     ProfitExitAction as PmExitAction,
+    AdaptiveTp1DecisionTs,
+    AdaptiveRunnerStateTs,
+    BreakEvenTierTs,
     calculatePositionProfit,
     calculateFeeAwareBreakEvenPrice,
     evaluateMonotonicTrailingStop,
     classifyReversalExitTier,
     evaluatePartialProfitPlan,
     evaluateIntelligentExitDecision,
-    resolveFreshnessConflict
+    resolveFreshnessConflict,
+    floorToQtyStep,
+    evaluateAdaptiveTp1Parity,
+    evaluateAdaptiveRunnerParity,
+    classifyBreakEvenTierParity
 } from "../supabase/functions/_shared/profitManagement.ts";
 
 
@@ -1316,5 +1323,283 @@ assert(
     "ProfitMgmt 15.7: Freshness conflict resolution picks newest exchange update timestamp deterministically"
 );
 
+// 16. Adaptive TP1, Adaptive Profit Runner & User-Confirmed Precision Parity
+console.log("\n--- 16. Adaptive TP1, Profit Runner & Precision Parity ---");
+
+assert(
+    Math.abs(floorToQtyStep(3.333, 0.1) - 3.3) < 1e-9 &&
+        Math.abs(floorToQtyStep(0.3999, 0.001) - 0.399) < 1e-9,
+    "AdaptiveProfit 16.1: floorToQtyStep rounds down strictly without oversizing"
+);
+
+const tp1Hold = evaluateAdaptiveTp1Parity({
+    positionQty: 1.0,
+    minOrderQty: 0.001,
+    qtyStep: 0.001,
+    tp1Completed: false,
+    tp1Reached: true,
+    trendStrengthScore: 80,
+    reversalRiskScore: 12,
+    hasStrongStructuralObstacleAhead: false,
+    volatilityExpanding: true,
+    momentumStrong: true
+});
+const tp1Take = evaluateAdaptiveTp1Parity({
+    positionQty: 1.0,
+    minOrderQty: 0.001,
+    qtyStep: 0.001,
+    tp1Completed: false,
+    tp1Reached: true,
+    trendStrengthScore: 48,
+    reversalRiskScore: 58,
+    hasStrongStructuralObstacleAhead: true,
+    volatilityExpanding: false,
+    momentumStrong: false
+});
+const tp1Small = evaluateAdaptiveTp1Parity({
+    positionQty: 0.6,
+    minOrderQty: 0.5,
+    qtyStep: 0.1,
+    tp1Completed: false,
+    tp1Reached: true,
+    trendStrengthScore: 50,
+    reversalRiskScore: 45,
+    hasStrongStructuralObstacleAhead: false,
+    volatilityExpanding: false,
+    momentumStrong: false
+});
+const tp1Locked = evaluateAdaptiveTp1Parity({
+    positionQty: 0.6,
+    minOrderQty: 0.001,
+    qtyStep: 0.001,
+    tp1Completed: true,
+    tp1Reached: true,
+    trendStrengthScore: 50,
+    reversalRiskScore: 60,
+    hasStrongStructuralObstacleAhead: true,
+    volatilityExpanding: false,
+    momentumStrong: false
+});
+assert(
+    tp1Hold.decision === AdaptiveTp1DecisionTs.HOLD_FOR_EXPANSION &&
+        tp1Take.decision === AdaptiveTp1DecisionTs.TAKE_PARTIAL_TP1 &&
+        tp1Take.adjustedQty > 0 &&
+        tp1Small.tooSmallToSplit &&
+        tp1Small.decision === AdaptiveTp1DecisionTs.HOLD_AND_MOVE_SL_INSTEAD &&
+        tp1Locked.decision === AdaptiveTp1DecisionTs.COMPLETED_LOCKED,
+    "AdaptiveProfit 16.2: Adaptive TP1 distinguishes expansion hold, dynamic partial close, small-position protection, and completed lockout"
+);
+
+const runnerStrongHighRoi = evaluateAdaptiveRunnerParity({
+    tp1Completed: true,
+    currentRoiPct: 245.0,
+    trendStrengthScore: 82,
+    adx14: 34,
+    emaAligned: true,
+    mtfAlignedCount: 3,
+    reversalTier: PmRevTier.NORMAL_PULLBACK,
+    reversalRiskScore: 14,
+    hasStrongObstacleAhead: false
+});
+const runnerReversed = evaluateAdaptiveRunnerParity({
+    tp1Completed: true,
+    currentRoiPct: 160.0,
+    trendStrengthScore: 30,
+    adx14: 18,
+    emaAligned: false,
+    mtfAlignedCount: 0,
+    reversalTier: PmRevTier.REVERSAL_CONFIRMED,
+    reversalRiskScore: 82,
+    hasStrongObstacleAhead: true
+});
+assert(
+    runnerStrongHighRoi.isActive &&
+        runnerStrongHighRoi.runnerState === AdaptiveRunnerStateTs.STRONG_CONTINUATION &&
+        !runnerStrongHighRoi.recommendedExitFull &&
+        runnerReversed.runnerState === AdaptiveRunnerStateTs.CONFIRMED_STRUCTURAL_REVERSAL &&
+        runnerReversed.recommendedExitFull,
+    "AdaptiveProfit 16.3: Profit Runner continues beyond 200%+ ROI on strong trend and exits only on confirmed reversal/invalidation"
+);
+
+assert(
+    classifyBreakEvenTierParity({ tp1Completed: false, currentRMultiple: 1.1 }) === BreakEvenTierTs.FEE_AWARE_NET &&
+        classifyBreakEvenTierParity({ tp1Completed: true, currentRMultiple: 1.8 }) === BreakEvenTierTs.PROFIT_LOCK_STOP,
+    "AdaptiveProfit 16.4: Break-Even 3-tier classification promotes FEE_AWARE_NET to PROFIT_LOCK_STOP post-TP1"
+);
+
+// ==========================================
+// 17. MASTER SIGNAL & ANALYSIS REPAIR PARITY TESTS
+// ==========================================
+import { minimumWeightedThreshold } from "../supabase/functions/_shared/confirmation.ts";
+import {
+    CandlestickDirection,
+    CandlestickPatternKind,
+    CandlestickPatternState,
+    detectCandlestickPatterns
+} from "../supabase/functions/_shared/patterns.ts";
+import {
+    SignalLifecycleDecision,
+    SignalAlertCategory,
+    resolveCandidateTransition
+} from "../supabase/functions/_shared/signalLifecycle.ts";
+
+console.log("\n--- 17. Master Signal & Analysis Repair Parity Tests ---");
+
+// 17.1 Strategy + Regime dynamic confirmation thresholds & WAIT routing below weighted threshold
+const thBullStrong = minimumWeightedThreshold(AdaptiveStrategyType.BULLISH_TREND_FOLLOWING, MarketRegime8.STRONG_BULLISH_TREND);
+const thRev = minimumWeightedThreshold(AdaptiveStrategyType.BULLISH_REVERSAL, MarketRegime8.TREND_TRANSITION);
+const thRange = minimumWeightedThreshold(AdaptiveStrategyType.RANGE_MARKET, MarketRegime8.RANGE_BOUND);
+assert(
+    thBullStrong === 48 && thRev === 36 && thRange === 35,
+    `Repair 17.1a: minimumWeightedThreshold differentiates trend (${thBullStrong}), reversal (${thRev}), and range (${thRange})`
+);
+
+const belowThresholdWait = evaluateSetupScoring({
+    ...baseScoringInput,
+    confirmationConflicts: ["Institutional weighted confirmation 34/100 below BULLISH_TREND_FOLLOWING minimum (48/100)"]
+});
+assert(
+    belowThresholdWait.finalOutcome === FinalSignalOutcome.WAIT &&
+        belowThresholdWait.waitMissingConfirmation?.includes("Institutional weighted confirmation") === true,
+    `Repair 17.1b: Below-threshold weighted confirmation routes to WAIT (got ${belowThresholdWait.finalOutcome}), never INVALID_SETUP`
+);
+
+// 17.2 Optional 5m timing missing/stale tolerance vs fresh opposing 5m timing hold
+const f1Missing5m = evaluateCloudSymbol(f1.symbol, f1["15m"], f1["1h"], f1["4h"], f1["1d"], f1.fundingRate, f1.nowMs, false, null, "BINANCE_FUTURES", null);
+const stale5mCandles = generateSyntheticCandles(35, f1["15m"][0].close, -0.002, 5 * 60 * 1000, f1.nowMs - 60 * 60 * 1000);
+const f1Stale5m = evaluateCloudSymbol(f1.symbol, f1["15m"], f1["1h"], f1["4h"], f1["1d"], f1.fundingRate, f1.nowMs, false, null, "BINANCE_FUTURES", stale5mCandles);
+assert(
+    f1Missing5m.gates[0].passed &&
+        f1Missing5m.decision === "CONFIRMED_LONG" &&
+        f1Missing5m.optionalTimingNote !== null &&
+        f1Stale5m.gates[0].passed &&
+        f1Stale5m.decision === "CONFIRMED_LONG" &&
+        f1Stale5m.optionalTimingNote !== null,
+    "Repair 17.2a: Missing or stale optional 5m NEVER fails Gate 1 and sets non-blocking optionalTimingNote"
+);
+
+const opposingLive5m = generateSyntheticCandles(40, f1["15m"][f1["15m"].length - 1].close * 1.03, -0.004, 5 * 60 * 1000, f1.nowMs);
+const f1Opposing5m = evaluateCloudSymbol(f1.symbol, f1["15m"], f1["1h"], f1["4h"], f1["1d"], f1.fundingRate, f1.nowMs, false, null, "BINANCE_FUTURES", opposingLive5m);
+assert(
+    f1Opposing5m.gates[0].passed &&
+        f1Opposing5m.gates[2].passed === false &&
+        f1Opposing5m.decision === "NO_TRADE" &&
+        f1Opposing5m.optionalTimingNote === null,
+    "Repair 17.2b: Fresh live opposing 5m micro timing holds entry cleanly (Gate 1 passed, Gate 3 held)"
+);
+
+// 17.3 3-state Candlestick direction, completion state & opposing candle penalty
+const candleSeq = generateSyntheticCandles(18, 100.0, 0.001, 15 * 60 * 1000);
+const dojiBar: Candle = { ...candleSeq[15], open: 100.0, close: 100.01, high: 101.2, low: 98.8, volume: 1500, quoteVolume: 150000 };
+const dojiSeq = [...candleSeq.slice(0, 15), dojiBar, candleSeq[16], candleSeq[17]];
+const dojiVolSma = computeSma(dojiSeq.map(c => c.volume), 20);
+const dojiDetected = detectCandlestickPatterns(dojiSeq, 1.5, dojiVolSma, 15, undefined, true);
+const dojiPat = dojiDetected.find(p => p.kind === CandlestickPatternKind.DOJI);
+assert(
+    dojiPat !== undefined &&
+        dojiPat.direction === CandlestickDirection.NEUTRAL &&
+        dojiPat.patternState === CandlestickPatternState.FORMING_PATTERN &&
+        dojiPat.isBullish === false,
+    "Repair 17.3a: Standard DOJI classifies strictly as NEUTRAL direction and FORMING_PATTERN when provisional"
+);
+
+const opposingCandleScore = evaluateSetupScoring({
+    ...baseScoringInput,
+    patternReport: {
+        ...baseScoringInput.patternReport,
+        candlestickPatterns: [
+            {
+                kind: CandlestickPatternKind.BEARISH_ENGULFING,
+                isBullish: false,
+                barIndex: 59,
+                closedAtMillis: f1.nowMs,
+                contextZoneNote: "At Resistance",
+                volumeRatio: 1.6,
+                qualityScore: 82,
+                direction: CandlestickDirection.BEARISH,
+                patternState: CandlestickPatternState.CONFIRMED_PATTERN,
+                priorTrendAligned: true,
+                atKeyZone: true
+            }
+        ]
+    }
+});
+assert(
+    opposingCandleScore.scoreBreakdown.penalties.some(p => p.code === "OPPOSING_CANDLE_PATTERN"),
+    "Repair 17.3b: Confirmed opposing high-quality candlestick triggers OPPOSING_CANDLE_PATTERN penalty"
+);
+
+// 17.4 Adaptive MTF neutral exclusion (NEUTRAL TFs never inflate alignedCount)
+const neutralMtfCheck = evaluateAdaptiveMtf({
+    strategy: AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+    candidateIsShort: false,
+    entryTimeframe: "15m",
+    orderedTimeframes: ["1d", "4h", "1h", "15m"],
+    statusesByTimeframe: {
+        "1d": { trendBias: "NEUTRAL", marketStructure: MarketStructureState.RANGING, rsi14: 50, macdHist: 0, adx14: 15 },
+        "4h": { trendBias: "BULLISH", marketStructure: MarketStructureState.UPTREND_HH_HL, rsi14: 58, macdHist: 0.2, adx14: 26 },
+        "1h": { trendBias: "NEUTRAL", marketStructure: MarketStructureState.RANGING, rsi14: 51, macdHist: 0.01, adx14: 16 },
+        "15m": { trendBias: "BULLISH", marketStructure: MarketStructureState.UPTREND_HH_HL, rsi14: 60, macdHist: 0.15, adx14: 24 }
+    },
+    structuresByTimeframe: {},
+    liquidityByTimeframe: {},
+    lifecycleReport: r1.adaptiveReport!.lifecycleReport,
+    hasEntryTrigger: true
+});
+assert(
+    neutralMtfCheck.alignedCount === 2 &&
+        neutralMtfCheck.neutralCount === 2 &&
+        neutralMtfCheck.opposingCount === 0 &&
+        neutralMtfCheck.missingCount === 0,
+    `Repair 17.4: Adaptive MTF counts strictly 2 aligned and 2 neutral (aligned=${neutralMtfCheck.alignedCount}, neutral=${neutralMtfCheck.neutralCount})`
+);
+
+// 17.5 Signal lifecycle reversal superseding, cooldown bypass & pullback retention
+const oppositeBlocked = resolveCandidateTransition({
+    activeSignalId: "sig-long-1",
+    activeDirection: "CONFIRMED_LONG",
+    activeVersion: 1,
+    activeCooldownRemainingMs: 0,
+    candidateDirection: "CONFIRMED_SHORT",
+    isConfirmedStructuralReversal: false
+});
+const oppositeReversalSupersedes = resolveCandidateTransition({
+    activeSignalId: "sig-long-1",
+    activeDirection: "CONFIRMED_LONG",
+    activeVersion: 1,
+    activeCooldownRemainingMs: 120_000,
+    candidateDirection: "CONFIRMED_SHORT",
+    isConfirmedStructuralReversal: true
+});
+const sameSideCooldownWait = resolveCandidateTransition({
+    activeSignalId: null,
+    activeDirection: null,
+    activeVersion: 1,
+    activeCooldownRemainingMs: 120_000,
+    candidateDirection: "CONFIRMED_LONG",
+    isConfirmedStructuralReversal: false
+});
+const pullbackRetained = resolveCandidateTransition({
+    activeSignalId: "sig-long-1",
+    activeDirection: "CONFIRMED_LONG",
+    activeVersion: 2,
+    activeCooldownRemainingMs: 0,
+    candidateDirection: "NO_TRADE",
+    isConfirmedStructuralReversal: false
+});
+assert(
+    oppositeBlocked.lifecycleDecision === SignalLifecycleDecision.REJECTED &&
+        !oppositeBlocked.supersedeActiveSignal &&
+        oppositeReversalSupersedes.lifecycleDecision === SignalLifecycleDecision.CONFIRMED &&
+        oppositeReversalSupersedes.supersedeActiveSignal &&
+        oppositeReversalSupersedes.bypassCooldown &&
+        oppositeReversalSupersedes.nextVersion === 3 &&
+        oppositeReversalSupersedes.alertCategory === SignalAlertCategory.CONFIRMED_REVERSAL &&
+        sameSideCooldownWait.lifecycleDecision === SignalLifecycleDecision.WAIT &&
+        pullbackRetained.lifecycleDecision === SignalLifecycleDecision.CONFIRMED,
+    "Repair 17.5: Lifecycle blocks random flip, bypasses cooldown & supersedes opposing on confirmed structural reversal, and retains active signal on pullback"
+);
+
 console.log(`\n=== FINAL PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);
 if (failed > 0) process.exit(1);
+

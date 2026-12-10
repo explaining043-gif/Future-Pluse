@@ -57,6 +57,76 @@ enum class BybitEnvironment(
     }
 }
 
+enum class ExchangeOrderStatus(val label: String) {
+    REQUEST_ACCEPTED("REQUEST ACCEPTED"),
+    ORDER_OPEN("ORDER OPEN"),
+    PARTIALLY_FILLED("PARTIALLY FILLED"),
+    FULLY_FILLED("FULLY FILLED"),
+    CANCELLED("CANCELLED"),
+    REJECTED("REJECTED"),
+    UNKNOWN("UNKNOWN");
+
+    val isTerminalSuccess: Boolean
+        get() = this == FULLY_FILLED
+
+    val isTerminalFailure: Boolean
+        get() = this == CANCELLED || this == REJECTED
+
+    companion object {
+        fun fromBybitStatus(
+            rawOrderStatus: String?,
+            cumExecQty: Double?,
+            requestedQty: Double?
+        ): ExchangeOrderStatus {
+            val norm = rawOrderStatus?.trim()?.uppercase(Locale.US)?.replace("_", "") ?: ""
+            return when (norm) {
+                "FILLED" -> FULLY_FILLED
+                "PARTIALLYFILLED" -> PARTIALLY_FILLED
+                "PARTIALLYFILLEDCANCELED", "CANCELLED", "CANCELED", "DEACTIVATED" -> CANCELLED
+                "REJECTED" -> REJECTED
+                "NEW", "CREATED", "UNTRIGGERED" -> {
+                    val exec = cumExecQty ?: 0.0
+                    val req = requestedQty ?: 0.0
+                    when {
+                        req > 0.0 && exec >= req * 0.999 -> FULLY_FILLED
+                        exec > 0.0 -> PARTIALLY_FILLED
+                        else -> ORDER_OPEN
+                    }
+                }
+                else -> {
+                    val exec = cumExecQty ?: 0.0
+                    val req = requestedQty ?: 0.0
+                    when {
+                        req > 0.0 && exec >= req * 0.999 -> FULLY_FILLED
+                        exec > 0.0 -> PARTIALLY_FILLED
+                        else -> UNKNOWN
+                    }
+                }
+            }
+        }
+    }
+}
+
+data class BybitOrderVerificationReport(
+    val exchangeOrderStatus: ExchangeOrderStatus,
+    val environment: BybitEnvironment,
+    val symbol: String,
+    val side: String,
+    val positionIdx: Int,
+    val reduceOnly: Boolean,
+    val orderId: String?,
+    val orderLinkId: String,
+    val requestedQty: Double,
+    val formattedQty: String,
+    val formattedStopLoss: String?,
+    val formattedTakeProfit: String?,
+    val filledQty: Double,
+    val avgFillPrice: Double?,
+    val feeUsd: Double?,
+    val verifiedPosition: BybitPositionInfo?,
+    val diagnosticMessage: String
+)
+
 data class BybitOrderRequest(
     @Json(name = "category") val category: String = "linear",
     @Json(name = "symbol") val symbol: String,
@@ -65,10 +135,12 @@ data class BybitOrderRequest(
     @Json(name = "qty") val qty: String,
     @Json(name = "price") val price: String? = null,
     @Json(name = "timeInForce") val timeInForce: String = "GoodTillCancel",
+    @Json(name = "positionIdx") val positionIdx: Int = 0,
     @Json(name = "reduceOnly") val reduceOnly: Boolean = false,
     @Json(name = "closeOnTrigger") val closeOnTrigger: Boolean = false,
     @Json(name = "stopLoss") val stopLoss: String? = null,
-    @Json(name = "takeProfit") val takeProfit: String? = null
+    @Json(name = "takeProfit") val takeProfit: String? = null,
+    @Json(name = "orderLinkId") val orderLinkId: String? = null
 )
 
 data class BybitLeverageRequest(
@@ -83,6 +155,65 @@ data class BybitApiResponse<T>(
     @Json(name = "retMsg") val retMsg: String? = null,
     @Json(name = "result") val result: T? = null,
     @Json(name = "time") val time: Long? = null
+)
+
+data class BybitCreateOrderData(
+    @Json(name = "orderId") val orderId: String? = null,
+    @Json(name = "orderLinkId") val orderLinkId: String? = null
+)
+
+data class BybitOrderQueryResult(
+    @Json(name = "category") val category: String? = null,
+    @Json(name = "list") val list: List<BybitOrderRecord>? = null
+)
+
+data class BybitOrderRecord(
+    @Json(name = "orderId") val orderId: String? = null,
+    @Json(name = "orderLinkId") val orderLinkId: String? = null,
+    @Json(name = "symbol") val symbol: String? = null,
+    @Json(name = "orderStatus") val orderStatus: String? = null,
+    @Json(name = "qty") val qty: String? = null,
+    @Json(name = "cumExecQty") val cumExecQty: String? = null,
+    @Json(name = "avgPrice") val avgPrice: String? = null,
+    @Json(name = "cumExecFee") val cumExecFee: String? = null,
+    @Json(name = "rejectReason") val rejectReason: String? = null,
+    @Json(name = "positionIdx") val positionIdx: Int? = null
+)
+
+data class BybitExecutionQueryResult(
+    @Json(name = "category") val category: String? = null,
+    @Json(name = "list") val list: List<BybitExecutionRecord>? = null
+)
+
+data class BybitExecutionRecord(
+    @Json(name = "execId") val execId: String? = null,
+    @Json(name = "orderId") val orderId: String? = null,
+    @Json(name = "orderLinkId") val orderLinkId: String? = null,
+    @Json(name = "symbol") val symbol: String? = null,
+    @Json(name = "execQty") val execQty: String? = null,
+    @Json(name = "execPrice") val execPrice: String? = null,
+    @Json(name = "execFee") val execFee: String? = null
+)
+
+data class BybitMarketInstrumentsResult(
+    @Json(name = "category") val category: String? = null,
+    @Json(name = "list") val list: List<BybitMarketInstrumentItem>? = null
+)
+
+data class BybitMarketInstrumentItem(
+    @Json(name = "symbol") val symbol: String? = null,
+    @Json(name = "priceFilter") val priceFilter: BybitPriceFilterItem? = null,
+    @Json(name = "lotSizeFilter") val lotSizeFilter: BybitLotSizeFilterItem? = null
+)
+
+data class BybitPriceFilterItem(
+    @Json(name = "tickSize") val tickSize: String? = null
+)
+
+data class BybitLotSizeFilterItem(
+    @Json(name = "qtyStep") val qtyStep: String? = null,
+    @Json(name = "minOrderQty") val minOrderQty: String? = null,
+    @Json(name = "maxOrderQty") val maxOrderQty: String? = null
 )
 
 data class BybitApiKeyInfo(
@@ -124,7 +255,9 @@ data class BybitPositionInfo(
     @Json(name = "side") val side: String? = null,
     @Json(name = "size") val size: String? = null,
     @Json(name = "leverage") val leverage: String? = null,
-    @Json(name = "positionValue") val positionValue: String? = null
+    @Json(name = "positionValue") val positionValue: String? = null,
+    @Json(name = "positionIdx") val positionIdx: Int? = null,
+    @Json(name = "avgPrice") val avgPrice: String? = null
 )
 
 data class BybitDiagnosticReport(
@@ -152,6 +285,12 @@ interface BybitTradingApi {
         @Query("accountType") accountType: String = "UNIFIED"
     ): BybitApiResponse<BybitWalletBalanceResult>
 
+    @GET("v5/market/instruments-info")
+    suspend fun getInstrumentsInfo(
+        @Query("category") category: String = "linear",
+        @Query("symbol") symbol: String
+    ): BybitApiResponse<BybitMarketInstrumentsResult>
+
     @GET("v5/position/list")
     suspend fun getPositionList(
         @Query("category") category: String = "linear",
@@ -162,13 +301,40 @@ interface BybitTradingApi {
     suspend fun setLeverage(@Body request: BybitLeverageRequest): BybitApiResponse<Any>
 
     @POST("v5/order/create")
-    suspend fun createOrder(@Body request: BybitOrderRequest): BybitApiResponse<Any>
+    suspend fun createOrder(@Body request: BybitOrderRequest): BybitApiResponse<BybitCreateOrderData>
+
+    @GET("v5/order/realtime")
+    suspend fun getRealtimeOrders(
+        @Query("category") category: String = "linear",
+        @Query("symbol") symbol: String,
+        @Query("orderLinkId") orderLinkId: String? = null,
+        @Query("orderId") orderId: String? = null
+    ): BybitApiResponse<BybitOrderQueryResult>
+
+    @GET("v5/order/history")
+    suspend fun getOrderHistory(
+        @Query("category") category: String = "linear",
+        @Query("symbol") symbol: String,
+        @Query("orderLinkId") orderLinkId: String? = null,
+        @Query("orderId") orderId: String? = null,
+        @Query("limit") limit: Int = 20
+    ): BybitApiResponse<BybitOrderQueryResult>
+
+    @GET("v5/execution/list")
+    suspend fun getExecutionList(
+        @Query("category") category: String = "linear",
+        @Query("symbol") symbol: String,
+        @Query("orderId") orderId: String? = null,
+        @Query("orderLinkId") orderLinkId: String? = null,
+        @Query("limit") limit: Int = 20
+    ): BybitApiResponse<BybitExecutionQueryResult>
 }
 
 class BybitTradingApiClient(
     private val apiKey: String,
     private val apiSecret: String,
-    val environment: BybitEnvironment = BybitEnvironment.DEMO
+    val environment: BybitEnvironment = BybitEnvironment.DEMO,
+    private val injectedApiProvider: ((String, String, BybitEnvironment) -> BybitTradingApi)? = null
 ) {
     // Secondary constructor for backward compatibility with boolean flag
     constructor(apiKey: String, apiSecret: String, isTestnet: Boolean) : this(
@@ -205,12 +371,13 @@ class BybitTradingApiClient(
     }
 
     private val api: BybitTradingApi by lazy {
-        Retrofit.Builder()
-            .baseUrl(baseUrl)
-            .client(client)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
-            .build()
-            .create(BybitTradingApi::class.java)
+        injectedApiProvider?.invoke(apiKey.trim(), apiSecret.trim(), environment)
+            ?: Retrofit.Builder()
+                .baseUrl(baseUrl)
+                .client(client)
+                .addConverterFactory(MoshiConverterFactory.create(moshi))
+                .build()
+                .create(BybitTradingApi::class.java)
     }
 
     suspend fun testConnection(leverageToTest: Int = 10): Result<BybitDiagnosticReport> = runCatching {
@@ -340,56 +507,363 @@ class BybitTradingApiClient(
         )
     }
 
+    suspend fun fetchInstrumentRules(
+        symbol: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): com.example.model.InstrumentTradingRules {
+        val cleanSymbol = symbol.trim().uppercase(Locale.US)
+        val cacheKey = "${environment.code}:$cleanSymbol"
+        val cached = rulesCache[cacheKey]
+        if (cached != null && (nowMillis - cached.fetchedAtMillis) < 30L * 60L * 1000L) {
+            return cached
+        }
+        val fetched = retryOnTransient {
+            api.getInstrumentsInfo(category = "linear", symbol = cleanSymbol)
+        }.getOrNull()?.takeIf { it.retCode == 0 }?.result?.list?.firstOrNull()?.let { item ->
+            com.example.model.InstrumentTradingRules(
+                symbol = cleanSymbol,
+                tickSize = item.priceFilter?.tickSize?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.01,
+                qtyStep = item.lotSizeFilter?.qtyStep?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.001,
+                minOrderQty = item.lotSizeFilter?.minOrderQty?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.001,
+                maxOrderQty = item.lotSizeFilter?.maxOrderQty?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 100_000.0,
+                fetchedAtMillis = nowMillis
+            )
+        } ?: (cached ?: com.example.model.InstrumentTradingRules(symbol = cleanSymbol, fetchedAtMillis = nowMillis))
+
+        rulesCache[cacheKey] = fetched
+        return fetched
+    }
+
     suspend fun executeOrder(
         symbol: String,
         isLong: Boolean,
         qty: String,
         leverage: Int,
         stopLoss: Double?,
-        takeProfit: Double?
-    ): Result<String> = runCatching {
+        takeProfit: Double?,
+        reduceOnly: Boolean = false,
+        explicitPositionIdx: Int? = null,
+        orderLinkId: String? = null
+    ): Result<String> {
+        return executeOrderVerified(
+            symbol = symbol,
+            isLong = isLong,
+            qty = qty,
+            leverage = leverage,
+            stopLoss = stopLoss,
+            takeProfit = takeProfit,
+            reduceOnly = reduceOnly,
+            explicitPositionIdx = explicitPositionIdx,
+            orderLinkId = orderLinkId
+        ).mapCatching { report ->
+            if (report.exchangeOrderStatus.isTerminalFailure) {
+                throw RuntimeException(report.diagnosticMessage)
+            }
+            report.diagnosticMessage
+        }
+    }
+
+    suspend fun executeOrderVerified(
+        symbol: String,
+        isLong: Boolean,
+        qty: String,
+        leverage: Int,
+        stopLoss: Double?,
+        takeProfit: Double?,
+        reduceOnly: Boolean = false,
+        explicitPositionIdx: Int? = null,
+        orderLinkId: String? = null
+    ): Result<BybitOrderVerificationReport> = runCatching {
         val cleanKey = apiKey.trim()
         val cleanSecret = apiSecret.trim()
         if (cleanKey.isBlank() || cleanSecret.isBlank()) {
             throw IllegalArgumentException("Bybit API Key or Secret is missing.")
         }
 
-        // 1. Set Leverage
-        val levStr = leverage.toString()
-        val levRes = api.setLeverage(
-            BybitLeverageRequest(
-                symbol = symbol.trim().uppercase(Locale.US),
-                buyLeverage = levStr,
-                sellLeverage = levStr
+        val cleanSymbol = symbol.trim().uppercase(Locale.US)
+        val rawQty = qty.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            ?: throw IllegalArgumentException("Invalid order quantity '$qty' for $cleanSymbol.")
+
+        // 1. Fetch exchange precision rules (/v5/market/instruments-info) & format qty/SL/TP
+        val rules = fetchInstrumentRules(cleanSymbol)
+        val roundedQty = com.example.profitmanagement.ExchangePrecisionHelper.roundQtyDownToStep(rawQty, rules.qtyStep)
+        if (roundedQty < rules.minOrderQty) {
+            throw IllegalArgumentException(
+                "Order qty ${com.example.profitmanagement.ExchangePrecisionHelper.formatByStep(roundedQty, rules.qtyStep)} " +
+                    "is below Bybit minOrderQty (${com.example.profitmanagement.ExchangePrecisionHelper.formatByStep(rules.minOrderQty, rules.qtyStep)}) for $cleanSymbol."
             )
-        )
-        // 110043 = leverage not modified (already set to this value)
-        if (levRes.retCode != 0 && levRes.retCode != 110043) {
-            val diag = diagnoseBybitError(levRes.retCode, levRes.retMsg, environment)
-            throw RuntimeException("Bybit Set Leverage failed: $diag")
+        }
+        val formattedQty = com.example.profitmanagement.ExchangePrecisionHelper.formatByStep(roundedQty, rules.qtyStep)
+
+        // Note: price rounding respects SL vs TP direction if closing risk bounds; neutral HALF_UP or directional tick
+        val formattedSl = stopLoss?.takeIf { it.isFinite() && it > 0.0 }?.let { rawSl ->
+            val roundedSl = com.example.profitmanagement.ExchangePrecisionHelper.roundPriceToTick(
+                price = rawSl,
+                tickSize = rules.tickSize,
+                isShort = !isLong
+            )
+            com.example.profitmanagement.ExchangePrecisionHelper.formatByStep(roundedSl, rules.tickSize)
+        }
+        val formattedTp = takeProfit?.takeIf { it.isFinite() && it > 0.0 }?.let { rawTp ->
+            val roundedTp = com.example.profitmanagement.ExchangePrecisionHelper.roundPriceToTick(
+                price = rawTp,
+                tickSize = rules.tickSize,
+                isShort = null
+            )
+            com.example.profitmanagement.ExchangePrecisionHelper.formatByStep(roundedTp, rules.tickSize)
         }
 
-        // 2. Create Order
+        // 2. Query /v5/position/list before order submit to detect One-Way (0) vs Hedge Mode (1 Long / 2 Short)
+        val prePositions = retryOnTransient {
+            api.getPositionList(category = "linear", symbol = cleanSymbol)
+        }.getOrNull()?.takeIf { it.retCode == 0 }?.result?.list.orEmpty()
+
+        val resolvedPositionIdx = explicitPositionIdx ?: resolvePositionIdx(
+            positions = prePositions,
+            isLongSideForPosition = if (reduceOnly) !isLong else isLong
+        )
+
+        // 3. Set Leverage (skip if reduceOnly closing order)
+        if (!reduceOnly && leverage > 0) {
+            val levStr = leverage.toString()
+            val levRes = retryOnTransient {
+                api.setLeverage(
+                    BybitLeverageRequest(
+                        symbol = cleanSymbol,
+                        buyLeverage = levStr,
+                        sellLeverage = levStr
+                    )
+                )
+            }.getOrElse { err ->
+                throw RuntimeException("Bybit Set Leverage failed for $cleanSymbol: ${err.message}", err)
+            }
+            if (levRes.retCode != 0 && levRes.retCode != 110043) {
+                val diag = diagnoseBybitError(levRes.retCode, levRes.retMsg, environment)
+                throw RuntimeException("Bybit Set Leverage failed: $diag")
+            }
+        }
+
+        // 4. Submit order with unique idempotent orderLinkId (<= 36 chars)
         val side = if (isLong) "Buy" else "Sell"
-        val orderRes = api.createOrder(
-            BybitOrderRequest(
-                symbol = symbol.trim().uppercase(Locale.US),
-                side = side,
-                orderType = "Market",
-                qty = qty,
-                stopLoss = stopLoss?.takeIf { it > 0 }?.let { "%.4f".format(Locale.US, it) },
-                takeProfit = takeProfit?.takeIf { it > 0 }?.let { "%.4f".format(Locale.US, it) }
-            )
-        )
-        if (orderRes.retCode != 0) {
-            val diag = diagnoseBybitError(orderRes.retCode, orderRes.retMsg, environment)
-            throw RuntimeException("Bybit Create Order failed: $diag")
+        val linkId = (orderLinkId?.trim()?.takeIf { it.isNotBlank() }
+            ?: generateOrderLinkId(cleanSymbol, side)).take(36)
+
+        val existing = findOrderRecord(cleanSymbol, linkId, null)
+        val acceptedOrderId: String?
+        if (existing != null) {
+            acceptedOrderId = existing.orderId
+        } else {
+            val createRes = retryOnTransient {
+                api.createOrder(
+                    BybitOrderRequest(
+                        symbol = cleanSymbol,
+                        side = side,
+                        orderType = "Market",
+                        qty = formattedQty,
+                        positionIdx = resolvedPositionIdx,
+                        reduceOnly = reduceOnly,
+                        closeOnTrigger = false,
+                        stopLoss = formattedSl,
+                        takeProfit = formattedTp,
+                        orderLinkId = linkId
+                    )
+                )
+            }.getOrElse { err ->
+                // Check by orderLinkId whether the order actually landed on Bybit before timeout/transient error
+                val recovered = findOrderRecord(cleanSymbol, linkId, null)
+                    ?: throw RuntimeException("Bybit Create Order failed for $cleanSymbol: ${err.message}", err)
+                BybitApiResponse(
+                    retCode = 0,
+                    retMsg = "OK",
+                    result = BybitCreateOrderData(recovered.orderId, recovered.orderLinkId)
+                )
+            }
+
+            if (createRes.retCode != 0) {
+                val diag = diagnoseBybitError(createRes.retCode, createRes.retMsg, environment)
+                throw RuntimeException("Bybit Create Order failed: $diag")
+            }
+            acceptedOrderId = createRes.result?.orderId
         }
 
-        "Order successfully placed on ${environment.displayName}: $side $qty $symbol (SL: $stopLoss, TP: $takeProfit)"
+        // 5. Post-submit verification: never treat retCode == 0 alone as filled!
+        var verifiedOrder: BybitOrderRecord? = null
+        for (attempt in 0..2) {
+            verifiedOrder = findOrderRecord(cleanSymbol, linkId, acceptedOrderId)
+            val mappedStatus = ExchangeOrderStatus.fromBybitStatus(
+                rawOrderStatus = verifiedOrder?.orderStatus,
+                cumExecQty = verifiedOrder?.cumExecQty?.toDoubleOrNull(),
+                requestedQty = roundedQty
+            )
+            if (mappedStatus == ExchangeOrderStatus.FULLY_FILLED || mappedStatus.isTerminalFailure) {
+                break
+            }
+            if (attempt < 2) kotlinx.coroutines.delay(250L)
+        }
+
+        val execRes = runCatching {
+            retryOnTransient {
+                api.getExecutionList(
+                    category = "linear",
+                    symbol = cleanSymbol,
+                    orderId = verifiedOrder?.orderId ?: acceptedOrderId,
+                    orderLinkId = linkId
+                )
+            }.getOrNull()
+        }.getOrNull()
+        val matchingExecs = execRes?.takeIf { it.retCode == 0 }?.result?.list.orEmpty()
+            .filter {
+                (it.orderLinkId != null && it.orderLinkId == linkId) ||
+                    ((verifiedOrder?.orderId ?: acceptedOrderId) != null && it.orderId == (verifiedOrder?.orderId ?: acceptedOrderId))
+            }
+
+        val execListQty = matchingExecs.sumOf { it.execQty?.toDoubleOrNull() ?: 0.0 }
+        val execListNotional = matchingExecs.sumOf {
+            val q = it.execQty?.toDoubleOrNull() ?: 0.0
+            val p = it.execPrice?.toDoubleOrNull() ?: 0.0
+            q * p
+        }
+        val execListAvgPrice = if (execListQty > 0.0) execListNotional / execListQty else null
+        val execListFee = matchingExecs.sumOf { it.execFee?.toDoubleOrNull() ?: 0.0 }
+            .takeIf { matchingExecs.isNotEmpty() }
+
+        val orderQtyFilled = verifiedOrder?.cumExecQty?.toDoubleOrNull()
+        val effectiveFilledQty = maxOf(orderQtyFilled ?: 0.0, execListQty)
+        val effectiveAvgPrice = verifiedOrder?.avgPrice?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: execListAvgPrice
+        val effectiveFee = verifiedOrder?.cumExecFee?.toDoubleOrNull() ?: execListFee
+
+        val rawStatusStatus = ExchangeOrderStatus.fromBybitStatus(
+            rawOrderStatus = verifiedOrder?.orderStatus,
+            cumExecQty = effectiveFilledQty,
+            requestedQty = roundedQty
+        )
+        val finalStatus = when {
+            rawStatusStatus != ExchangeOrderStatus.UNKNOWN -> rawStatusStatus
+            effectiveFilledQty >= roundedQty * 0.999 -> ExchangeOrderStatus.FULLY_FILLED
+            effectiveFilledQty > 0.0 -> ExchangeOrderStatus.PARTIALLY_FILLED
+            acceptedOrderId != null -> ExchangeOrderStatus.REQUEST_ACCEPTED
+            else -> ExchangeOrderStatus.REQUEST_ACCEPTED
+        }
+
+        val postPositions = retryOnTransient {
+            api.getPositionList(category = "linear", symbol = cleanSymbol)
+        }.getOrNull()?.takeIf { it.retCode == 0 }?.result?.list.orEmpty()
+        val verifiedPos = postPositions.firstOrNull {
+            it.symbol.equals(cleanSymbol, ignoreCase = true) &&
+                (it.positionIdx == null || it.positionIdx == resolvedPositionIdx) &&
+                (it.size?.toDoubleOrNull() ?: 0.0) > 0.0
+        } ?: postPositions.firstOrNull { it.symbol.equals(cleanSymbol, ignoreCase = true) }
+
+        val finalOrderId = verifiedOrder?.orderId ?: acceptedOrderId
+        val msg = when (finalStatus) {
+            ExchangeOrderStatus.FULLY_FILLED ->
+                "Order FULLY FILLED on ${environment.displayName}: $side $formattedQty $cleanSymbol" +
+                    (effectiveAvgPrice?.let { " @ ${com.example.profitmanagement.ExchangePrecisionHelper.formatByStep(it, rules.tickSize)}" } ?: "") +
+                    " (orderId=$finalOrderId, idx=$resolvedPositionIdx)"
+            ExchangeOrderStatus.PARTIALLY_FILLED ->
+                "Order PARTIALLY FILLED on ${environment.displayName}: $effectiveFilledQty/$formattedQty $cleanSymbol (orderId=$finalOrderId)"
+            ExchangeOrderStatus.ORDER_OPEN, ExchangeOrderStatus.REQUEST_ACCEPTED ->
+                "Order ${finalStatus.label} (awaiting fill) on ${environment.displayName}: $side $formattedQty $cleanSymbol (orderId=$finalOrderId)"
+            ExchangeOrderStatus.REJECTED, ExchangeOrderStatus.CANCELLED ->
+                "Exchange ${finalStatus.label} order $finalOrderId for $cleanSymbol: ${verifiedOrder?.rejectReason ?: "No fill"}"
+            ExchangeOrderStatus.UNKNOWN ->
+                "Order submitted (status UNKNOWN) on ${environment.displayName}: $side $formattedQty $cleanSymbol (orderId=$finalOrderId)"
+        }
+
+        BybitOrderVerificationReport(
+            exchangeOrderStatus = finalStatus,
+            environment = environment,
+            symbol = cleanSymbol,
+            side = side,
+            positionIdx = resolvedPositionIdx,
+            reduceOnly = reduceOnly,
+            orderId = finalOrderId,
+            orderLinkId = linkId,
+            requestedQty = roundedQty,
+            formattedQty = formattedQty,
+            formattedStopLoss = formattedSl,
+            formattedTakeProfit = formattedTp,
+            filledQty = effectiveFilledQty,
+            avgFillPrice = effectiveAvgPrice,
+            feeUsd = effectiveFee,
+            verifiedPosition = verifiedPos,
+            diagnosticMessage = msg
+        )
+    }
+
+    private suspend fun findOrderRecord(
+        symbol: String,
+        orderLinkId: String,
+        orderId: String?
+    ): BybitOrderRecord? {
+        val rt = runCatching {
+            retryOnTransient {
+                api.getRealtimeOrders(category = "linear", symbol = symbol, orderLinkId = orderLinkId, orderId = orderId)
+            }.getOrNull()
+        }.getOrNull()
+        val rtMatch = rt?.takeIf { it.retCode == 0 }?.result?.list?.firstOrNull()
+        if (rtMatch != null) return rtMatch
+
+        val hist = runCatching {
+            retryOnTransient {
+                api.getOrderHistory(category = "linear", symbol = symbol, orderLinkId = orderLinkId, orderId = orderId)
+            }.getOrNull()
+        }.getOrNull()
+        return hist?.takeIf { it.retCode == 0 }?.result?.list?.firstOrNull()
+    }
+
+    private suspend fun <T> retryOnTransient(
+        maxAttempts: Int = 3,
+        block: suspend () -> BybitApiResponse<T>
+    ): Result<BybitApiResponse<T>> {
+        var lastErr: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                val res = block()
+                if (res.retCode == 10006 && attempt < maxAttempts) {
+                    kotlinx.coroutines.delay(350L * attempt)
+                    continue
+                }
+                return Result.success(res)
+            } catch (httpErr: retrofit2.HttpException) {
+                lastErr = httpErr
+                if ((httpErr.code() == 429 || httpErr.code() >= 500) && attempt < maxAttempts) {
+                    kotlinx.coroutines.delay(400L * attempt)
+                    continue
+                }
+                return Result.failure(httpErr)
+            } catch (t: Throwable) {
+                lastErr = t
+                if (attempt < maxAttempts) {
+                    kotlinx.coroutines.delay(300L * attempt)
+                }
+            }
+        }
+        return Result.failure(lastErr ?: RuntimeException("Bybit API request failed"))
     }
 
     companion object {
+        private val rulesCache = java.util.concurrent.ConcurrentHashMap<String, com.example.model.InstrumentTradingRules>()
+
+        internal fun resolvePositionIdx(
+            positions: List<BybitPositionInfo>,
+            isLongSideForPosition: Boolean
+        ): Int {
+            val isHedgeMode = positions.any { (it.positionIdx ?: 0) in 1..2 } || positions.size >= 2
+            return if (isHedgeMode) {
+                if (isLongSideForPosition) 1 else 2
+            } else {
+                0
+            }
+        }
+
+        internal fun generateOrderLinkId(symbol: String, side: String): String {
+            val symPart = symbol.trim().uppercase(Locale.US).take(10)
+            val sidePart = if (side.equals("Buy", ignoreCase = true)) "B" else "S"
+            val randPart = java.util.UUID.randomUUID().toString().replace("-", "").take(18)
+            return "fp_${symPart}_${sidePart}_${randPart}".take(36)
+        }
+
         fun diagnoseBybitError(retCode: Int, retMsg: String?, env: BybitEnvironment): String {
             return when (retCode) {
                 10003 -> "Error [10003] API key is invalid on ${env.displayName} (${env.baseUrl}). " +
@@ -406,6 +880,8 @@ class BybitTradingApiClient(
 
                 10005 -> "Error [10005] Permission denied. This API key does not have required permissions. " +
                         "In Bybit API management, verify that Contract/Derivatives trading permissions ('Orders' and 'Positions') are enabled."
+
+                10006 -> "Error [10006] Bybit API rate limit exceeded. Automatic backoff retry was applied; please retry shortly if persistent."
 
                 10010 -> "Error [10010] IP not bound. Your Bybit API key has an IP whitelist restriction configured on Bybit " +
                         "that excludes your current mobile/WiFi IP. In Bybit API settings, choose 'No IP restriction' or add your current IP."

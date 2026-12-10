@@ -281,12 +281,16 @@ object AdaptiveStrategySelector {
         val mainBiasBear = mainStatus?.trend?.isBearish == true
 
         val bullRevEvidence = lifecycleReport.reversalDirection == ReversalDirection.BULLISH_REVERSAL ||
-            entryPa.candlePattern.isBullish ||
+            (!entryPa.candlePattern.isNeutral &&
+                entryPa.candlePatternDirection == com.example.model.CandlestickDirection.BULLISH &&
+                entryPa.candlePatternState == com.example.model.CandlestickPatternState.CONFIRMED_PATTERN) ||
             liquidity.latestSweep?.isBullishReclaim == true ||
             failedBreakout?.hasActiveBearTrap == true ||
             momentumReport.rsiDivergence.contains("Bull", ignoreCase = true)
         val bearRevEvidence = lifecycleReport.reversalDirection == ReversalDirection.BEARISH_REVERSAL ||
-            entryPa.candlePattern.isBearish ||
+            (!entryPa.candlePattern.isNeutral &&
+                entryPa.candlePatternDirection == com.example.model.CandlestickDirection.BEARISH &&
+                entryPa.candlePatternState == com.example.model.CandlestickPatternState.CONFIRMED_PATTERN) ||
             (liquidity.latestSweep != null && !liquidity.latestSweep.isBullishReclaim) ||
             failedBreakout?.hasActiveBullTrap == true ||
             momentumReport.rsiDivergence.contains("Bear", ignoreCase = true)

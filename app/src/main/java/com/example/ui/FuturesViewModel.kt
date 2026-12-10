@@ -282,14 +282,18 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private var activeAiJob: Job? = null
     private var inFlightAiKey: String? = null
 
-    // Strictly Isolated AI-Guided Profit Management (MODE A: Read-Only)
+    // Strictly Isolated Adaptive AI Profit Management (User-Confirmed Execution)
     private val profitGuidanceStore = ProfitGuidanceStore(application)
     private val profitGuidanceSupabaseRepo = ProfitGuidanceSupabaseRepository(application)
     private val profitGuidanceCoordinator = TradeGuidanceCoordinator()
     private val _profitGuidanceSnapshot = MutableStateFlow(ProfitGuidancePersistedSnapshot())
     val profitGuidanceSnapshot: StateFlow<ProfitGuidancePersistedSnapshot> = _profitGuidanceSnapshot.asStateFlow()
+    private val _profitGuidanceChartAnalyses = MutableStateFlow<Map<String, ChartAnalysis>>(emptyMap())
+    val profitGuidanceChartAnalyses: StateFlow<Map<String, ChartAnalysis>> = _profitGuidanceChartAnalyses.asStateFlow()
     private val _isProfitGuidanceRefreshing = MutableStateFlow(false)
     val isProfitGuidanceRefreshing: StateFlow<Boolean> = _isProfitGuidanceRefreshing.asStateFlow()
+    private val _isProfitActionExecuting = MutableStateFlow(false)
+    val isProfitActionExecuting: StateFlow<Boolean> = _isProfitActionExecuting.asStateFlow()
     private val _profitGuidanceError = MutableStateFlow<String?>(null)
     val profitGuidanceError: StateFlow<String?> = _profitGuidanceError.asStateFlow()
 
@@ -298,6 +302,10 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private var activeScannerJob: Job? = null
     private var autoLoopJob: Job? = null
     private var activeBacktestJob: Job? = null
+    @Volatile
+    private var chartRequestSeq: Long = 0L
+    @Volatile
+    private var aiRequestSeq: Long = 0L
 
     init {
         SignalNotificationHelper.ensureChannels(appContext)
@@ -647,27 +655,43 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         forceFuturesProbe: Boolean = showLoading
     ) {
         activeChartJob?.cancel()
+        val mySeq = ++chartRequestSeq
+        val cfgSnapshot = _config.value
+        val targetSymbol = cfgSnapshot.selectedSymbol.trim().uppercase()
+        val targetTf = cfgSnapshot.timeframe
         activeChartJob = viewModelScope.launch {
-            val cfg = _config.value
-            streamClient.setActiveChartStream(cfg.selectedSymbol, cfg.timeframe)
+            streamClient.setActiveChartStream(targetSymbol, targetTf)
             if (showLoading) {
                 _chartState.value = ChartUiState.Loading
             }
             try {
                 val analysis = repository.analyzeSymbol(
-                    symbol = cfg.selectedSymbol,
-                    timeframe = cfg.timeframe,
-                    config = cfg,
+                    symbol = targetSymbol,
+                    timeframe = targetTf,
+                    config = cfgSnapshot,
                     includeMicrostructure = true,
                     forceFuturesProbe = forceFuturesProbe
                 )
+                val activeCfg = _config.value
+                val stillCurrent = isActive &&
+                    mySeq == chartRequestSeq &&
+                    activeCfg.selectedSymbol.trim().equals(targetSymbol, ignoreCase = true) &&
+                    activeCfg.timeframe == targetTf
+                if (!stillCurrent) {
+                    return@launch
+                }
                 _chartState.value = ChartUiState.Success(analysis)
                 evaluateSignalsAndNotify(listOf(analysis))
                 triggerGeminiAnalysisIfNeeded(analysis, forceRefresh = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (_chartState.value !is ChartUiState.Success || showLoading) {
+                val activeCfg = _config.value
+                val stillCurrent = isActive &&
+                    mySeq == chartRequestSeq &&
+                    activeCfg.selectedSymbol.trim().equals(targetSymbol, ignoreCase = true) &&
+                    activeCfg.timeframe == targetTf
+                if (stillCurrent && (_chartState.value !is ChartUiState.Success || showLoading)) {
                     _chartState.value = ChartUiState.Error(
                         e.localizedMessage ?: "Unable to fetch live Binance market feed."
                     )
@@ -678,6 +702,12 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     fun analyzeActiveChartWithGeminiAi(forceRefresh: Boolean = true) {
         val analysis = (_chartState.value as? ChartUiState.Success)?.analysis ?: return
+        val activeCfg = _config.value
+        if (!analysis.symbol.trim().equals(activeCfg.selectedSymbol.trim(), ignoreCase = true) ||
+            analysis.timeframe != activeCfg.timeframe
+        ) {
+            return
+        }
         triggerGeminiAnalysisIfNeeded(analysis, forceRefresh = forceRefresh)
     }
 
@@ -685,10 +715,22 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         analysis: ChartAnalysis,
         forceRefresh: Boolean
     ) {
-        val key = "${analysis.symbol.trim().uppercase()}_${analysis.timeframe.code}_${analysis.confirmedClosedCandleTimeMillis}"
+        val targetSymbol = analysis.symbol.trim().uppercase()
+        val targetTf = analysis.timeframe
+        val activeCfg = _config.value
+        if (!activeCfg.selectedSymbol.trim().equals(targetSymbol, ignoreCase = true) ||
+            activeCfg.timeframe != targetTf
+        ) {
+            return
+        }
+        val key = "${targetSymbol}_${targetTf.code}_${analysis.confirmedClosedCandleTimeMillis}"
         if (!forceRefresh) {
             geminiAiCache[key]?.let { cached ->
-                _geminiAiState.value = GeminiAiUiState.Success(cached)
+                if (_config.value.selectedSymbol.trim().equals(targetSymbol, ignoreCase = true) &&
+                    _config.value.timeframe == targetTf
+                ) {
+                    _geminiAiState.value = GeminiAiUiState.Success(cached)
+                }
                 return
             }
             if (inFlightAiKey == key && activeAiJob?.isActive == true) {
@@ -697,39 +739,55 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         }
 
         activeAiJob?.cancel()
+        val myAiSeq = ++aiRequestSeq
         inFlightAiKey = key
+        fun isAiContextCurrent(): Boolean {
+            val latestCfg = _config.value
+            return myAiSeq == aiRequestSeq &&
+                latestCfg.selectedSymbol.trim().equals(targetSymbol, ignoreCase = true) &&
+                latestCfg.timeframe == targetTf
+        }
         activeAiJob = viewModelScope.launch {
-            _geminiAiState.value = GeminiAiUiState.Loading(analysis.symbol, analysis.timeframe)
+            if (!isAiContextCurrent()) return@launch
+            _geminiAiState.value = GeminiAiUiState.Loading(targetSymbol, targetTf)
             try {
                 val briefing = geminiAiClient.analyzeChart(analysis) { charsReceived ->
-                    _geminiAiState.value = GeminiAiUiState.Streaming(
-                        symbol = analysis.symbol,
-                        timeframe = analysis.timeframe,
-                        charsReceived = charsReceived
-                    )
+                    if (isAiContextCurrent()) {
+                        _geminiAiState.value = GeminiAiUiState.Streaming(
+                            symbol = targetSymbol,
+                            timeframe = targetTf,
+                            charsReceived = charsReceived
+                        )
+                    }
                 }
                 if (geminiAiCache.size >= 24) {
                     val oldestKey = geminiAiCache.entries.firstOrNull()?.key
                     if (oldestKey != null) geminiAiCache.remove(oldestKey)
                 }
                 geminiAiCache[key] = briefing
-                _geminiAiState.value = GeminiAiUiState.Success(briefing)
+                if (isActive && isAiContextCurrent()) {
+                    _geminiAiState.value = GeminiAiUiState.Success(briefing)
+                }
             } catch (e: TimeoutCancellationException) {
-                Log.w("FuturesViewModel", "Gemini AI timed out for ${analysis.symbol}; using Adaptive Intelligence fallback.", e)
+                Log.w("FuturesViewModel", "Gemini AI timed out for $targetSymbol; using Adaptive Intelligence fallback.", e)
                 val fallback = geminiAiClient.generateLocalFallbackBriefing(analysis, e)
                 geminiAiCache[key] = fallback
-                _geminiAiState.value = GeminiAiUiState.Success(fallback)
+                if (isActive && isAiContextCurrent()) {
+                    _geminiAiState.value = GeminiAiUiState.Success(fallback)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(
                     "FuturesViewModel",
-                    "Gemini AI unavailable for ${analysis.symbol} (${GeminiInstitutionalAiClient.collectCauseChainMessages(e)}); using Adaptive Intelligence fallback.",
+                    "Gemini AI unavailable for $targetSymbol (${GeminiInstitutionalAiClient.collectCauseChainMessages(e)}); using Adaptive Intelligence fallback.",
                     e
                 )
                 val fallback = geminiAiClient.generateLocalFallbackBriefing(analysis, e)
                 geminiAiCache[key] = fallback
-                _geminiAiState.value = GeminiAiUiState.Success(fallback)
+                if (isActive && isAiContextCurrent()) {
+                    _geminiAiState.value = GeminiAiUiState.Success(fallback)
+                }
             } finally {
                 if (inFlightAiKey == key) {
                     inFlightAiKey = null
@@ -809,12 +867,82 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 )
                 _profitGuidanceSnapshot.value = result.updatedSnapshot
                 _profitGuidanceError.value = result.updatedSnapshot.lastExchangeError
+                val analysesMap = mutableMapOf<String, ChartAnalysis>()
+                result.updatedSnapshot.activePositions.forEach { pos ->
+                    profitGuidanceCoordinator.latestChartAnalysisForSymbol(pos.symbol)?.let { analysis ->
+                        analysesMap[pos.symbol] = analysis
+                    }
+                }
+                _profitGuidanceChartAnalyses.value = analysesMap
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _profitGuidanceError.value = e.localizedMessage ?: "Unable to sync Bybit positions"
             } finally {
                 _isProfitGuidanceRefreshing.value = false
+            }
+        }
+    }
+
+    fun confirmProfitAction(confirmationId: String) {
+        if (_isProfitActionExecuting.value) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _isProfitActionExecuting.value = true
+            _profitGuidanceError.value = null
+            try {
+                val cfg = prefsStore.getConfigSnapshot()
+                val auth = authRepo.authStateFlow.first()
+                val token = authRepo.getValidAccessToken()
+                val outcomeResult = profitGuidanceCoordinator.confirmAction(
+                    context = appContext,
+                    store = profitGuidanceStore,
+                    config = cfg,
+                    confirmationId = confirmationId,
+                    supabaseRepo = profitGuidanceSupabaseRepo,
+                    supabaseUserId = auth.userId,
+                    supabaseAccessToken = token
+                )
+                _profitGuidanceSnapshot.value = profitGuidanceStore.getSnapshot()
+                outcomeResult.onFailure { err ->
+                    _profitGuidanceError.value = err.localizedMessage ?: "Unable to execute confirmed Bybit action"
+                }
+                outcomeResult.onSuccess { outcome ->
+                    if (outcome.auditRecord.status != com.example.model.ProfitConfirmationStatus.EXECUTED_VERIFIED) {
+                        _profitGuidanceError.value = outcome.auditRecord.failureReason
+                            ?: outcome.updatedConfirmation.resolutionNote
+                            ?: "Bybit action not executed (${outcome.auditRecord.status.label})"
+                    } else {
+                        // Immediately re-evaluate updated position state & runner metrics
+                        refreshProfitGuidance(forceMarketRefresh = false)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _profitGuidanceError.value = e.localizedMessage ?: "Error confirming Bybit action"
+            } finally {
+                _isProfitActionExecuting.value = false
+            }
+        }
+    }
+
+    fun rejectProfitAction(confirmationId: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val auth = authRepo.authStateFlow.first()
+                val token = authRepo.getValidAccessToken()
+                val updated = profitGuidanceCoordinator.rejectAction(
+                    store = profitGuidanceStore,
+                    confirmationId = confirmationId,
+                    supabaseRepo = profitGuidanceSupabaseRepo,
+                    supabaseUserId = auth.userId,
+                    supabaseAccessToken = token
+                )
+                _profitGuidanceSnapshot.value = updated
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _profitGuidanceError.value = e.localizedMessage ?: "Unable to reject recommendation"
             }
         }
     }
@@ -1267,7 +1395,29 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     fun selectSymbol(symbol: String, timeframe: Timeframe? = null, cloudSignalId: String? = null) {
         val clean = symbol.trim().uppercase()
         if (clean.isBlank()) return
+        val nextTf = timeframe ?: _config.value.timeframe
+
+        // Cancel stale symbol/AI/backtest jobs immediately and clear active cards before switching context
+        chartRequestSeq++
+        aiRequestSeq++
+        activeChartJob?.cancel()
+        activeAiJob?.cancel()
+        activeBacktestJob?.cancel()
+        inFlightAiKey = null
+        _backtestState.value = BacktestUiState.Idle
         _selectedCloudSignalId.value = cloudSignalId
+        _config.update { cfg ->
+            val updatedWatchlist = if (clean in cfg.watchlist) cfg.watchlist else cfg.watchlist + clean
+            cfg.copy(
+                selectedSymbol = clean,
+                timeframe = nextTf,
+                watchlist = updatedWatchlist
+            )
+        }
+        _chartState.value = ChartUiState.Loading
+        _geminiAiState.value = GeminiAiUiState.Loading(clean, nextTf)
+        _secondsUntilNextRefresh.value = _config.value.scanIntervalSeconds
+
         viewModelScope.launch {
             prefsStore.updateConfig { cfg ->
                 val updatedWatchlist = if (clean in cfg.watchlist) cfg.watchlist else cfg.watchlist + clean
@@ -1277,26 +1427,34 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     watchlist = updatedWatchlist
                 )
             }
-            _config.update { cfg ->
-                val updatedWatchlist = if (clean in cfg.watchlist) cfg.watchlist else cfg.watchlist + clean
-                cfg.copy(
-                    selectedSymbol = clean,
-                    timeframe = timeframe ?: cfg.timeframe,
-                    watchlist = updatedWatchlist
-                )
+            if (_config.value.selectedSymbol.trim().equals(clean, ignoreCase = true) &&
+                _config.value.timeframe == nextTf
+            ) {
+                refreshActiveChart(showLoading = true)
             }
-            _secondsUntilNextRefresh.value = _config.value.scanIntervalSeconds
-            refreshActiveChart(showLoading = true)
         }
     }
 
     fun selectTimeframe(timeframe: Timeframe) {
+        val activeSymbol = _config.value.selectedSymbol.trim().uppercase()
+        chartRequestSeq++
+        aiRequestSeq++
+        activeChartJob?.cancel()
+        activeAiJob?.cancel()
+        inFlightAiKey = null
+        _config.update { it.copy(timeframe = timeframe) }
+        _chartState.value = ChartUiState.Loading
+        _geminiAiState.value = GeminiAiUiState.Loading(activeSymbol, timeframe)
+        _secondsUntilNextRefresh.value = _config.value.scanIntervalSeconds
+
         viewModelScope.launch {
             prefsStore.updateConfig { it.copy(timeframe = timeframe) }
-            _config.update { it.copy(timeframe = timeframe) }
-            _secondsUntilNextRefresh.value = _config.value.scanIntervalSeconds
-            refreshActiveChart(showLoading = true)
-            scanCurrentUniverse()
+            if (_config.value.selectedSymbol.trim().equals(activeSymbol, ignoreCase = true) &&
+                _config.value.timeframe == timeframe
+            ) {
+                refreshActiveChart(showLoading = true)
+                scanCurrentUniverse()
+            }
         }
     }
 

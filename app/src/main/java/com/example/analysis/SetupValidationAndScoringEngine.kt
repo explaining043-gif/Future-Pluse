@@ -6,6 +6,8 @@ import com.example.model.BotConfig
 import com.example.model.BreakoutDirection
 import com.example.model.Candle
 import com.example.model.CandlePatternType
+import com.example.model.CandlestickDirection
+import com.example.model.CandlestickPatternState
 import com.example.model.CategoryScore
 import com.example.model.ElliottWaveAnalysis
 import com.example.model.EntryTriggerType
@@ -210,9 +212,15 @@ object SetupValidationAndScoringEngine {
         val opposingTrapBlocked = (!candidateIsShort && failedBreakout?.hasActiveBullTrap == true) ||
             (candidateIsShort && failedBreakout?.hasActiveBearTrap == true) ||
             trendReversal?.invalidationTriggered == true
+        val structuralConflictsOnly = confirmationConflicts.filter {
+            !it.startsWith("Multi-Timeframe") && !it.startsWith("Institutional weighted confirmation")
+        }
+        val weightedThresholdFailed = confirmationConflicts.any {
+            it.startsWith("Institutional weighted confirmation")
+        }
         val noContradiction = !obstacleReject &&
             !opposingTrapBlocked &&
-            confirmationConflicts.none { !it.startsWith("Multi-Timeframe") }
+            structuralConflictsOnly.isEmpty()
 
         val setupCriteria = listOf(
             SetupCriterionResult(1, "Market Regime & Strategy Suitability", regimePermits,
@@ -276,6 +284,12 @@ object SetupValidationAndScoringEngine {
         )
 
         val rawScore = categories.sumOf { it.score }.coerceIn(0, 100)
+        val hasOpposingConfirmedCandle = patternReport.candlestickPatterns.any {
+            val opposingDir = if (!candidateIsShort) CandlestickDirection.BEARISH else CandlestickDirection.BULLISH
+            it.direction == opposingDir &&
+                it.patternState == CandlestickPatternState.CONFIRMED_PATTERN &&
+                it.qualityScore >= 70
+        }
         val basePenalties = buildPenalties(
             candidateIsShort = candidateIsShort,
             momentumReport = momentumReport,
@@ -283,7 +297,8 @@ object SetupValidationAndScoringEngine {
             smartEntryTiming = smartEntryTiming,
             openInterest = openInterest,
             failedBreakout = failedBreakout,
-            hasPattern = patternReport.primaryConfirmedPattern != null
+            hasPattern = patternReport.primaryConfirmedPattern != null,
+            hasOpposingCandle = hasOpposingConfirmedCandle
         )
         val penalties = if (rawWaveAdj < 0 && elliottWave != null) {
             basePenalties + ScorePenalty(
@@ -329,7 +344,7 @@ object SetupValidationAndScoringEngine {
                 elliottWave?.signalImpact?.waveBlocksSignal == true ||
                 (!candidateIsShort && failedBreakout?.hasActiveBullTrap == true) ||
                 (candidateIsShort && failedBreakout?.hasActiveBearTrap == true) ||
-                confirmationConflicts.any { !it.startsWith("Multi-Timeframe") }
+                structuralConflictsOnly.isNotEmpty()
             ) {
                 add(HardRejectionReason.TREND_REVERSAL_INVALIDATION)
             }
@@ -338,7 +353,7 @@ object SetupValidationAndScoringEngine {
         val threshold = config.highAccuracyScoreThreshold.coerceIn(50, 98)
         val tier = SetupTier.fromScore(
             finalScore,
-            hardRejections.isNotEmpty() || obstacleWait || lifecycleBlocksContinuation || finalScore < threshold
+            hardRejections.isNotEmpty() || obstacleWait || lifecycleBlocksContinuation || weightedThresholdFailed || finalScore < threshold
         )
 
         val isInvalidated = HardRejectionReason.TREND_REVERSAL_INVALIDATION in hardRejections ||
@@ -351,6 +366,7 @@ object SetupValidationAndScoringEngine {
             !isInvalidated &&
             (adaptivePreResult?.mtfAssessment?.requiresWait == true ||
                 obstacleWait ||
+                weightedThresholdFailed ||
                 lifecycleBlocksContinuation ||
                 !adaptivePreResult?.strategyConfirmationBlocks.isNullOrEmpty() ||
                 triggerType == EntryTriggerType.NONE ||
@@ -364,7 +380,8 @@ object SetupValidationAndScoringEngine {
                 !adaptivePreResult.mtfAssessment.requiresWait &&
                 adaptivePreResult.strategyConfirmationBlocks.isEmpty() &&
                 !lifecycleBlocksContinuation &&
-                obstacleAssessment.decision == ObstacleDecision.PASS
+                obstacleAssessment.decision == ObstacleDecision.PASS &&
+                !weightedThresholdFailed
         } else {
             false
         }
@@ -386,6 +403,7 @@ object SetupValidationAndScoringEngine {
         val waitMissing = if (finalOutcome == FinalSignalOutcome.WAIT) {
             when {
                 obstacleWait -> obstacleAssessment.reason
+                weightedThresholdFailed -> confirmationConflicts.first { it.startsWith("Institutional weighted confirmation") }
                 lifecycleBlocksContinuation ->
                     "Trend ${adaptivePreResult?.lifecycleReport?.stage?.label ?: "overextended"}: wait for pullback or structural reset before continuation entry."
                 !adaptivePreResult?.strategyConfirmationBlocks.isNullOrEmpty() ->
@@ -534,10 +552,12 @@ object SetupValidationAndScoringEngine {
 
         val hasSr = (!isShort && entryPa.srReaction == SrReactionType.SUPPORT_BOUNCE) ||
             (isShort && entryPa.srReaction == SrReactionType.RESISTANCE_REJECTION)
-        val hasCandle = if (!isShort) entryPa.candlePattern.isBullish else entryPa.candlePattern.isBearish
+        val wantCandleDir = if (!isShort) CandlestickDirection.BULLISH else CandlestickDirection.BEARISH
+        val hasCandle = entryPa.candlePatternDirection == wantCandleDir &&
+            entryPa.candlePatternState == CandlestickPatternState.CONFIRMED_PATTERN
         if (hasSr || hasCandle) {
             return EntryTriggerType.SR_REJECTION to
-                "${entryPa.srReaction.label} / ${entryPa.candlePattern.label} closed-bar reaction"
+                "${entryPa.srReaction.label} / ${if (hasCandle) entryPa.candlePattern.label else "S&R close"} closed-bar reaction"
         }
 
         val setupStruct = mtfReport.timeframeDetails.firstOrNull { it.timeframe == entryTimeframe }
@@ -641,22 +661,38 @@ object SetupValidationAndScoringEngine {
         patternReport: PatternDetectionReport,
         entryPa: PriceActionSetup
     ): Int {
+        val targetDir = if (!isShort) CandlestickDirection.BULLISH else CandlestickDirection.BEARISH
+        val opposingDir = if (!isShort) CandlestickDirection.BEARISH else CandlestickDirection.BULLISH
+
         val confirmedChart = patternReport.chartPatterns.firstOrNull {
             it.directionIsShort == isShort &&
                 (it.state == PatternState.CONFIRMED_BREAKOUT || it.state == PatternState.RETESTING_BREAKOUT)
         }
-        val alignedCandle = patternReport.candlestickPatterns.firstOrNull { it.kind.isBullish == !isShort }
+        val alignedCandle = patternReport.candlestickPatterns.firstOrNull {
+            it.direction == targetDir && it.patternState == CandlestickPatternState.CONFIRMED_PATTERN
+        }
+        val opposingCandle = patternReport.candlestickPatterns.firstOrNull {
+            it.direction == opposingDir && it.patternState == CandlestickPatternState.CONFIRMED_PATTERN
+        }
+        val paAlignedCandle = entryPa.candlePatternDirection == targetDir &&
+            entryPa.candlePatternState == CandlestickPatternState.CONFIRMED_PATTERN
         val hasBreakoutOrRetest = (!isShort && (entryPa.confirmedBreakout == BreakoutDirection.BULLISH || entryPa.breakoutRetest == BreakoutDirection.BULLISH)) ||
             (isShort && (entryPa.confirmedBreakout == BreakoutDirection.BEARISH || entryPa.breakoutRetest == BreakoutDirection.BEARISH))
-        return when {
+
+        val base = when {
             confirmedChart != null && alignedCandle != null -> 10
             confirmedChart != null -> 9
             alignedCandle != null && alignedCandle.qualityScore >= 75 -> 8
             alignedCandle != null -> 7
-            entryPa.candlePattern != CandlePatternType.NONE -> 6
+            paAlignedCandle -> 6
             hasBreakoutOrRetest -> 6
             patternReport.chartPatterns.any { it.directionIsShort == isShort } -> 5
             else -> 3
+        }
+        return if (opposingCandle != null && alignedCandle == null && !paAlignedCandle) {
+            (base - 3).coerceAtLeast(0)
+        } else {
+            base
         }
     }
 
@@ -735,7 +771,8 @@ object SetupValidationAndScoringEngine {
         smartEntryTiming: SmartEntryTimingAnalysis,
         openInterest: OpenInterestAnalysis,
         failedBreakout: FailedBreakoutAnalysis?,
-        hasPattern: Boolean
+        hasPattern: Boolean,
+        hasOpposingCandle: Boolean = false
     ): List<ScorePenalty> = buildList {
         val ext = abs(momentumReport.priceVsEma20Pct)
         if (ext in 2.2..4.5) {
@@ -754,6 +791,9 @@ object SetupValidationAndScoringEngine {
         }
         if (failedBreakout?.latestEvent != null && failedBreakout.latestEvent.ageBars <= 4 && !hasPattern) {
             add(ScorePenalty("RECENT_FAKEOUT", 6, "Recent failed breakout whip within 4 bars"))
+        }
+        if (hasOpposingCandle) {
+            add(ScorePenalty("OPPOSING_CANDLE_PATTERN", 5, "Opposing confirmed candlestick pattern against trade direction"))
         }
     }
 

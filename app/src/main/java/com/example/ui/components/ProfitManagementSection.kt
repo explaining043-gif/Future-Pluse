@@ -19,21 +19,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -51,8 +57,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.AdaptiveRunnerState
+import com.example.model.AdaptiveTp1Decision
+import com.example.model.BreakEvenTier
+import com.example.model.ProfitConfirmationStatus
 import com.example.model.DynamicProfitTarget
+import com.example.model.ExecutionAuditRecord
 import com.example.model.MonitoredPositionState
+import com.example.model.PendingConfirmationRecommendation
 import com.example.model.PositionOriginKind
 import com.example.model.ProfitExitAction
 import com.example.model.ProfitGuidanceAlertPreferences
@@ -98,9 +110,18 @@ fun ProfitManagementSection(
     onRefreshClick: () -> Unit,
     onToggleAlerts: () -> Unit,
     onOpenSymbolChart: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pendingConfirmations: List<PendingConfirmationRecommendation> = emptyList(),
+    executionAudits: List<ExecutionAuditRecord> = emptyList(),
+    isActionExecuting: Boolean = false,
+    onConfirmAction: (String) -> Unit = {},
+    onRejectAction: (String) -> Unit = {}
 ) {
     var showClosedHistory by remember { mutableStateOf(false) }
+    var showExecutionAudits by remember { mutableStateOf(false) }
+    val activePendingConfirmations = remember(pendingConfirmations) {
+        pendingConfirmations.filter { it.status == ProfitConfirmationStatus.PENDING }
+    }
 
     Surface(
         color = TerminalSurface,
@@ -127,12 +148,12 @@ fun ProfitManagementSection(
                     ) {
                         Icon(
                             imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = "AI Profit Guidance",
+                            contentDescription = "Adaptive AI Profit Management",
                             tint = BinanceGold,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "AI Profit Management",
+                            text = "Adaptive AI Profit Management",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                             color = TextPrimary
                         )
@@ -153,13 +174,13 @@ fun ProfitManagementSection(
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Visibility,
-                                    contentDescription = "Read-only guidance mode",
+                                    imageVector = Icons.Default.Gavel,
+                                    contentDescription = "User confirmation required for execution",
                                     tint = InfoCyan,
                                     modifier = Modifier.size(11.dp)
                                 )
                                 Text(
-                                    text = "READ-ONLY AI GUIDANCE",
+                                    text = "ADAPTIVE AI • USER-CONFIRMED",
                                     style = MonoCaption.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
                                     color = InfoCyan
                                 )
@@ -250,6 +271,38 @@ fun ProfitManagementSection(
                 }
             }
 
+            if (activePendingConfirmations.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("user_confirmation_center")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Gavel,
+                            contentDescription = "User Confirmation Center",
+                            tint = BinanceGold,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "User Confirmation Center (${activePendingConfirmations.size})",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                            color = BinanceGold
+                        )
+                    }
+                    activePendingConfirmations.forEach { conf ->
+                        ConfirmationActionCard(
+                            recommendation = conf,
+                            isExecuting = isActionExecuting,
+                            onConfirm = { onConfirmAction(conf.confirmationId) },
+                            onReject = { onRejectAction(conf.confirmationId) }
+                        )
+                    }
+                }
+            }
+
             if (activePositions.isEmpty()) {
                 Surface(
                     color = DeepNavyCanvas,
@@ -274,9 +327,9 @@ fun ProfitManagementSection(
                         )
                         Text(
                             text = if (!hasExchangeCredentials) {
-                                "Add read-only Bybit credentials in Bot Config to monitor live manual or auto positions with dynamic targets, fee-aware break-even, and reversal warnings. Existing Tracked Trades remain untouched."
+                                "Add Bybit V5 credentials in Bot Config to monitor live manual or auto positions with Adaptive TP1, Adaptive Profit Runner, and user-confirmed Break-Even & Trailing Stop controls."
                             } else {
-                                "Live Bybit positions (auto or manual, one-way or hedge) appear here automatically with real-time AI exit guidance. FuturePlus never alters exchange orders."
+                                "Live Bybit positions (auto or manual, one-way or hedge) appear here with Adaptive TP1, Runner Continuation, and Break-Even recommendations. Every exchange action requires your explicit confirmation."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
@@ -289,6 +342,97 @@ fun ProfitManagementSection(
                         position = pos,
                         onOpenSymbolChart = { onOpenSymbolChart(pos.symbol) }
                     )
+                }
+            }
+
+            if (executionAudits.isNotEmpty()) {
+                Surface(
+                    color = TerminalSurfaceHigh,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    shape = TileShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(TileShape)
+                        .clickable { showExecutionAudits = !showExecutionAudits }
+                        .testTag("profit_execution_audits_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Confirmed execution history",
+                                tint = GuidanceBullGreen,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Confirmed Execution Audits (${executionAudits.size})",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = TextSecondary
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showExecutionAudits) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "Toggle execution audits",
+                            tint = TextSecondary
+                        )
+                    }
+                }
+                AnimatedVisibility(visible = showExecutionAudits) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        executionAudits.take(10).forEach { audit ->
+                            val statusColor = if (audit.status == ProfitConfirmationStatus.EXECUTED_VERIFIED) {
+                                GuidanceBullGreen
+                            } else {
+                                GuidanceBearRed
+                            }
+                            Surface(
+                                color = DeepNavyCanvas,
+                                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f)),
+                                shape = TileShape,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "${audit.symbol} ${audit.side.label} • ${audit.actionType.label}",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = TextPrimary
+                                        )
+                                        GuidanceBadge(text = audit.status.label, color = statusColor)
+                                    }
+                                    val detailText = buildString {
+                                        audit.filledQty?.let { append("Fill: ${String.format(Locale.US, "%.4f", it)} ") }
+                                        audit.avgFillPrice?.let { append("@ ${formatPrice(it)} ") }
+                                        audit.requestedSl?.let { append("SL: ${formatPrice(it)} ") }
+                                        audit.exchangeOrderId?.let { append("Order: ${it.take(12)} ") }
+                                        audit.failureReason?.let { append(it) }
+                                    }.trim()
+                                    if (detailText.isNotBlank()) {
+                                        Text(
+                                            text = detailText,
+                                            style = MonoCaption.copy(fontSize = 10.sp),
+                                            color = TextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -569,7 +713,128 @@ private fun ProfitGuidancePositionCard(
                 }
             }
 
-            // SECTION D: Profit Protection
+            // SECTION C2: Adaptive TP1 & Adaptive Profit Runner Status
+            if (position.adaptiveTp1Assessment != null || position.adaptiveRunnerAssessment != null || position.tp1Completed) {
+                Surface(
+                    color = TerminalSurface,
+                    border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.35f)),
+                    shape = TileShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("adaptive_runner_panel_${position.symbol}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.TrendingUp,
+                                    contentDescription = "Adaptive TP1 & Profit Runner",
+                                    tint = BinanceGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Adaptive TP1 & Profit Runner",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = TextPrimary
+                                )
+                            }
+                            GuidanceBadge(
+                                text = if (position.tp1Completed) "TP1 COMPLETED" else "TP1 ADAPTIVE",
+                                color = if (position.tp1Completed) GuidanceBullGreen else InfoCyan
+                            )
+                        }
+
+                        position.adaptiveTp1Assessment?.let { tp1 ->
+                            val tp1Color = when (tp1.decision) {
+                                AdaptiveTp1Decision.COMPLETED_LOCKED,
+                                AdaptiveTp1Decision.HOLD_FOR_EXPANSION -> GuidanceBullGreen
+                                AdaptiveTp1Decision.TAKE_PARTIAL_TP1 -> BinanceGold
+                                AdaptiveTp1Decision.HOLD_AND_MOVE_SL_INSTEAD -> InfoCyan
+                                AdaptiveTp1Decision.FULL_EXIT_SMALL_POSITION -> GuidanceBearRed
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "TP1: ${tp1.decision.label}",
+                                    style = MonoCaption.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                                    color = tp1Color
+                                )
+                                Text(
+                                    text = if (tp1.adjustedCloseQty > 0.0) {
+                                        "${tp1.recommendedClosePct.toInt()}% (${String.format(Locale.US, "%.4f", tp1.adjustedCloseQty)}) • Net ${formatSignedGuidanceUsd(tp1.estimatedNetPnlUsd)}"
+                                    } else {
+                                        tp1.smallPositionAlternative ?: "Target ${formatPrice(tp1.tp1Price)}"
+                                    },
+                                    style = MonoCaption.copy(fontSize = 10.sp),
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+
+                        val runner = position.adaptiveRunnerAssessment
+                        if (runner != null && runner.isActive) {
+                            val runnerColor = when (runner.runnerState) {
+                                AdaptiveRunnerState.STRONG_CONTINUATION,
+                                AdaptiveRunnerState.HEALTHY_CONTINUATION -> GuidanceBullGreen
+                                AdaptiveRunnerState.MOMENTUM_WEAKENING -> GuidanceAmberWarn
+                                AdaptiveRunnerState.REVERSAL_WARNING -> OrangeEma
+                                AdaptiveRunnerState.CONFIRMED_STRUCTURAL_REVERSAL,
+                                AdaptiveRunnerState.TRADE_THESIS_INVALIDATED -> GuidanceBearRed
+                            }
+                            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.6f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                GuidanceBadge(
+                                    text = runner.runnerState.uiStatusTitle,
+                                    color = runnerColor
+                                )
+                                Text(
+                                    text = "ROI ${String.format(Locale.US, "%+.1f%%", runner.currentRoiPct)} (Peak ${String.format(Locale.US, "%+.1f%%", runner.highestObservedRoiPct)})",
+                                    style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                    color = runnerColor
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                MetricMiniColumn("Runner Qty", "${String.format(Locale.US, "%.4f", runner.remainingQty)} (${runner.remainingRatioPct.toInt()}%)")
+                                MetricMiniColumn("Runner Net", formatSignedGuidanceUsd(runner.runnerNetUnrealizedPnlUsd), valueColor = netColor)
+                                MetricMiniColumn("Peak Since TP1", formatPrice(runner.peakPriceSinceTp1))
+                            }
+                            Text(
+                                text = runner.rationale,
+                                style = MonoCaption.copy(fontSize = 10.sp),
+                                color = TextSecondary
+                            )
+                        } else {
+                            Text(
+                                text = "Profit Runner: Standby — activates automatically after Adaptive TP1 executes.",
+                                style = MonoCaption.copy(fontSize = 10.sp),
+                                color = TextMuted
+                            )
+                        }
+                    }
+                }
+            }
+
+            // SECTION D: Profit Protection (3-Tier Break-Even + Adaptive Trailing)
             Surface(
                 color = TerminalSurface,
                 border = BorderStroke(1.dp, TerminalBorder),
@@ -581,20 +846,29 @@ private fun ProfitGuidancePositionCard(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = "Profit protection levels",
-                            tint = BinanceGold,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Profit Protection (Manual Exchange Control)",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = TextPrimary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = "Profit protection levels",
+                                tint = BinanceGold,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Profit Protection (User-Confirmed)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                        }
+                        position.trailingStopAdvice?.let { trail ->
+                            GuidanceBadge(text = trail.selectedMethod.name, color = InfoCyan)
+                        }
                     }
 
                     Row(
@@ -612,13 +886,23 @@ private fun ProfitGuidancePositionCard(
                             valueColor = InfoCyan
                         )
                         MetricMiniColumn(
-                            "Last AI SL",
-                            position.trailingStopAdvice?.lastSuggestedSl?.let { formatPrice(it) } ?: "—"
+                            "Profit-Lock SL",
+                            position.breakEvenAdvice?.profitLockPrice?.let { formatPrice(it) } ?: "—",
+                            valueColor = GuidanceBullGreen
                         )
                         MetricMiniColumn(
                             "New AI SL",
                             position.trailingStopAdvice?.newSuggestedSl?.let { formatPrice(it) } ?: "—",
                             valueColor = GuidanceBullGreen
+                        )
+                    }
+
+                    position.breakEvenAdvice?.let { be ->
+                        val tierLabel = if (be.tier != BreakEvenTier.NONE) be.tier.label else "Waiting for BE Trigger"
+                        Text(
+                            text = "BE Tier: $tierLabel • Raw Entry ${formatPrice(be.entryOnlyBreakEvenPrice)} vs Net BE ${formatPrice(be.netBreakEvenPrice)} (Fees+Fund ~$$${String.format(Locale.US, "%.2f", be.estimatedFeesAndFundingUsd)})",
+                            style = MonoCaption.copy(fontSize = 9.5.sp),
+                            color = TextSecondary
                         )
                     }
 
@@ -869,6 +1153,165 @@ private fun GuidanceBadge(text: String, color: Color) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
+    }
+}
+
+@Composable
+private fun ConfirmationActionCard(
+    recommendation: PendingConfirmationRecommendation,
+    isExecuting: Boolean,
+    onConfirm: () -> Unit,
+    onReject: () -> Unit
+) {
+    val sideColor = if (recommendation.side == ProfitPositionSide.LONG) GuidanceBullGreen else GuidanceBearRed
+    val remainingSec = ((recommendation.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
+    val expiryLabel = if (remainingSec >= 60L) "${remainingSec / 60L}m ${remainingSec % 60L}s" else "${remainingSec}s"
+
+    Surface(
+        color = DeepNavyCanvas,
+        border = BorderStroke(1.2.dp, BinanceGold.copy(alpha = 0.7f)),
+        shape = CardShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("confirmation_action_card_${recommendation.confirmationId}")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    GuidanceBadge(text = recommendation.actionType.label, color = BinanceGold)
+                    GuidanceBadge(text = "${recommendation.symbol} ${recommendation.side.label}", color = sideColor)
+                }
+                Text(
+                    text = "Expires $expiryLabel",
+                    style = MonoCaption.copy(fontSize = 10.sp),
+                    color = TextMuted
+                )
+            }
+
+            Text(
+                text = recommendation.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                color = TextPrimary
+            )
+            Text(
+                text = recommendation.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                recommendation.proposedOrderQty?.let { qty ->
+                    MetricMiniColumn("Order Qty", String.format(Locale.US, "%.4f", qty), valueColor = BinanceGold)
+                }
+                recommendation.proposedClosePct?.let { pct ->
+                    MetricMiniColumn("Close %", "${pct.toInt()}%")
+                }
+                recommendation.remainingQtyAfterAction?.let { rem ->
+                    MetricMiniColumn("Runner Remain", String.format(Locale.US, "%.4f", rem))
+                }
+                recommendation.proposedStopLoss?.let { sl ->
+                    MetricMiniColumn("Proposed SL", formatPrice(sl), valueColor = InfoCyan)
+                }
+                recommendation.currentExchangeStopLoss?.let { curSl ->
+                    MetricMiniColumn("Current SL", formatPrice(curSl))
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                recommendation.estimatedGrossPnlUsd?.let { gross ->
+                    MetricMiniColumn("Est. Gross", formatSignedGuidanceUsd(gross))
+                }
+                recommendation.estimatedFeesAndFundingUsd?.let { fees ->
+                    MetricMiniColumn("Est. Fees", "-$${String.format(Locale.US, "%.2f", abs(fees))}", valueColor = GuidanceAmberWarn)
+                }
+                recommendation.estimatedNetPnlUsd?.let { net ->
+                    MetricMiniColumn(
+                        "Est. Net PnL",
+                        formatSignedGuidanceUsd(net),
+                        valueColor = if (net >= 0.0) GuidanceBullGreen else GuidanceBearRed
+                    )
+                }
+                recommendation.expectedNetRr?.let { rr ->
+                    MetricMiniColumn("Net R:R", "${String.format(Locale.US, "%.2f", rr)}R")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onConfirm,
+                    enabled = !isExecuting,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BinanceGold,
+                        contentColor = Color(0xFF0A0D12)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("confirm_action_button_${recommendation.confirmationId}")
+                ) {
+                    if (isExecuting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF0A0D12)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Confirm action on Bybit",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "CONFIRM ACTION",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onReject,
+                    enabled = !isExecuting,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("reject_action_button_${recommendation.confirmationId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Reject recommendation",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "REJECT",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = TextSecondary
+                    )
+                }
+            }
+        }
     }
 }
 

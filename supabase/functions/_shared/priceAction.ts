@@ -1,5 +1,11 @@
 import type { Candle } from "./indicators.ts";
 import { analyzeMarketStructure, type CausalStructureResult, MarketStructureState } from "./structure.ts";
+import {
+    CandlestickDirection,
+    CandlestickPatternKind,
+    CandlestickPatternState,
+    detectCandlestickPatterns
+} from "./patterns.ts";
 
 export const BreakoutDirection = {
     BULLISH: "BULLISH",
@@ -50,6 +56,9 @@ export interface PriceActionSetup {
     details: string[];
     resistanceLevels: StructuralLevel[];
     supportLevels: StructuralLevel[];
+    candlePatternDirection?: CandlestickDirection;
+    candlePatternState?: CandlestickPatternState;
+    candlePatternScore?: number;
 }
 
 function clusterPivotZones(
@@ -218,7 +227,10 @@ export function analyzePriceAction(
             swingLows: [],
             details: ["Insufficient closed history for price action structure"],
             resistanceLevels: [],
-            supportLevels: []
+            supportLevels: [],
+            candlePatternDirection: CandlestickDirection.NEUTRAL,
+            candlePatternState: CandlestickPatternState.INVALIDATED_PATTERN,
+            candlePatternScore: 0
         };
     }
 
@@ -342,9 +354,66 @@ export function analyzePriceAction(
         details.push("Bearish rejection off causal resistance zone");
     }
 
-    const candlePattern = detectPaCandlePattern(current, prev, atr);
+    const detectedCandles = detectCandlestickPatterns(candles, atr, volumeSma20, evalIndex);
+    const primaryCandle =
+        detectedCandles.find(
+            (p) => p.direction !== CandlestickDirection.NEUTRAL && p.patternState === CandlestickPatternState.CONFIRMED_PATTERN
+        ) ??
+        detectedCandles[0] ??
+        null;
+
+    function toCandlePatternType(kind: CandlestickPatternKind | undefined): CandlePatternType {
+        switch (kind) {
+            case CandlestickPatternKind.BULLISH_ENGULFING:
+                return CandlePatternType.BULLISH_ENGULFING;
+            case CandlestickPatternKind.BEARISH_ENGULFING:
+                return CandlePatternType.BEARISH_ENGULFING;
+            case CandlestickPatternKind.BULLISH_PIN_BAR:
+            case CandlestickPatternKind.HAMMER:
+            case CandlestickPatternKind.DRAGONFLY_DOJI:
+            case CandlestickPatternKind.MORNING_STAR:
+            case CandlestickPatternKind.PIERCING_PATTERN:
+            case CandlestickPatternKind.TWEEZER_BOTTOM:
+                return CandlePatternType.BULLISH_PIN_BAR;
+            case CandlestickPatternKind.BEARISH_PIN_BAR:
+            case CandlestickPatternKind.SHOOTING_STAR:
+            case CandlestickPatternKind.GRAVESTONE_DOJI:
+            case CandlestickPatternKind.EVENING_STAR:
+            case CandlestickPatternKind.DARK_CLOUD_COVER:
+            case CandlestickPatternKind.TWEEZER_TOP:
+                return CandlePatternType.BEARISH_PIN_BAR;
+            case CandlestickPatternKind.BULLISH_MARUBOZU:
+            case CandlestickPatternKind.THREE_WHITE_SOLDIERS:
+                return CandlePatternType.STRONG_BULL_MARUBOZU;
+            case CandlestickPatternKind.BEARISH_MARUBOZU:
+            case CandlestickPatternKind.THREE_BLACK_CROWS:
+                return CandlePatternType.STRONG_BEAR_MARUBOZU;
+            default:
+                return detectPaCandlePattern(current, prev, atr);
+        }
+    }
+
+    const candlePattern = primaryCandle ? toCandlePatternType(primaryCandle.kind) : detectPaCandlePattern(current, prev, atr);
+    const candlePatternDirection: CandlestickDirection = primaryCandle
+        ? primaryCandle.direction
+        : candlePattern === CandlePatternType.BULLISH_ENGULFING ||
+          candlePattern === CandlePatternType.BULLISH_PIN_BAR ||
+          candlePattern === CandlePatternType.STRONG_BULL_MARUBOZU
+        ? CandlestickDirection.BULLISH
+        : candlePattern === CandlePatternType.BEARISH_ENGULFING ||
+          candlePattern === CandlePatternType.BEARISH_PIN_BAR ||
+          candlePattern === CandlePatternType.STRONG_BEAR_MARUBOZU
+        ? CandlestickDirection.BEARISH
+        : CandlestickDirection.NEUTRAL;
+    const candlePatternState: CandlestickPatternState = primaryCandle
+        ? primaryCandle.patternState
+        : candlePattern !== CandlePatternType.NONE
+        ? CandlestickPatternState.CONFIRMED_PATTERN
+        : CandlestickPatternState.INVALIDATED_PATTERN;
+    const candlePatternScore = primaryCandle ? primaryCandle.qualityScore : candlePattern !== CandlePatternType.NONE ? 70 : 0;
+
     if (candlePattern !== CandlePatternType.NONE) {
-        details.push(`Candle Pattern: ${candlePattern}`);
+        details.push(`Candle Pattern: ${candlePattern} (${candlePatternDirection}, ${candlePatternState})`);
     }
 
     return {
@@ -357,6 +426,9 @@ export function analyzePriceAction(
         swingLows: supports,
         details,
         resistanceLevels: richResistances,
-        supportLevels: richSupports
+        supportLevels: richSupports,
+        candlePatternDirection,
+        candlePatternState,
+        candlePatternScore
     };
 }

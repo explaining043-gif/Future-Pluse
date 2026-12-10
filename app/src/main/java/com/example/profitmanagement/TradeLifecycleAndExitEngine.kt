@@ -1,5 +1,9 @@
 package com.example.profitmanagement
 
+import com.example.model.AdaptiveRunnerAssessment
+import com.example.model.AdaptiveRunnerState
+import com.example.model.AdaptiveTp1Assessment
+import com.example.model.AdaptiveTp1Decision
 import com.example.model.BreakEvenAdvice
 import com.example.model.ChartAnalysis
 import com.example.model.DynamicProfitTarget
@@ -40,7 +44,10 @@ object TradeLifecycleTracker {
         reversalAssessment: ReversalExitAssessment,
         exitDecision: IntelligentExitDecision,
         qtyReducedConfirmedThisCycle: Boolean,
-        isExchangeConnected: Boolean
+        isExchangeConnected: Boolean,
+        tp1Completed: Boolean = false,
+        adaptiveTp1Assessment: AdaptiveTp1Assessment? = null,
+        adaptiveRunnerAssessment: AdaptiveRunnerAssessment? = null
     ): ProfitLifecycleState {
         if (previousState == ProfitLifecycleState.POSITION_CLOSED) {
             return ProfitLifecycleState.POSITION_CLOSED
@@ -53,9 +60,6 @@ object TradeLifecycleTracker {
         }
         if (previousState == null) {
             return ProfitLifecycleState.POSITION_DETECTED
-        }
-        if (qtyReducedConfirmedThisCycle) {
-            return ProfitLifecycleState.POSITION_PARTIALLY_CLOSED
         }
 
         val sl = position.exchangeStopLoss?.takeIf { it > 0.0 }
@@ -80,27 +84,43 @@ object TradeLifecycleTracker {
             return ProfitLifecycleState.REVERSAL_WARNING
         }
 
+        if (qtyReducedConfirmedThisCycle) {
+            return if (tp1Completed && adaptiveRunnerAssessment?.isActive == true) {
+                ProfitLifecycleState.TP1_EXECUTED
+            } else {
+                ProfitLifecycleState.POSITION_PARTIALLY_CLOSED
+            }
+        }
+
         val tp3 = targets.getOrNull(2)
         val tp2 = targets.getOrNull(1)
         val tp1 = targets.getOrNull(0)
+
+        if (!tp1Completed && adaptiveTp1Assessment?.decision == AdaptiveTp1Decision.TAKE_PARTIAL_TP1) {
+            return ProfitLifecycleState.TP1_RECOMMENDED
+        }
 
         when {
             tp3?.status == TargetExecutionStatus.REACHED_UNCONFIRMED -> return ProfitLifecycleState.TP3_REACHED
             tp3?.status == TargetExecutionStatus.APPROACHING -> return ProfitLifecycleState.TP3_APPROACHING
             tp2?.status == TargetExecutionStatus.REACHED_UNCONFIRMED -> return ProfitLifecycleState.TP2_REACHED
             tp2?.status == TargetExecutionStatus.APPROACHING -> return ProfitLifecycleState.TP2_APPROACHING
-            tp1?.status == TargetExecutionStatus.REACHED_UNCONFIRMED -> return ProfitLifecycleState.TP1_REACHED
-            tp1?.status == TargetExecutionStatus.APPROACHING -> return ProfitLifecycleState.TP1_APPROACHING
+            !tp1Completed && tp1?.status == TargetExecutionStatus.REACHED_UNCONFIRMED -> return ProfitLifecycleState.TP1_REACHED
+            !tp1Completed && tp1?.status == TargetExecutionStatus.APPROACHING -> return ProfitLifecycleState.TP1_APPROACHING
         }
 
         if (trailingStopAdvice.shouldTightenExchangeSl && trailingStopAdvice.newSuggestedSl != null) {
             return if (breakEvenAdvice.isTriggered &&
-                trailingStopAdvice.newSuggestedSl == breakEvenAdvice.netBreakEvenPrice
+                trailingStopAdvice.newSuggestedSl == breakEvenAdvice.proposedSlPrice
             ) {
-                ProfitLifecycleState.BREAK_EVEN_SUGGESTED
+                ProfitLifecycleState.BREAK_EVEN_RECOMMENDED
             } else {
-                ProfitLifecycleState.TRAILING_PROTECTION_SUGGESTED
+                ProfitLifecycleState.TRAILING_UPDATE_RECOMMENDED
             }
+        }
+
+        if (tp1Completed && adaptiveRunnerAssessment?.isActive == true) {
+            return ProfitLifecycleState.RUNNER_ACTIVE
         }
 
         if (breakEvenAdvice.isAlreadyProtectedAtBreakEven || trailingStopAdvice.newSuggestedSl != null) {
@@ -131,7 +151,9 @@ object IntelligentExitDecisionEngine {
         trailingStopAdvice: TrailingStopAdvice,
         structuralProtection: StructuralProtectionAssessment,
         trendHealth: TrendHealthSnapshot,
-        reversalAssessment: ReversalExitAssessment
+        reversalAssessment: ReversalExitAssessment,
+        adaptiveTp1Assessment: AdaptiveTp1Assessment? = null,
+        adaptiveRunnerAssessment: AdaptiveRunnerAssessment? = null
     ): IntelligentExitDecision {
         if (!context.isDataReliable) {
             return IntelligentExitDecision(
@@ -141,7 +163,7 @@ object IntelligentExitDecisionEngine {
                 explanation = "Live candle or multi-timeframe market data is unavailable or stale (${context.dataIssueReason ?: "feed issue"}). Waiting for verified market data before advising changes.",
                 evidenceBullets = listOfNotNull(
                     context.dataIssueReason,
-                    "Read-only mode preserved: existing Bybit position and SL/TP remain untouched."
+                    "Confirmation-only protection active: existing Bybit position and SL/TP remain untouched."
                 ),
                 nextTriggerCondition = "Resume guidance automatically once fresh closed candle data arrives.",
                 isReliableData = false,
@@ -167,108 +189,144 @@ object IntelligentExitDecisionEngine {
 
         // 1. Thesis Invalidated or Strong Confirmed Reversal -> EXIT_RECOMMENDED
         if (reversalAssessment.tier == ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED ||
-            (reversalAssessment.tier == ReversalExitTier.REVERSAL_CONFIRMED && reversalAssessment.reversalRiskScore >= 78)
+            (reversalAssessment.tier == ReversalExitTier.REVERSAL_CONFIRMED && reversalAssessment.reversalRiskScore >= 78) ||
+            adaptiveRunnerAssessment?.runnerState == AdaptiveRunnerState.TRADE_THESIS_INVALIDATED ||
+            adaptiveRunnerAssessment?.runnerState == AdaptiveRunnerState.CONFIRMED_STRUCTURAL_REVERSAL
         ) {
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.EXIT_RECOMMENDED,
                 confidencePct = reversalAssessment.reversalRiskScore.coerceIn(72, 95),
                 headline = "Exit Recommended — Thesis Broken",
-                explanation = "Opposing market structure and reversal confirmation indicate the original ${position.side.label} setup is no longer supported. Consider closing the position manually on Bybit.",
+                explanation = "Opposing market structure and reversal confirmation indicate the original ${position.side.label} setup is no longer supported. Confirm exit in the User Confirmation Center to close on Bybit.",
                 evidenceBullets = (reversalAssessment.signalsDetected + evidence).distinct().take(5),
                 nextTriggerCondition = "Only hold if price immediately reclaims ${structuralProtection.structuralInvalidationPrice?.let { formatNum(it) } ?: "structure"} with volume.",
                 isReliableData = true
             )
         }
 
-        // 2. Confirmed Reversal at moderate confidence OR Unconfirmed Reached Target with weakening momentum -> CONSIDER_EXIT / BOOK_PARTIAL_PROFIT
+        // 2. Confirmed Reversal at moderate confidence -> CONSIDER_EXIT
         if (reversalAssessment.tier == ReversalExitTier.REVERSAL_CONFIRMED) {
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.CONSIDER_EXIT,
                 confidencePct = reversalAssessment.reversalRiskScore.coerceIn(65, 90),
                 headline = "Consider Closing Position",
-                explanation = "Multiple reversal signals developed against your ${position.side.label} trade. Protecting gains or closing manually reduces giveback risk.",
+                explanation = "Multiple reversal signals developed against your ${position.side.label} trade. Confirm exit or scale-out to protect accumulated net profit.",
                 evidenceBullets = (reversalAssessment.signalsDetected + evidence).distinct().take(5),
                 nextTriggerCondition = "If holding a partial runner, tighten stop strictly to ${trailingStopAdvice.effectiveStopFloor?.let { formatNum(it) } ?: "recent swing"}.",
                 isReliableData = true
             )
         }
 
-        // 3. Reached TP1 / TP2 / TP3 (not yet reduced on exchange) -> BOOK_PARTIAL_PROFIT
+        // 3. Adaptive TP1 (pre-TP1) recommends partial profit
+        if (adaptiveTp1Assessment != null &&
+            !adaptiveTp1Assessment.tp1Completed &&
+            adaptiveTp1Assessment.decision == AdaptiveTp1Decision.TAKE_PARTIAL_TP1
+        ) {
+            return IntelligentExitDecision(
+                primaryAction = ProfitExitAction.BOOK_PARTIAL_PROFIT,
+                confidencePct = (tp1?.confidencePct ?: 75).coerceIn(65, 94),
+                headline = "Adaptive TP1 Ready (${adaptiveTp1Assessment.recommendedClosePct.toInt()}%)",
+                explanation = adaptiveTp1Assessment.rationale,
+                evidenceBullets = (adaptiveTp1Assessment.supportingSignals + evidence).distinct().take(5),
+                nextTriggerCondition = "Awaiting user confirmation to execute reduce-only partial close and activate Profit Runner.",
+                isReliableData = true
+            )
+        }
+
+        // 4. Adaptive Profit Runner partial scale-out or Reached TP2/TP3 unconfirmed
+        if (adaptiveRunnerAssessment?.isActive == true && adaptiveRunnerAssessment.recommendedPartialClosePct != null) {
+            return IntelligentExitDecision(
+                primaryAction = if (adaptiveRunnerAssessment.runnerState == AdaptiveRunnerState.REVERSAL_WARNING) {
+                    ProfitExitAction.REVERSAL_WARNING
+                } else {
+                    ProfitExitAction.BOOK_PARTIAL_PROFIT
+                },
+                confidencePct = 76,
+                headline = adaptiveRunnerAssessment.uiStatusHeadline,
+                explanation = adaptiveRunnerAssessment.rationale,
+                evidenceBullets = (adaptiveRunnerAssessment.riskSignals + evidence).distinct().take(5),
+                nextTriggerCondition = "Confirm runner partial protection or update trailing SL.",
+                isReliableData = true
+            )
+        }
+
         val reachedTarget = listOfNotNull(tp3, tp2, tp1).firstOrNull {
-            it.status == TargetExecutionStatus.REACHED_UNCONFIRMED
+            it.status == TargetExecutionStatus.REACHED_UNCONFIRMED &&
+                !(it.tpIndex == 1 && (adaptiveTp1Assessment?.tp1Completed == true || adaptiveTp1Assessment?.shouldHoldInsteadOfTp1 == true))
         }
         if (reachedTarget != null) {
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.BOOK_PARTIAL_PROFIT,
                 confidencePct = reachedTarget.confidencePct.coerceIn(65, 92),
                 headline = "Book Partial Profit at TP${reachedTarget.tpIndex}",
-                explanation = "Price reached TP${reachedTarget.tpIndex} (${formatNum(reachedTarget.targetPrice)}). Consider booking ~${reachedTarget.suggestedBookPct.toInt()}% manually on Bybit and moving your stop toward protected territory.",
+                explanation = "Price reached TP${reachedTarget.tpIndex} (${formatNum(reachedTarget.targetPrice)}). Review booking ~${reachedTarget.suggestedBookPct.toInt()}% via User Confirmation Center.",
                 evidenceBullets = (listOf(
                     "TP${reachedTarget.tpIndex} Rationale: ${reachedTarget.rationale} (Net ${String.format(Locale.US, "%.2f", reachedTarget.netRiskReward)}R)",
                     partialPlan.note
                 ) + evidence).distinct().take(5),
-                nextTriggerCondition = "Confirm partial fill on exchange; move SL to ${trailingStopAdvice.newSuggestedSl?.let { formatNum(it) } ?: formatNum(breakEvenAdvice.netBreakEvenPrice)}.",
+                nextTriggerCondition = "After verified fill, monitor SL protection at ${trailingStopAdvice.newSuggestedSl?.let { formatNum(it) } ?: formatNum(breakEvenAdvice.netBreakEvenPrice)}.",
                 isReliableData = true
             )
         }
 
-        // 4. Early Reversal Warning -> REVERSAL_WARNING
+        // 5. Early Reversal Warning -> REVERSAL_WARNING
         if (reversalAssessment.tier == ReversalExitTier.EARLY_REVERSAL_WARNING) {
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.REVERSAL_WARNING,
                 confidencePct = reversalAssessment.reversalRiskScore.coerceIn(60, 88),
                 headline = "Early Reversal Warning",
-                explanation = "Early exhaustion or opposing pressure appeared against ${position.side.label}. Avoid widening risk; consider locking profit or tightening stop loss.",
+                explanation = "Early exhaustion or opposing pressure appeared against ${position.side.label}. Review tightening SL or scaling out via confirmation.",
                 evidenceBullets = (reversalAssessment.signalsDetected + evidence).distinct().take(5),
                 nextTriggerCondition = "Watch ${structuralProtection.structuralInvalidationPrice?.let { formatNum(it) } ?: "support/resistance"}; exit if confirmed structural shift occurs.",
                 isReliableData = true
             )
         }
 
-        // 5. Trailing Stop Tightening Available -> CONSIDER_TRAILING_STOP
+        // 6. Trailing Stop Tightening Available -> CONSIDER_TRAILING_STOP
         if (trailingStopAdvice.shouldTightenExchangeSl &&
             trailingStopAdvice.newSuggestedSl != null &&
             metrics.currentRMultiple >= 1.25 &&
-            (!breakEvenAdvice.isTriggered || trailingStopAdvice.newSuggestedSl != breakEvenAdvice.netBreakEvenPrice)
+            (!breakEvenAdvice.isTriggered || trailingStopAdvice.newSuggestedSl != breakEvenAdvice.proposedSlPrice)
         ) {
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.CONSIDER_TRAILING_STOP,
                 confidencePct = (65 + (trendHealth.trendStrengthScore / 5)).coerceIn(65, 90),
-                headline = "Consider Tightening Trailing Stop",
-                explanation = "Trend expanded cleanly (+${String.format(Locale.US, "%.2f", metrics.currentRMultiple)}R). Moving your exchange SL to ${formatNum(trailingStopAdvice.newSuggestedSl)} locks in profit behind structure (${trailingStopAdvice.structuralAnchorLabel}).",
+                headline = "Trailing Stop Upgrade Ready (${trailingStopAdvice.selectedMethod.name})",
+                explanation = "Trend expanded cleanly (+${String.format(Locale.US, "%.2f", metrics.currentRMultiple)}R). Confirm moving exchange SL to ${formatNum(trailingStopAdvice.newSuggestedSl)} (${trailingStopAdvice.structuralAnchorLabel}).",
                 evidenceBullets = (listOf(trailingStopAdvice.rationale) + evidence).distinct().take(5),
-                nextTriggerCondition = tp2?.let { "Next profit milestone TP2 at ${formatNum(it.targetPrice)}." } ?: "Trail behind new higher-timeframe swings.",
+                nextTriggerCondition = tp2?.let { "Next structural milestone near ${formatNum(it.targetPrice)}." } ?: "Trail behind new higher-timeframe swings.",
                 isReliableData = true
             )
         }
 
-        // 6. Fee-Aware Break-Even Triggered -> CONSIDER_BREAK_EVEN
+        // 7. Fee-Aware Break-Even Triggered -> CONSIDER_BREAK_EVEN
         if (breakEvenAdvice.isTriggered) {
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.CONSIDER_BREAK_EVEN,
                 confidencePct = 76,
-                headline = "Consider Moving SL to Net Break-Even",
+                headline = "Confirm Move SL to ${breakEvenAdvice.tier.label}",
                 explanation = breakEvenAdvice.rationale,
                 evidenceBullets = (listOf(
                     "Raw entry ${formatNum(breakEvenAdvice.rawEntryPrice)} -> Net BE ${formatNum(breakEvenAdvice.netBreakEvenPrice)} (covers ${String.format(Locale.US, "%.3f", breakEvenAdvice.totalRoundTripCostPct + breakEvenAdvice.fundingBufferPct)}% costs)"
                 ) + evidence).distinct().take(5),
-                nextTriggerCondition = "After break-even protection is set, monitor TP1 (${tp1?.let { formatNum(it.targetPrice) } ?: "next level"}).",
+                nextTriggerCondition = "After break-even confirmation, Adaptive Profit Runner continues tracking upside.",
                 isReliableData = true
             )
         }
 
-        // 7. Target Approaching -> PREPARE_PARTIAL_PROFIT
+        // 8. Target Approaching -> PREPARE_PARTIAL_PROFIT
         val approachingTarget = listOfNotNull(tp1, tp2, tp3).firstOrNull {
-            it.status == TargetExecutionStatus.APPROACHING
+            it.status == TargetExecutionStatus.APPROACHING &&
+                !(it.tpIndex == 1 && adaptiveTp1Assessment?.tp1Completed == true)
         }
         if (approachingTarget != null) {
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.PREPARE_PARTIAL_PROFIT,
                 confidencePct = approachingTarget.confidencePct.coerceIn(60, 88),
                 headline = "Approaching TP${approachingTarget.tpIndex} (${String.format(Locale.US, "%.2f", abs(approachingTarget.distancePct))}% away)",
-                explanation = "Price is approaching TP${approachingTarget.tpIndex} (${formatNum(approachingTarget.targetPrice)}). Prepare to scale ~${approachingTarget.suggestedBookPct.toInt()}% if reaction stalls at ${approachingTarget.rationale}.",
+                explanation = "Price is approaching TP${approachingTarget.tpIndex} (${formatNum(approachingTarget.targetPrice)}). Adaptive TP1 evaluates obstacle strength vs continuation before requesting confirmation.",
                 evidenceBullets = (listOf(partialPlan.note) + evidence).distinct().take(5),
-                nextTriggerCondition = "Trigger partial profit review upon testing ${formatNum(approachingTarget.targetPrice)}.",
+                nextTriggerCondition = "Trigger adaptive TP1 review upon testing ${formatNum(approachingTarget.targetPrice)}.",
                 isReliableData = true
             )
         }

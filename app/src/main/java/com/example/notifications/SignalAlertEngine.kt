@@ -11,6 +11,7 @@ import com.example.model.MarketFeedSource
 import com.example.model.ReversalDirection
 import com.example.model.ReversalLifecycleState
 import com.example.model.ReversalRiskLevel
+import com.example.model.SignalAlertCategory
 import com.example.model.SignalAlertRule
 import com.example.model.SignalDirection
 import com.example.model.TriggeredAlertEvent
@@ -159,6 +160,10 @@ object SignalAlertEngine {
                 else -> analysis.direction.name
             }
 
+            val alertCategory = when {
+                isFuturesSignalRule -> SignalAlertCategory.ENTRY_SIGNAL
+                else -> SignalAlertCategory.NORMAL_SIGNAL_UPDATE
+            }
             triggered += TriggeredAlertEvent(
                 id = UUID.randomUUID().toString(),
                 symbol = analysis.symbol,
@@ -170,7 +175,11 @@ object SignalAlertEngine {
                 stopLoss = planSl,
                 takeProfit1 = planTp1,
                 confidencePct = effectiveConf,
-                triggeredAtMillis = nowMillis
+                triggeredAtMillis = nowMillis,
+                signalId = ha?.signalId,
+                alertCategory = alertCategory,
+                signalVersion = ha?.signalVersion ?: 1,
+                marketCategory = ha?.marketCategory ?: "Futures Perpetual"
             )
         }
 
@@ -216,7 +225,11 @@ object SignalAlertEngine {
                             stopLoss = plan.stopLoss,
                             takeProfit1 = plan.takeProfit1,
                             confidencePct = ha.confluenceScore,
-                            triggeredAtMillis = nowMillis
+                            triggeredAtMillis = nowMillis,
+                            signalId = ha.signalId,
+                            alertCategory = SignalAlertCategory.ENTRY_SIGNAL,
+                            signalVersion = ha.signalVersion,
+                            marketCategory = ha.marketCategory
                         )
                     }
                 } else {
@@ -255,12 +268,13 @@ object SignalAlertEngine {
                             stopLoss = plan.stopLoss,
                             takeProfit1 = plan.takeProfit1,
                             confidencePct = analysis.confidencePct,
-                            triggeredAtMillis = nowMillis
+                            triggeredAtMillis = nowMillis,
+                            alertCategory = SignalAlertCategory.ENTRY_SIGNAL
                         )
                     }
                 }
 
-                // 3. Step 4 Confirmed / Critical Reversal Alerts (with cooldown & candle dedupe)
+                // 3. Step 4 Confirmed / Critical Reversal Alerts (bypass normal cooldown on confirmed structural reversal with strict candle dedupe)
                 val reversal = ha?.institutionalAnalysis?.trendReversal
                 if (reversal != null &&
                     reversal.reversalDirection != ReversalDirection.NONE &&
@@ -273,7 +287,11 @@ object SignalAlertEngine {
                     val lastRevFired = updatedCooldowns[revDedupeKey] ?: 0L
                     val candleTime = reversal.evaluatedAtCandleMillis
                     val sameCandleAlreadyNotified = candleTime > 0L && updatedCooldowns[revCandleKey] == candleTime
-                    if (nowMillis - lastRevFired >= cooldownMillis && !sameCandleAlreadyNotified) {
+                    val isGenuineReversalEvent = reversal.lifecycleState == ReversalLifecycleState.REVERSAL_CONFIRMED ||
+                        reversal.invalidationTriggered
+                    val allowReversalFire = !sameCandleAlreadyNotified &&
+                        (nowMillis - lastRevFired >= cooldownMillis || (isGenuineReversalEvent && candleTime > 0L && updatedCooldowns[revCandleKey] != candleTime))
+                    if (allowReversalFire) {
                         updatedCooldowns[revDedupeKey] = nowMillis
                         if (candleTime > 0L) {
                             updatedCooldowns[revCandleKey] = candleTime
@@ -286,6 +304,11 @@ object SignalAlertEngine {
                         val refPrice = analysis.candles.lastOrNull()?.close ?: analysis.ticker.lastPrice
                         val invText = if (reversal.invalidationTriggered) " • Pending Setup Invalidated" else ""
                         val evidence = reversal.supportingEvidence.firstOrNull() ?: reversal.summary
+                        val revCategory = when {
+                            reversal.invalidationTriggered -> SignalAlertCategory.POSITION_INVALIDATION
+                            reversal.lifecycleState == ReversalLifecycleState.REVERSAL_CONFIRMED -> SignalAlertCategory.CONFIRMED_REVERSAL
+                            else -> SignalAlertCategory.EMERGENCY_RISK_WARNING
+                        }
                         triggered += TriggeredAlertEvent(
                             id = UUID.randomUUID().toString(),
                             symbol = analysis.symbol,
@@ -297,7 +320,11 @@ object SignalAlertEngine {
                             stopLoss = reversal.invalidationPrice ?: 0.0,
                             takeProfit1 = 0.0,
                             confidencePct = reversal.reversalRiskScore,
-                            triggeredAtMillis = nowMillis
+                            triggeredAtMillis = nowMillis,
+                            signalId = ha.signalId,
+                            alertCategory = revCategory,
+                            signalVersion = ha.signalVersion,
+                            marketCategory = ha.marketCategory
                         )
                     }
                 }

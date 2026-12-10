@@ -1355,7 +1355,7 @@ private fun CanonicalCloudSignalCard(
             Spacer(modifier = Modifier.height(10.dp))
             com.example.ui.components.InstitutionalAiReviewPanel(
                 signal = signal,
-                initiallyExpanded = signal.institutionalAiSummary != null
+                initiallyExpanded = false
             )
 
             signal.signalReason?.takeIf { it.isNotBlank() }?.let { reason ->

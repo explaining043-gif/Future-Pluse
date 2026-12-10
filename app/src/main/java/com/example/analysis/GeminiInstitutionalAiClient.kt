@@ -69,7 +69,13 @@ data class LiveGeminiAiBriefing(
     val stopLoss: Double?,
     val tp1: Double?,
     val netRrTp1: Double?,
-    val invalidationCondition: String?
+    val invalidationCondition: String?,
+    val tp2: Double? = null,
+    val tp3: Double? = null,
+    val isSignalConfirmed: Boolean = false,
+    val completionStatusBadge: String = "AI ANALYSIS COMPLETED",
+    val entryStatusLabel: String = "WAITING FOR ENTRY",
+    val aiErrorDetail: String? = null
 )
 
 sealed interface GeminiAiUiState {
@@ -327,12 +333,53 @@ class GeminiInstitutionalAiClient(context: Context) {
         val adaptive = ha?.adaptiveReport ?: ha?.explainableReport?.adaptiveReport
         val plan = ha?.netTradePlan
         val stdPlan = analysis.tradePlan
+        val isConfirmedSetup = if (ha != null) {
+            ha.decision == HighAccuracyDecision.CONFIRMED_LONG || ha.decision == HighAccuracyDecision.CONFIRMED_SHORT
+        } else {
+            analysis.direction != com.example.model.SignalDirection.NEUTRAL && stdPlan != null
+        }
 
-        val isApproved = ha?.finalOutcome == FinalSignalOutcome.CONFIRMED_LONG ||
-            ha?.finalOutcome == FinalSignalOutcome.CONFIRMED_SHORT
-        val decision = if (isApproved) "APPROVE" else "WAIT"
-        val preferredAction = if (isApproved) "EXECUTE_CONFIRMED_SETUP" else "WAIT_FOR_CONFIRMATION"
-        val displayStatus = if (isApproved) "AI APPROVED (LOCAL)" else "AI WAITING (LOCAL)"
+        val outcome = ha?.finalOutcome
+        val decision = when {
+            outcome == FinalSignalOutcome.DATA_UNAVAILABLE -> "INSUFFICIENT_DATA"
+            outcome == FinalSignalOutcome.INVALID_SETUP -> "REJECT"
+            isConfirmedSetup -> "APPROVE"
+            else -> "WAIT"
+        }
+        val preferredAction = when {
+            isConfirmedSetup -> "EXECUTE_CONFIRMED_SETUP"
+            outcome == FinalSignalOutcome.INVALID_SETUP || outcome == FinalSignalOutcome.DATA_UNAVAILABLE -> "SKIP_TRADE"
+            else -> "WAIT_FOR_CONFIRMATION"
+        }
+        val displayStatus = when {
+            outcome == FinalSignalOutcome.DATA_UNAVAILABLE -> "DATA UNAVAILABLE"
+            outcome == FinalSignalOutcome.INVALID_SETUP -> "SIGNAL INVALIDATED"
+            isConfirmedSetup -> "SIGNAL CONFIRMED"
+            outcome == FinalSignalOutcome.WAIT -> "WAITING FOR ENTRY"
+            else -> "SIGNAL NOT CONFIRMED"
+        }
+        val entryStatusLabel = when {
+            outcome == FinalSignalOutcome.DATA_UNAVAILABLE -> "DATA UNAVAILABLE"
+            outcome == FinalSignalOutcome.INVALID_SETUP -> "SIGNAL INVALIDATED"
+            isConfirmedSetup -> "SIGNAL CONFIRMED"
+            outcome == FinalSignalOutcome.WAIT -> "WAITING FOR ENTRY"
+            else -> "SIGNAL NOT CONFIRMED"
+        }
+        val completionBadge = when (outcome) {
+            FinalSignalOutcome.DATA_UNAVAILABLE -> "DATA UNAVAILABLE"
+            FinalSignalOutcome.INVALID_SETUP -> "SIGNAL INVALIDATED"
+            else -> "QUANTITATIVE COMPLETED"
+        }
+        val errorDetail = runCatching {
+            formatUserFacingError((e as? Exception) ?: Exception(e.message ?: "AI unavailable", e))
+        }.getOrDefault(e.localizedMessage ?: "Cloud Gemini AI unavailable.")
+
+        val biasLabel = adaptive?.directionalBias?.label ?: analysis.direction.label
+        val timingLabel = ha?.institutionalAnalysis?.smartEntryTiming?.timingState?.name ?: if (isConfirmedSetup) "ENTER_NOW" else "WAIT_PULLBACK"
+        val timingQuality = ha?.institutionalAnalysis?.smartEntryTiming?.qualityRatingLabel ?: "MODERATE"
+        val revLevel = adaptive?.reversalRiskLevel?.name ?: "LOW"
+        val revDir = adaptive?.lifecycleReport?.reversalDirection?.name ?: "NONE"
+        val mtfSummaryText = adaptive?.mtfAssessment?.mode?.label ?: (ha?.mtfStatuses?.let { "${it.size} TF evaluated" } ?: "MIXED")
 
         val summary = CloudInstitutionalAiSummaryDto(
             symbol = analysis.symbol,
@@ -341,36 +388,40 @@ class GeminiInstitutionalAiClient(context: Context) {
             aiDisplayStatus = displayStatus,
             finalDecision = decision,
             geminiDecision = decision,
-            marketBias = analysis.direction.label,
+            marketBias = biasLabel,
             trendMaturity = adaptive?.lifecycleReport?.stage?.name ?: "MID",
             marketRegime = adaptive?.regime?.label ?: analysis.marketRegime,
-            mtfAlignment = adaptive?.mtfAssessment?.mode?.label ?: "MIXED",
+            mtfAlignment = mtfSummaryText,
             mtfAssessment = CloudInstitutionalMtfAssessmentDto(
-                daily = "1D ${analysis.direction.label} context verified",
-                fourHour = "4H structure aligned",
-                oneHour = "1H trend active",
-                fifteenMinute = "15m execution ready"
+                daily = ha?.mtfStatuses?.get(Timeframe.D1)?.let { "${it.trend.label} (ADX ${fmt2(it.adx14)})" } ?: "1D ${analysis.direction.label} context",
+                fourHour = ha?.mtfStatuses?.get(Timeframe.H4)?.let { "${it.trend.label} (ADX ${fmt2(it.adx14)})" } ?: "4H structure",
+                oneHour = ha?.mtfStatuses?.get(Timeframe.H1)?.let { "${it.trend.label} (ADX ${fmt2(it.adx14)})" } ?: "1H trend",
+                fifteenMinute = ha?.mtfStatuses?.get(Timeframe.M15)?.let { "${it.trend.label} (RSI ${fmt2(it.rsi14)})" } ?: "15m execution"
             ),
-            entryTiming = "WAIT_PULLBACK",
-            entryQuality = "MODERATE",
+            entryTiming = timingLabel,
+            entryQuality = timingQuality,
             preferredAction = preferredAction,
-            reversalRisk = adaptive?.reversalRiskLevel?.name ?: "LOW",
-            reversalDirection = adaptive?.lifecycleReport?.reversalDirection?.name ?: "NONE",
+            reversalRisk = revLevel,
+            reversalDirection = revDir,
             trendExhaustionDetected = (adaptive?.lifecycleReport?.exhaustionScore ?: 0) >= 55,
-            bullishScenario = "Bullish continuation holding above structural EMA support.",
-            bearishScenario = "Bearish rejection upon failing local swing lows.",
+            bullishScenario = "Bullish continuation requires closed-candle structure above EMA support and positive MTF alignment.",
+            bearishScenario = "Bearish continuation or rejection occurs on breakdown below structural support with confirming volume.",
             primaryScenario = CloudInstitutionalScenarioDto(
-                direction = analysis.direction.name,
-                confirmation = "Volume expansion above recent swing high",
-                invalidation = "Closed candle past structural stop loss"
+                direction = if (isConfirmedSetup) (plan?.direction?.name ?: analysis.direction.name) else biasLabel,
+                confirmation = ha?.waitCondition ?: "Volume and closed-candle alignment across required MTF roles",
+                invalidation = plan?.invalidationCondition ?: "Closed candle past structural invalidation"
             ),
             alternativeScenario = CloudInstitutionalScenarioDto(
-                direction = if (analysis.direction.name == "LONG") "SHORT" else "LONG",
-                confirmation = "Break of counter-trend level",
-                invalidation = "Immediate reclaim"
+                direction = if (analysis.direction.name.contains("LONG")) "SHORT" else "LONG",
+                confirmation = "Confirmed structural reversal on 1H/15m",
+                invalidation = "Immediate reclaim of broken pivot"
             ),
-            counterArgument = "Local volatility and macroeconomic crosswinds may induce short-term chop.",
-            reasoning = "Cloud Gemini AI unavailable (${e.localizedMessage?.take(50) ?: "App Check / Network"}); verified locally via FuturesPulse Adaptive Trend Intelligence Engine.",
+            counterArgument = adaptive?.blockReasons?.firstOrNull()?.message
+                ?: ha?.rejectionReasons?.firstOrNull()
+                ?: "Counter-trend liquidity sweeps or chop may invalidate marginal setups.",
+            reasoning = ha?.adaptiveReport?.summary?.takeIf { it.isNotBlank() }
+                ?: ha?.waitCondition?.let { "Setup waiting on confirmation: $it." }
+                ?: "Quantitative verdict verified via FuturesPulse Adaptive Trend Intelligence Engine while Cloud Gemini AI is unavailable.",
             reasonCodes = mutableListOf("LOCAL_FALLBACK_ACTIVE", "ADAPTIVE_ENGINE_VERIFIED"),
             modelUsed = "futurespulse-adaptive-fallback",
             promptVersion = "local-fallback-v1",
@@ -380,12 +431,12 @@ class GeminiInstitutionalAiClient(context: Context) {
 
         val elliottInsight = ElliottWaveAiInsight(
             preferredCountId = analysis.elliottWave?.primaryCount?.id,
-            marketContextAlignment = "Local adaptive wave structure aligns with primary trend.",
-            alternativeCountRisk = "Alternative count remains secondary until structural break.",
-            invalidationRiskNote = "Strict risk adherence enforced via deterministic stops.",
-            confirmationTrigger = "Volume and momentum confirmation on closed 15m candle.",
-            uncertaintyExplanation = "Cloud AI bypassed due to network/attestation; local intelligence active.",
-            confidenceAdjustmentNote = "Confidence derived from multi-timeframe confluent filters.",
+            marketContextAlignment = "Local adaptive wave structure reflects deterministic MTF trend state.",
+            alternativeCountRisk = "Alternative count remains secondary until structural invalidation breaks.",
+            invalidationRiskNote = "Strict risk adherence enforced via deterministic closed-candle stops.",
+            confirmationTrigger = ha?.waitCondition ?: "Closed-candle confirmation on entry timeframe.",
+            uncertaintyExplanation = "Cloud Gemini AI unavailable ($errorDetail); deterministic engine active.",
+            confidenceAdjustmentNote = "Confluence reflects quantitative MTF & structure scoring only.",
             modelUsed = "futurespulse-adaptive-fallback",
             generatedAtMillis = nowMs,
             fromCache = false,
@@ -400,13 +451,19 @@ class GeminiInstitutionalAiClient(context: Context) {
             elliottInsight = elliottInsight,
             modelUsed = "futurespulse-adaptive-fallback",
             generatedAtMillis = nowMs,
-            entryPrice = plan?.entryPrice ?: stdPlan?.entryPrice ?: analysis.ticker.lastPrice,
-            entryZoneLow = plan?.entryZoneLow,
-            entryZoneHigh = plan?.entryZoneHigh,
-            stopLoss = plan?.stopLoss ?: stdPlan?.stopLoss,
-            tp1 = plan?.takeProfit1 ?: stdPlan?.takeProfit1,
-            netRrTp1 = plan?.netRiskRewardTp1 ?: stdPlan?.netRiskRewardTp1,
-            invalidationCondition = plan?.invalidationCondition ?: "Structure invalidation level"
+            entryPrice = if (isConfirmedSetup) (plan?.entryPrice ?: stdPlan?.entryPrice) else null,
+            entryZoneLow = if (isConfirmedSetup) plan?.entryZoneLow else null,
+            entryZoneHigh = if (isConfirmedSetup) plan?.entryZoneHigh else null,
+            stopLoss = if (isConfirmedSetup) (plan?.stopLoss ?: stdPlan?.stopLoss) else null,
+            tp1 = if (isConfirmedSetup) (plan?.takeProfit1 ?: stdPlan?.takeProfit1) else null,
+            netRrTp1 = if (isConfirmedSetup) (plan?.netRiskRewardTp1 ?: stdPlan?.netRiskRewardTp1) else null,
+            invalidationCondition = plan?.invalidationCondition ?: "Structure invalidation level",
+            tp2 = if (isConfirmedSetup) (plan?.takeProfit2 ?: stdPlan?.takeProfit2) else null,
+            tp3 = if (isConfirmedSetup) (plan?.takeProfit3 ?: stdPlan?.takeProfit3) else null,
+            isSignalConfirmed = isConfirmedSetup,
+            completionStatusBadge = completionBadge,
+            entryStatusLabel = entryStatusLabel,
+            aiErrorDetail = errorDetail
         )
     }
 
@@ -472,13 +529,33 @@ class GeminiInstitutionalAiClient(context: Context) {
             reasonCodes.add(0, "HARD_SAFETY_VETO")
         }
 
+        val isConfirmedSetup = if (ha != null) {
+            ha.decision == HighAccuracyDecision.CONFIRMED_LONG || ha.decision == HighAccuracyDecision.CONFIRMED_SHORT
+        } else {
+            analysis.direction != com.example.model.SignalDirection.NEUTRAL && stdPlan != null
+        }
+
         val displayStatus = when {
-            hardSafetyBlocked -> "SAFETY BLOCKED"
-            finalDecision == "APPROVE" && ha?.decision == HighAccuracyDecision.CONFIRMED_LONG -> "CONFIRMED LONG"
-            finalDecision == "APPROVE" && ha?.decision == HighAccuracyDecision.CONFIRMED_SHORT -> "CONFIRMED SHORT"
-            finalDecision == "APPROVE" -> "AI APPROVED"
-            finalDecision == "REJECT" -> "AI REJECTED"
-            else -> "AI WAITING"
+            ha?.finalOutcome == FinalSignalOutcome.DATA_UNAVAILABLE -> "DATA UNAVAILABLE"
+            ha?.finalOutcome == FinalSignalOutcome.INVALID_SETUP -> "SIGNAL INVALIDATED"
+            hardSafetyBlocked -> "SIGNAL INVALIDATED"
+            finalDecision == "APPROVE" && ha?.decision == HighAccuracyDecision.CONFIRMED_LONG -> "SIGNAL CONFIRMED"
+            finalDecision == "APPROVE" && ha?.decision == HighAccuracyDecision.CONFIRMED_SHORT -> "SIGNAL CONFIRMED"
+            finalDecision == "APPROVE" && isConfirmedSetup -> "SIGNAL CONFIRMED"
+            ha?.finalOutcome == FinalSignalOutcome.WAIT || finalDecision == "WAIT" -> "WAITING FOR ENTRY"
+            else -> "SIGNAL NOT CONFIRMED"
+        }
+        val entryStatusLabel = when {
+            ha?.finalOutcome == FinalSignalOutcome.DATA_UNAVAILABLE -> "DATA UNAVAILABLE"
+            ha?.finalOutcome == FinalSignalOutcome.INVALID_SETUP || hardSafetyBlocked -> "SIGNAL INVALIDATED"
+            isConfirmedSetup && finalDecision == "APPROVE" -> "SIGNAL CONFIRMED"
+            ha?.finalOutcome == FinalSignalOutcome.WAIT || finalDecision == "WAIT" -> "WAITING FOR ENTRY"
+            else -> "SIGNAL NOT CONFIRMED"
+        }
+        val completionBadge = when (ha?.finalOutcome) {
+            FinalSignalOutcome.DATA_UNAVAILABLE -> "DATA UNAVAILABLE"
+            FinalSignalOutcome.INVALID_SETUP -> "SIGNAL INVALIDATED"
+            else -> "AI ANALYSIS COMPLETED"
         }
 
         val quantStatus = if (ha != null) {
@@ -545,6 +622,7 @@ class GeminiInstitutionalAiClient(context: Context) {
             isFallback = modelUsed == FALLBACK_MODEL
         )
 
+        val confirmedEntryAvailable = isConfirmedSetup && finalDecision != "REJECT"
         return LiveGeminiAiBriefing(
             symbol = analysis.symbol,
             timeframe = analysis.timeframe,
@@ -553,13 +631,19 @@ class GeminiInstitutionalAiClient(context: Context) {
             elliottInsight = elliottInsight,
             modelUsed = modelUsed,
             generatedAtMillis = nowMs,
-            entryPrice = plan?.entryPrice ?: stdPlan?.entryPrice ?: analysis.ticker.lastPrice,
-            entryZoneLow = plan?.entryZoneLow,
-            entryZoneHigh = plan?.entryZoneHigh,
-            stopLoss = plan?.stopLoss ?: stdPlan?.stopLoss,
-            tp1 = plan?.takeProfit1 ?: stdPlan?.takeProfit1,
-            netRrTp1 = plan?.netRiskRewardTp1 ?: stdPlan?.netRiskRewardTp1,
-            invalidationCondition = plan?.invalidationCondition ?: primaryInv.takeIf { it.isNotBlank() }
+            entryPrice = if (confirmedEntryAvailable) (plan?.entryPrice ?: stdPlan?.entryPrice) else null,
+            entryZoneLow = if (confirmedEntryAvailable) plan?.entryZoneLow else null,
+            entryZoneHigh = if (confirmedEntryAvailable) plan?.entryZoneHigh else null,
+            stopLoss = if (confirmedEntryAvailable) (plan?.stopLoss ?: stdPlan?.stopLoss) else null,
+            tp1 = if (confirmedEntryAvailable) (plan?.takeProfit1 ?: stdPlan?.takeProfit1) else null,
+            netRrTp1 = if (confirmedEntryAvailable) (plan?.netRiskRewardTp1 ?: stdPlan?.netRiskRewardTp1) else null,
+            invalidationCondition = plan?.invalidationCondition ?: primaryInv.takeIf { it.isNotBlank() },
+            tp2 = if (confirmedEntryAvailable) (plan?.takeProfit2 ?: stdPlan?.takeProfit2) else null,
+            tp3 = if (confirmedEntryAvailable) (plan?.takeProfit3 ?: stdPlan?.takeProfit3) else null,
+            isSignalConfirmed = confirmedEntryAvailable,
+            completionStatusBadge = completionBadge,
+            entryStatusLabel = entryStatusLabel,
+            aiErrorDetail = null
         )
     }
 

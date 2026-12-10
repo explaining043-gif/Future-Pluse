@@ -48,6 +48,10 @@ export interface MultiTimeframeStructureReport {
     hasModerateConflict: boolean;
     trendlineBreaks: TrendlineBreak[];
     summary: string;
+    alignedCount?: number;
+    neutralCount?: number;
+    opposingCount?: number;
+    missingCount?: number;
 }
 
 function isBullish(b: TrendBiasLevel): boolean {
@@ -265,9 +269,15 @@ export function analyzeMultiTimeframeStructure(params: {
         : "NEUTRAL";
 
     let alignmentScore = 35;
+    let alignedCount = 0;
+    let opposingCount = 0;
+    const neutralCount = details.filter((d) => d.trendBias === "NEUTRAL").length;
+    const missingCount = orderedTimeframes.filter((tf) => !statusesByTimeframe[tf] || !structureByTimeframe[tf]).length;
+
     if (details.length > 0 && overallStructuralBias !== "NEUTRAL") {
         const targetBull = isBullish(overallStructuralBias);
-        const alignedCount = details.filter((d) => (targetBull && isBullish(d.trendBias)) || (!targetBull && isBearish(d.trendBias))).length;
+        alignedCount = details.filter((d) => (targetBull && isBullish(d.trendBias)) || (!targetBull && isBearish(d.trendBias))).length;
+        opposingCount = details.filter((d) => (targetBull && isBearish(d.trendBias)) || (!targetBull && isBullish(d.trendBias))).length;
         const base = Math.floor((alignedCount / details.length) * 100);
         const penalty = conflicts.reduce((s, c) => s + (c.severity === "MAJOR" ? 22 : 10), 0);
         alignmentScore = Math.max(0, Math.min(100, base - penalty));
@@ -276,7 +286,7 @@ export function analyzeMultiTimeframeStructure(params: {
     const hasMajorConflict = conflicts.some((c) => c.severity === "MAJOR");
     const hasModerateConflict = conflicts.some((c) => c.severity === "MODERATE");
 
-    let summary = `${overallStructuralBias} bias (${alignmentScore}% MTF align)`;
+    let summary = `${overallStructuralBias} bias (${alignmentScore}% MTF align • ${alignedCount}A/${neutralCount}N/${opposingCount}O/${missingCount}M)`;
     if (conflicts.length > 0) summary += ` • ${conflicts.length} conflict(s)`;
     else summary += " • No HTF conflicts";
     if (trendlineBreaks.length > 0) summary += ` • ${trendlineBreaks[0].description}`;
@@ -289,6 +299,10 @@ export function analyzeMultiTimeframeStructure(params: {
         hasMajorConflict,
         hasModerateConflict,
         trendlineBreaks,
-        summary
+        summary,
+        alignedCount,
+        neutralCount,
+        opposingCount,
+        missingCount
     };
 }

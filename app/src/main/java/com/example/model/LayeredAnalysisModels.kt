@@ -131,7 +131,11 @@ data class MultiTimeframeStructureReport(
     val conflicts: List<TimeframeConflict>,
     val hasMajorConflict: Boolean,
     val trendlineBreaks: List<TrendlineBreak>,
-    val summary: String
+    val summary: String,
+    val alignedCount: Int = 0,
+    val neutralCount: Int = 0,
+    val opposingCount: Int = 0,
+    val missingCount: Int = 0
 )
 
 // ==================== LAYER 3: SUPPORT, RESISTANCE & LIQUIDITY ====================
@@ -234,9 +238,22 @@ enum class ChartPatternKind(
     CUP_AND_HANDLE("Cup & Handle", PatternCategory.CONTINUATION, true)
 }
 
+enum class CandlestickDirection(val label: String) {
+    BULLISH("Bullish"),
+    BEARISH("Bearish"),
+    NEUTRAL("Neutral")
+}
+
+enum class CandlestickPatternState(val label: String) {
+    FORMING_PATTERN("Forming Pattern"),
+    CONFIRMED_PATTERN("Confirmed Pattern"),
+    INVALIDATED_PATTERN("Invalidated Pattern")
+}
+
 enum class CandlestickConfirmationState {
     PROVISIONAL,
-    CONFIRMED
+    CONFIRMED,
+    INVALIDATED
 }
 
 data class CandleMetrics(
@@ -257,36 +274,40 @@ data class CandleMetrics(
 
 enum class CandlestickPatternKind(
     val label: String,
-    val isBullish: Boolean
+    val direction: CandlestickDirection
 ) {
-    HAMMER("Hammer", true),
-    INVERTED_HAMMER("Inverted Hammer", true),
-    SHOOTING_STAR("Shooting Star", false),
-    HANGING_MAN("Hanging Man", false),
-    BULLISH_ENGULFING("Bullish Engulfing", true),
-    BEARISH_ENGULFING("Bearish Engulfing", false),
-    MORNING_STAR("Morning Star", true),
-    EVENING_STAR("Evening Star", false),
-    PIERCING_PATTERN("Piercing Pattern", true),
-    DARK_CLOUD_COVER("Dark Cloud Cover", false),
-    TWEEZER_BOTTOM("Tweezer Bottom", true),
-    TWEEZER_TOP("Tweezer Top", false),
-    THREE_WHITE_SOLDIERS("Three White Soldiers", true),
-    THREE_BLACK_CROWS("Three Black Crows", false),
-    BULLISH_PIN_BAR("Bullish Pin Bar", true),
-    BEARISH_PIN_BAR("Bearish Pin Bar", false),
-    DOJI("Doji", false),
-    DRAGONFLY_DOJI("Dragonfly Doji", true),
-    GRAVESTONE_DOJI("Gravestone Doji", false),
-    SPINNING_TOP("Spinning Top", false),
-    INSIDE_BAR("Inside Bar", false),
-    OUTSIDE_BAR("Outside Bar", true),
-    BULLISH_HARAMI("Bullish Harami", true),
-    BEARISH_HARAMI("Bearish Harami", false),
-    BULLISH_HARAMI_CROSS("Bullish Harami Cross", true),
-    BEARISH_HARAMI_CROSS("Bearish Harami Cross", false),
-    BULLISH_MARUBOZU("Bullish Momentum Candle", true),
-    BEARISH_MARUBOZU("Bearish Momentum Candle", false)
+    HAMMER("Hammer", CandlestickDirection.BULLISH),
+    INVERTED_HAMMER("Inverted Hammer", CandlestickDirection.BULLISH),
+    SHOOTING_STAR("Shooting Star", CandlestickDirection.BEARISH),
+    HANGING_MAN("Hanging Man", CandlestickDirection.BEARISH),
+    BULLISH_ENGULFING("Bullish Engulfing", CandlestickDirection.BULLISH),
+    BEARISH_ENGULFING("Bearish Engulfing", CandlestickDirection.BEARISH),
+    MORNING_STAR("Morning Star", CandlestickDirection.BULLISH),
+    EVENING_STAR("Evening Star", CandlestickDirection.BEARISH),
+    PIERCING_PATTERN("Piercing Pattern", CandlestickDirection.BULLISH),
+    DARK_CLOUD_COVER("Dark Cloud Cover", CandlestickDirection.BEARISH),
+    TWEEZER_BOTTOM("Tweezer Bottom", CandlestickDirection.BULLISH),
+    TWEEZER_TOP("Tweezer Top", CandlestickDirection.BEARISH),
+    THREE_WHITE_SOLDIERS("Three White Soldiers", CandlestickDirection.BULLISH),
+    THREE_BLACK_CROWS("Three Black Crows", CandlestickDirection.BEARISH),
+    BULLISH_PIN_BAR("Bullish Pin Bar", CandlestickDirection.BULLISH),
+    BEARISH_PIN_BAR("Bearish Pin Bar", CandlestickDirection.BEARISH),
+    DOJI("Doji", CandlestickDirection.NEUTRAL),
+    DRAGONFLY_DOJI("Dragonfly Doji", CandlestickDirection.BULLISH),
+    GRAVESTONE_DOJI("Gravestone Doji", CandlestickDirection.BEARISH),
+    SPINNING_TOP("Spinning Top", CandlestickDirection.NEUTRAL),
+    INSIDE_BAR("Inside Bar", CandlestickDirection.NEUTRAL),
+    OUTSIDE_BAR("Outside Bar", CandlestickDirection.NEUTRAL),
+    BULLISH_HARAMI("Bullish Harami", CandlestickDirection.BULLISH),
+    BEARISH_HARAMI("Bearish Harami", CandlestickDirection.BEARISH),
+    BULLISH_HARAMI_CROSS("Bullish Harami Cross", CandlestickDirection.BULLISH),
+    BEARISH_HARAMI_CROSS("Bearish Harami Cross", CandlestickDirection.BEARISH),
+    BULLISH_MARUBOZU("Bullish Momentum Candle", CandlestickDirection.BULLISH),
+    BEARISH_MARUBOZU("Bearish Momentum Candle", CandlestickDirection.BEARISH);
+
+    val isBullish: Boolean get() = direction == CandlestickDirection.BULLISH
+    val isBearish: Boolean get() = direction == CandlestickDirection.BEARISH
+    val isNeutral: Boolean get() = direction == CandlestickDirection.NEUTRAL
 }
 
 enum class PatternState(val label: String) {
@@ -324,7 +345,15 @@ data class DetectedCandlestickPattern(
     val volumeRatio: Double,
     val qualityScore: Int,
     val confirmationState: CandlestickConfirmationState = CandlestickConfirmationState.CONFIRMED,
-    val metrics: CandleMetrics? = null
+    val metrics: CandleMetrics? = null,
+    val direction: CandlestickDirection = kind.direction,
+    val patternState: CandlestickPatternState = when (confirmationState) {
+        CandlestickConfirmationState.CONFIRMED -> CandlestickPatternState.CONFIRMED_PATTERN
+        CandlestickConfirmationState.PROVISIONAL -> CandlestickPatternState.FORMING_PATTERN
+        CandlestickConfirmationState.INVALIDATED -> CandlestickPatternState.INVALIDATED_PATTERN
+    },
+    val priorTrendAligned: Boolean = false,
+    val atKeyZone: Boolean = contextZoneNote != null
 )
 
 data class PatternDetectionReport(

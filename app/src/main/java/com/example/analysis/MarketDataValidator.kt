@@ -20,7 +20,8 @@ object MarketDataValidator {
         rawCandles: List<Candle>,
         feedSource: MarketFeedSource = MarketFeedSource.BINANCE_FUTURES,
         nowMillis: Long = System.currentTimeMillis(),
-        allowStaleHistorical: Boolean = false
+        allowStaleHistorical: Boolean = false,
+        isOptional: Boolean = false
     ): DataValidationResult {
         val issues = mutableListOf<String>()
         val cleanSymbol = symbol.trim().uppercase()
@@ -37,7 +38,9 @@ object MarketDataValidator {
                 latestClosedCandleTimeMillis = null,
                 issues = issues + "No candle data received for ${timeframe.label}",
                 droppedUnclosedCandle = false,
-                isMirrorFallback = feedSource == MarketFeedSource.BINANCE_VISION_MIRROR
+                isMirrorFallback = feedSource == MarketFeedSource.BINANCE_VISION_MIRROR,
+                isOptional = isOptional,
+                isStale = true
             )
         }
 
@@ -101,11 +104,13 @@ object MarketDataValidator {
             issues += "Detected $invalidOhlcCount malformed OHLCV bars on ${timeframe.label}"
         }
 
+        var isStale = false
         val latestClosed = closedCandles.lastOrNull()
         if (!allowStaleHistorical && latestClosed != null) {
             val ageMillis = nowMillis - latestClosed.closeTime
             val maxAllowedAge = expectedStep * 2L + 120_000L
             if (ageMillis > maxAllowedAge) {
+                isStale = true
                 val ageMins = ageMillis / 60_000L
                 issues += "Stale ${timeframe.label} feed (${ageMins}m since last candle close)"
             }
@@ -119,7 +124,9 @@ object MarketDataValidator {
             latestClosedCandleTimeMillis = latestClosed?.closeTime,
             issues = issues,
             droppedUnclosedCandle = droppedUnclosed,
-            isMirrorFallback = feedSource == MarketFeedSource.BINANCE_VISION_MIRROR
+            isMirrorFallback = feedSource == MarketFeedSource.BINANCE_VISION_MIRROR,
+            isOptional = isOptional,
+            isStale = isStale
         )
     }
 }

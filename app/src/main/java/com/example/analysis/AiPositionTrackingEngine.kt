@@ -15,7 +15,9 @@ object AiPositionTrackingEngine {
     fun evaluatePosition(
         position: ExchangePositionSnapshot,
         analysis: ChartAnalysis?,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        marketCategory: String = "Futures Perpetual",
+        matchedSignalId: String? = position.matchedSignalId
     ): AiPositionEvaluation {
         val entry = position.avgEntryPrice
         val mark = position.effectiveMarketPrice
@@ -110,6 +112,7 @@ object AiPositionTrackingEngine {
             AiPositionDecisionState.CRITICAL_RISK -> "Close position immediately or add margin."
         }
 
+        val tfCode = analysis?.timeframe?.code?.uppercase() ?: "15M"
         return AiPositionEvaluation(
             positionKey = position.positionKey,
             symbol = position.symbol,
@@ -130,9 +133,13 @@ object AiPositionTrackingEngine {
             riskLevel = riskLevel,
             explanation = explanation,
             supportingEvidence = evidence,
-            relevantTimeframe = analysis?.timeframe?.code?.uppercase() ?: "15M",
+            relevantTimeframe = tfCode,
             recommendedAction = recommendedAction,
-            analyzedAtMillis = nowMillis
+            analyzedAtMillis = nowMillis,
+            marketCategory = marketCategory,
+            positionId = position.positionKey,
+            signalId = matchedSignalId,
+            timeframe = tfCode
         )
     }
 

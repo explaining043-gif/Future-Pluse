@@ -1,6 +1,8 @@
 import type { Candle } from "./indicators.ts";
 
 export const TimeframeCode = {
+    M1: "1m",
+    M5: "5m",
     M15: "15m",
     H1: "1h",
     H4: "4h",
@@ -9,6 +11,8 @@ export const TimeframeCode = {
 export type TimeframeCode = (typeof TimeframeCode)[keyof typeof TimeframeCode];
 
 export const TIMEFRAME_DURATION_MS: Record<TimeframeCode, number> = {
+    "1m": 60 * 1000,
+    "5m": 5 * 60 * 1000,
     "15m": 15 * 60 * 1000,
     "1h": 60 * 60 * 1000,
     "4h": 4 * 60 * 60 * 1000,
@@ -23,6 +27,8 @@ export interface DataValidationResult {
     latestClosedCandleTimeMillis: number | null;
     issues: string[];
     droppedUnclosedCandle: boolean;
+    isOptional?: boolean;
+    isStale?: boolean;
 }
 
 const MIN_CLOSED_CANDLES = 60;
@@ -40,7 +46,8 @@ export function validateMarketData(
     timeframe: TimeframeCode,
     rawCandles: Candle[],
     nowMillis = Date.now(),
-    allowStaleHistorical = false
+    allowStaleHistorical = false,
+    isOptional = false
 ): DataValidationResult {
     const issues: string[] = [];
     const cleanSymbol = symbol.trim().toUpperCase();
@@ -57,7 +64,9 @@ export function validateMarketData(
             closedCandles: [],
             latestClosedCandleTimeMillis: null,
             issues: [...issues, `No candle data received for ${timeframe}`],
-            droppedUnclosedCandle: false
+            droppedUnclosedCandle: false,
+            isOptional,
+            isStale: false
         };
     }
 
@@ -119,10 +128,12 @@ export function validateMarketData(
     }
 
     const latestClosed = closedCandles.length > 0 ? closedCandles[closedCandles.length - 1] : null;
+    let isStale = false;
     if (!allowStaleHistorical && latestClosed !== null) {
         const ageMillis = nowMillis - latestClosed.closeTime;
         const maxAllowedAge = expectedStep * 2 + 120_000;
         if (ageMillis > maxAllowedAge) {
+            isStale = true;
             const ageMins = Math.floor(ageMillis / 60_000);
             issues.push(`Stale ${timeframe} feed (${ageMins}m since last candle close)`);
         }
@@ -135,6 +146,8 @@ export function validateMarketData(
         closedCandles,
         latestClosedCandleTimeMillis: latestClosed ? latestClosed.closeTime : null,
         issues,
-        droppedUnclosedCandle
+        droppedUnclosedCandle,
+        isOptional,
+        isStale
     };
 }

@@ -36,7 +36,10 @@ data class PersistedSignalRecord(
     val calibrationSampleNote: String = "",
     val invalidationReason: String? = null,
     val invalidatedAtMillis: Long? = null,
-    val modeName: String = AnalysisMode.HIGH_ACCURACY.name
+    val modeName: String = AnalysisMode.HIGH_ACCURACY.name,
+    val signalVersion: Int = 1,
+    val lifecycleDecisionName: String = SignalLifecycleDecision.CONFIRMED.name,
+    val marketCategory: String = "Futures Perpetual"
 )
 
 data class PersistedSignalCooldown(

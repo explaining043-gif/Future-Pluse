@@ -3,6 +3,9 @@ package com.example.analysis
 import com.example.model.BreakoutDirection
 import com.example.model.Candle
 import com.example.model.CandlePatternType
+import com.example.model.CandlestickDirection
+import com.example.model.CandlestickPatternState
+import com.example.model.DetectedCandlestickPattern
 import com.example.model.MarketStructureState
 import com.example.model.PriceActionSetup
 import com.example.model.SrReactionType
@@ -212,10 +215,22 @@ object PriceActionEngine {
             details += "Bearish rejection off causal resistance zone"
         }
 
-        // 4. Closed Candle Pattern Detection
-        val candlePattern = detectCandlePattern(candles, volumeSma20, evalIndex, atr)
+        // 4. Closed Candle Pattern Detection (with 3-state direction & completion)
+        val detectedCandles = CandlestickPatternDetector.detect(
+            candles = candles,
+            atr = atr,
+            volumeSma20 = volumeSma20,
+            evalIndex = evalIndex
+        )
+        val primaryCandle = detectedCandles.firstOrNull {
+            it.direction != CandlestickDirection.NEUTRAL && it.patternState == CandlestickPatternState.CONFIRMED_PATTERN
+        } ?: detectedCandles.firstOrNull()
+        val candlePattern = CandlePatternType.fromKind(primaryCandle?.kind)
+        val candleDirection = primaryCandle?.direction ?: CandlestickDirection.NEUTRAL
+        val candleState = primaryCandle?.patternState ?: CandlestickPatternState.INVALIDATED_PATTERN
+        val candleScore = primaryCandle?.qualityScore ?: 0
         if (candlePattern != CandlePatternType.NONE) {
-            details += "Candle Pattern: ${candlePattern.label}"
+            details += "Candle Pattern: ${candlePattern.label} (${candleDirection.label}, ${candleState.label})"
         }
 
         return PriceActionSetup(
@@ -228,7 +243,10 @@ object PriceActionEngine {
             swingLows = supports,
             details = details,
             resistanceLevels = richResistances,
-            supportLevels = richSupports
+            supportLevels = richSupports,
+            candlePatternDirection = candleDirection,
+            candlePatternState = candleState,
+            candlePatternScore = candleScore
         )
     }
 
@@ -327,7 +345,9 @@ object PriceActionEngine {
             volumeSma20 = volumeSma20,
             evalIndex = evalIndex
         )
-        val best = patterns.firstOrNull() ?: return CandlePatternType.NONE
+        val best = patterns.firstOrNull {
+            it.direction != CandlestickDirection.NEUTRAL && it.patternState == CandlestickPatternState.CONFIRMED_PATTERN
+        } ?: patterns.firstOrNull() ?: return CandlePatternType.NONE
         return CandlePatternType.fromKind(best.kind)
     }
 

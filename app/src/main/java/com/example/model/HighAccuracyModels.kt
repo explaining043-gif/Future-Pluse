@@ -56,8 +56,17 @@ enum class CandlePatternType(
     GRAVESTONE_DOJI("Gravestone Doji", isBearish = true),
     SPINNING_TOP("Spinning Top"),
     INSIDE_BAR("Inside Bar"),
-    OUTSIDE_BAR("Outside Bar", isBullish = true),
+    OUTSIDE_BAR("Outside Bar"),
     NONE("None");
+
+    val direction: CandlestickDirection
+        get() = when {
+            isBullish -> CandlestickDirection.BULLISH
+            isBearish -> CandlestickDirection.BEARISH
+            else -> CandlestickDirection.NEUTRAL
+        }
+
+    val isNeutral: Boolean get() = !isBullish && !isBearish
 
     companion object {
         fun fromKind(kind: com.example.model.CandlestickPatternKind?): CandlePatternType = when (kind) {
@@ -133,6 +142,15 @@ enum class HighAccuracyDecision(val label: String, val shortLabel: String) {
     NO_TRADE("NO TRADE", "NO TRADE")
 }
 
+enum class SignalLifecycleDecision(val label: String) {
+    WAIT("WAIT"),
+    WATCH("WATCH"),
+    CONFIRMED("CONFIRMED"),
+    REJECTED("REJECTED"),
+    EXPIRED("EXPIRED"),
+    INVALIDATED("INVALIDATED")
+}
+
 data class DataValidationResult(
     val isValid: Boolean,
     val symbol: String,
@@ -141,7 +159,9 @@ data class DataValidationResult(
     val latestClosedCandleTimeMillis: Long?,
     val issues: List<String>,
     val droppedUnclosedCandle: Boolean,
-    val isMirrorFallback: Boolean
+    val isMirrorFallback: Boolean,
+    val isOptional: Boolean = false,
+    val isStale: Boolean = false
 )
 
 data class TimeframeTrendStatus(
@@ -219,7 +239,15 @@ data class PriceActionSetup(
     val swingLows: List<Double>,
     val details: List<String>,
     val resistanceLevels: List<StructuralLevel> = emptyList(),
-    val supportLevels: List<StructuralLevel> = emptyList()
+    val supportLevels: List<StructuralLevel> = emptyList(),
+    val candlePatternDirection: CandlestickDirection = candlePattern.direction,
+    val candlePatternState: CandlestickPatternState = if (candlePattern == CandlePatternType.NONE) {
+        CandlestickPatternState.INVALIDATED_PATTERN
+    } else {
+        CandlestickPatternState.CONFIRMED_PATTERN
+    },
+    val candlePatternScore: Int = 0,
+    val opposingCandlePattern: CandlePatternType = CandlePatternType.NONE
 )
 
 data class SignalGateResult(
@@ -313,7 +341,16 @@ data class HighAccuracyEvaluation(
     val waitCondition: String? = null,
     val explainableReport: ExplainableAnalysisReport? = null,
     val elliottWave: ElliottWaveAnalysis? = null,
-    val adaptiveReport: AdaptiveDecisionReport? = null
+    val adaptiveReport: AdaptiveDecisionReport? = null,
+    val lifecycleDecision: SignalLifecycleDecision = when (finalOutcome) {
+        FinalSignalOutcome.CONFIRMED_LONG, FinalSignalOutcome.CONFIRMED_SHORT -> SignalLifecycleDecision.CONFIRMED
+        FinalSignalOutcome.WAIT -> SignalLifecycleDecision.WAIT
+        FinalSignalOutcome.INVALID_SETUP -> SignalLifecycleDecision.INVALIDATED
+        FinalSignalOutcome.DATA_UNAVAILABLE, FinalSignalOutcome.NO_TRADE -> SignalLifecycleDecision.REJECTED
+    },
+    val signalVersion: Int = 1,
+    val marketCategory: String = "Futures Perpetual",
+    val optionalTimingNote: String? = null
 )
 
 enum class BacktestRegime(val label: String) {

@@ -98,6 +98,16 @@ object TradeGuidanceNotificationManager {
             )
         }
 
+        if (current.tp1Completed && previous?.tp1Completed != true) {
+            emitOnce(
+                alertType = ProfitGuidanceAlertType.RUNNER_CONTINUATION,
+                dedupSuffix = "runner_started",
+                title = "${current.symbol} TP1 Executed — Runner Active",
+                body = "Remaining ${String.format(Locale.US, "%.4f", current.snapshot.size)} ${current.symbol} is now managed by Adaptive Profit Runner.",
+                prefAllowed = prefs.alertOnPartialOrClosed
+            )
+        }
+
         if (current.executedPartialQtyTotal > (previous?.executedPartialQtyTotal ?: 0.0) + 1e-9) {
             val deltaQty = current.executedPartialQtyTotal - (previous?.executedPartialQtyTotal ?: 0.0)
             emitOnce(
@@ -115,7 +125,7 @@ object TradeGuidanceNotificationManager {
                     alertType = ProfitGuidanceAlertType.TP_APPROACHING,
                     dedupSuffix = "tp${tp.tpIndex}_approaching",
                     title = "${current.symbol} Approaching TP${tp.tpIndex}",
-                    body = "Target ${formatNum(tp.targetPrice)} (${tp.rationale}) is near. Suggested scale: ${tp.suggestedBookPct.toInt()}%.",
+                    body = "Target ${formatNum(tp.targetPrice)} (${tp.rationale}) is near. Adaptive estimate: ${tp.suggestedBookPct.toInt()}%.",
                     prefAllowed = prefs.alertOnTpApproaching
                 )
             } else if (tp.status == TargetExecutionStatus.REACHED_UNCONFIRMED) {
@@ -123,7 +133,7 @@ object TradeGuidanceNotificationManager {
                     alertType = ProfitGuidanceAlertType.TP_REACHED,
                     dedupSuffix = "tp${tp.tpIndex}_reached",
                     title = "${current.symbol} Reached TP${tp.tpIndex}",
-                    body = "Consider booking ${tp.suggestedBookPct.toInt()}% manually on Bybit at ${formatNum(tp.targetPrice)}.",
+                    body = "Review TP${tp.tpIndex} confirmation in FuturePlus (~${tp.suggestedBookPct.toInt()}% at ${formatNum(tp.targetPrice)}).",
                     prefAllowed = prefs.alertOnTpReached
                 )
             }
@@ -133,7 +143,7 @@ object TradeGuidanceNotificationManager {
             emitOnce(
                 alertType = ProfitGuidanceAlertType.BREAK_EVEN_SUGGESTED,
                 dedupSuffix = "be",
-                title = "${current.symbol}: Consider Net Break-Even",
+                title = "${current.symbol}: Net Break-Even Ready",
                 body = current.breakEvenAdvice.rationale,
                 prefAllowed = prefs.alertOnBreakEven
             )
@@ -148,7 +158,7 @@ object TradeGuidanceNotificationManager {
             emitOnce(
                 alertType = ProfitGuidanceAlertType.TRAILING_TIGHTENED,
                 dedupSuffix = "trail_${formatNum(newTrail)}",
-                title = "${current.symbol}: Tighten Trailing Stop",
+                title = "${current.symbol}: Trailing Stop Update Ready",
                 body = "Suggested protected SL moved to ${formatNum(newTrail)} (${current.trailingStopAdvice.structuralAnchorLabel}).",
                 prefAllowed = prefs.alertOnTrailingTighten
             )
@@ -199,6 +209,53 @@ object TradeGuidanceNotificationManager {
         return emitted to firedKeys
     }
 
+    fun buildConfirmationRequiredNotification(
+        recommendation: com.example.model.PendingConfirmationRecommendation
+    ): ProfitGuidanceNotification {
+        return ProfitGuidanceNotification(
+            dedupKey = "${recommendation.lifecycleId}:CONFIRM_REQ:${recommendation.confirmationId}",
+            lifecycleId = recommendation.lifecycleId,
+            positionKey = recommendation.positionKey,
+            symbol = recommendation.symbol,
+            side = recommendation.side,
+            alertType = ProfitGuidanceAlertType.ACTION_CONFIRMATION_REQUIRED,
+            title = "Confirm Action: ${recommendation.symbol} ${recommendation.actionType.label}",
+            body = "${recommendation.title} — ${recommendation.reason}",
+            triggerPrice = recommendation.triggerPriceAtCreation,
+            createdAtMillis = recommendation.createdAtMillis,
+            acknowledged = false
+        )
+    }
+
+    fun buildExecutionOutcomeNotification(
+        recommendation: com.example.model.PendingConfirmationRecommendation,
+        audit: com.example.model.ExecutionAuditRecord,
+        nowMillis: Long
+    ): ProfitGuidanceNotification {
+        val succeeded = audit.status == com.example.model.ProfitConfirmationStatus.EXECUTED_VERIFIED
+        return ProfitGuidanceNotification(
+            dedupKey = "${recommendation.lifecycleId}:EXEC:${audit.auditId}",
+            lifecycleId = recommendation.lifecycleId,
+            positionKey = recommendation.positionKey,
+            symbol = recommendation.symbol,
+            side = recommendation.side,
+            alertType = if (succeeded) {
+                ProfitGuidanceAlertType.EXECUTION_VERIFIED
+            } else {
+                ProfitGuidanceAlertType.EXECUTION_FAILED
+            },
+            title = if (succeeded) {
+                "Verified on Bybit: ${recommendation.symbol} ${recommendation.actionType.label}"
+            } else {
+                "Action Not Executed: ${recommendation.symbol} ${recommendation.actionType.label}"
+            },
+            body = recommendation.resolutionNote ?: audit.failureReason ?: audit.status.label,
+            triggerPrice = audit.avgFillPrice ?: recommendation.triggerPriceAtCreation,
+            createdAtMillis = nowMillis,
+            acknowledged = false
+        )
+    }
+
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -233,6 +290,10 @@ object TradeGuidanceNotificationManager {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(SignalNotificationHelper.EXTRA_NAVIGATE_TAB, "TRADES")
             putExtra(SignalNotificationHelper.EXTRA_NAVIGATE_SYMBOL, alert.symbol)
+            putExtra(SignalNotificationHelper.EXTRA_POSITION_ID, alert.positionKey)
+            putExtra(SignalNotificationHelper.EXTRA_SIDE, alert.side.name)
+            putExtra(SignalNotificationHelper.EXTRA_MARKET_CATEGORY, "Futures Perpetual")
+            putExtra(SignalNotificationHelper.EXTRA_ENTRY_PRICE, alert.triggerPrice)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,

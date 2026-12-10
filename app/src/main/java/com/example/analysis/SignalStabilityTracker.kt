@@ -4,6 +4,7 @@ import com.example.model.AnalysisMode
 import com.example.model.BotConfig
 import com.example.model.BreakoutDirection
 import com.example.model.CandlePatternType
+import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
 import com.example.model.HighAccuracyEvaluation
 import com.example.model.HighAccuracySignalState
@@ -13,6 +14,7 @@ import com.example.model.PersistedSignalCooldown
 import com.example.model.PersistedSignalRecord
 import com.example.model.PersistedSignalStabilitySnapshot
 import com.example.model.PriceActionSetup
+import com.example.model.SignalLifecycleDecision
 import com.example.model.SignalQuality
 import com.example.model.SignalStabilityLoadResult
 import com.example.model.SignalStabilityLoadStatus
@@ -52,7 +54,8 @@ data class TrackedSignalRecord(
     ),
     val invalidationReason: String? = evaluation.invalidationReason,
     val invalidatedAtMillis: Long? = evaluation.invalidatedAtMillis,
-    val hasFullContext: Boolean = evaluation.mtfStatuses.isNotEmpty() || evaluation.gates.isNotEmpty()
+    val hasFullContext: Boolean = evaluation.mtfStatuses.isNotEmpty() || evaluation.gates.isNotEmpty(),
+    val signalVersion: Int = evaluation.signalVersion.coerceAtLeast(1)
 )
 
 /**
@@ -180,12 +183,16 @@ class SignalStabilityTracker(
                     nowMillis >= eval.expiresAtMillis
                 ) {
                     expiredOnRestore++
+                    val nextVer = restoredRecord.signalVersion + 1
                     restoredRecord.copy(
                         evaluation = eval.copy(
                             signalState = HighAccuracySignalState.EXPIRED,
+                            lifecycleDecision = SignalLifecycleDecision.EXPIRED,
+                            signalVersion = nextVer,
                             evaluatedAtMillis = nowMillis
                         ),
-                        lastEvaluatedAtMillis = nowMillis
+                        lastEvaluatedAtMillis = nowMillis,
+                        signalVersion = nextVer
                     )
                 } else {
                     restoredRecord
@@ -280,9 +287,11 @@ class SignalStabilityTracker(
         h4Trend: TrendBias?,
         config: BotConfig,
         nowMillis: Long = System.currentTimeMillis(),
-        reversalInvalidationReason: String? = null
+        reversalInvalidationReason: String? = null,
+        isConfirmedStructuralReversal: Boolean = false
     ): HighAccuracyEvaluation {
-        val key = "${candidate.symbol}_${candidate.entryTimeframe.code}"
+        val normSymbol = candidate.symbol.trim().uppercase()
+        val key = "${normSymbol}_${candidate.entryTimeframe.code}"
         val existing = records[key]
         var stateChanged = false
 
@@ -325,8 +334,11 @@ class SignalStabilityTracker(
                         else -> reversalInvalidationReason!!
                     }
                     justInvalidatedByReversal = !slHit && !htfFlipped && reversalTriggered
+                    val nextVer = activeRecord.signalVersion + 1
                     val updated = eval.copy(
                         signalState = HighAccuracySignalState.INVALIDATED,
+                        lifecycleDecision = SignalLifecycleDecision.INVALIDATED,
+                        signalVersion = nextVer,
                         rejectionReasons = (eval.rejectionReasons + reason).distinct(),
                         invalidationReason = reason,
                         invalidatedAtMillis = nowMillis,
@@ -336,20 +348,25 @@ class SignalStabilityTracker(
                         evaluation = updated,
                         lastEvaluatedAtMillis = nowMillis,
                         invalidationReason = reason,
-                        invalidatedAtMillis = nowMillis
+                        invalidatedAtMillis = nowMillis,
+                        signalVersion = nextVer
                     )
                     records[key] = activeRecord
                     updateArchiveEntryLocked(activeRecord)
                     stateChanged = true
                 }
                 expired -> {
+                    val nextVer = activeRecord.signalVersion + 1
                     val updated = eval.copy(
                         signalState = HighAccuracySignalState.EXPIRED,
+                        lifecycleDecision = SignalLifecycleDecision.EXPIRED,
+                        signalVersion = nextVer,
                         evaluatedAtMillis = nowMillis
                     )
                     activeRecord = activeRecord.copy(
                         evaluation = updated,
-                        lastEvaluatedAtMillis = nowMillis
+                        lastEvaluatedAtMillis = nowMillis,
+                        signalVersion = nextVer
                     )
                     records[key] = activeRecord
                     updateArchiveEntryLocked(activeRecord)
@@ -362,21 +379,26 @@ class SignalStabilityTracker(
             }
         }
 
-        if (justInvalidatedByReversal && activeRecord != null) {
+        if (justInvalidatedByReversal && activeRecord != null && !isConfirmedStructuralReversal) {
             if (stateChanged) persistCurrentStateLocked(nowMillis)
             return activeRecord.evaluation.copy(
                 decision = HighAccuracyDecision.NO_TRADE,
-                netTradePlan = null
+                netTradePlan = null,
+                lifecycleDecision = SignalLifecycleDecision.INVALIDATED,
+                signalVersion = activeRecord.signalVersion
             )
         }
 
-        // 2. If candidate is NO_TRADE, return existing lifecycle info if still CONFIRMED on exact same candle;
-        //    otherwise return candidate as PENDING/INVALIDATED/EXPIRED without mutating archived signals.
+        // 2. If candidate is NO_TRADE, tolerate healthy-trend pullbacks on active CONFIRMED signals;
+        //    otherwise return candidate lifecycle (WAIT/WATCH/REJECTED/INVALIDATED/EXPIRED) without mutating archived signals.
         if (candidate.decision == HighAccuracyDecision.NO_TRADE) {
-            if (activeRecord != null &&
+            val isPullbackInHealthyTrend = activeRecord != null &&
                 activeRecord.evaluation.signalState == HighAccuracySignalState.CONFIRMED &&
-                activeRecord.evaluation.candleConfirmationTimeMillis == candidate.candleConfirmationTimeMillis
-            ) {
+                (activeRecord.evaluation.candleConfirmationTimeMillis == candidate.candleConfirmationTimeMillis ||
+                    candidate.finalOutcome == FinalSignalOutcome.WAIT ||
+                    candidate.lifecycleDecision == SignalLifecycleDecision.WAIT ||
+                    candidate.lifecycleDecision == SignalLifecycleDecision.WATCH)
+            if (isPullbackInHealthyTrend && activeRecord != null) {
                 val hydrated = hydrateIfNeededLocked(activeRecord, candidate)
                 records[key] = hydrated
                 if (stateChanged) persistCurrentStateLocked(nowMillis)
@@ -388,18 +410,31 @@ class SignalStabilityTracker(
                 HighAccuracySignalState.EXPIRED -> HighAccuracySignalState.EXPIRED
                 else -> HighAccuracySignalState.PENDING
             }
+            val lifecycleDec = when (terminalState) {
+                HighAccuracySignalState.INVALIDATED -> SignalLifecycleDecision.INVALIDATED
+                HighAccuracySignalState.EXPIRED -> SignalLifecycleDecision.EXPIRED
+                HighAccuracySignalState.PENDING -> when (candidate.lifecycleDecision) {
+                    SignalLifecycleDecision.WAIT, SignalLifecycleDecision.WATCH, SignalLifecycleDecision.REJECTED -> candidate.lifecycleDecision
+                    else -> if (candidate.finalOutcome == FinalSignalOutcome.WAIT) SignalLifecycleDecision.WAIT else SignalLifecycleDecision.REJECTED
+                }
+                HighAccuracySignalState.CONFIRMED -> SignalLifecycleDecision.CONFIRMED
+                else -> SignalLifecycleDecision.REJECTED
+            }
             return candidate.copy(
                 signalState = terminalState,
+                lifecycleDecision = lifecycleDec,
+                signalVersion = activeRecord?.signalVersion ?: candidate.signalVersion,
                 signalId = activeRecord?.signalId?.takeIf { terminalState != HighAccuracySignalState.PENDING },
                 invalidationReason = activeRecord?.invalidationReason?.takeIf { terminalState == HighAccuracySignalState.INVALIDATED },
                 invalidatedAtMillis = activeRecord?.invalidatedAtMillis?.takeIf { terminalState == HighAccuracySignalState.INVALIDATED }
             )
         }
 
-        // 3. Duplicate Signal Prevention: exact same (symbol, timeframe, candleCloseTime) already confirmed
+        // 3. Duplicate Signal Prevention: exact same (symbol, timeframe, candleCloseTime, direction) already confirmed
         if (activeRecord != null &&
             activeRecord.evaluation.candleConfirmationTimeMillis == candidate.candleConfirmationTimeMillis &&
-            activeRecord.evaluation.signalState == HighAccuracySignalState.CONFIRMED
+            activeRecord.evaluation.signalState == HighAccuracySignalState.CONFIRMED &&
+            activeRecord.evaluation.decision == candidate.decision
         ) {
             val hydrated = hydrateIfNeededLocked(activeRecord, candidate)
             records[key] = hydrated
@@ -418,28 +453,58 @@ class SignalStabilityTracker(
             return hydrated.evaluation
         }
 
-        // 5. Contradictory Signal Protection: do not flip direction while prior confirmed signal is still active
+        // 5. Contradictory Signal Mutual Exclusion: block non-reversal flips while prior signal is CONFIRMED,
+        //    but allow genuinely CONFIRMED structural reversals to supersede/invalidate prior opposite signal cleanly.
+        var priorVersionForNewSignal = activeRecord?.signalVersion ?: 0
         if (activeRecord != null &&
             activeRecord.evaluation.signalState == HighAccuracySignalState.CONFIRMED &&
             activeRecord.evaluation.decision != candidate.decision
         ) {
-            if (stateChanged) persistCurrentStateLocked(nowMillis)
-            return candidate.copy(
-                decision = HighAccuracyDecision.NO_TRADE,
-                signalState = HighAccuracySignalState.PENDING,
-                netTradePlan = null,
-                rejectionReasons = candidate.rejectionReasons +
-                    "Blocked by active opposite ${activeRecord.evaluation.decision.label} signal until invalidated/expired"
+            if (!isConfirmedStructuralReversal) {
+                if (stateChanged) persistCurrentStateLocked(nowMillis)
+                return candidate.copy(
+                    decision = HighAccuracyDecision.NO_TRADE,
+                    signalState = HighAccuracySignalState.PENDING,
+                    lifecycleDecision = SignalLifecycleDecision.REJECTED,
+                    signalVersion = activeRecord.signalVersion,
+                    netTradePlan = null,
+                    rejectionReasons = candidate.rejectionReasons +
+                        "Blocked by active opposite ${activeRecord.evaluation.decision.label} signal until invalidated/expired"
+                )
+            }
+            val revSuperReason = "Superseded by confirmed ${candidate.decision.label} structural reversal"
+            val nextInvVer = activeRecord.signalVersion + 1
+            val supersededEval = activeRecord.evaluation.copy(
+                signalState = HighAccuracySignalState.INVALIDATED,
+                lifecycleDecision = SignalLifecycleDecision.INVALIDATED,
+                signalVersion = nextInvVer,
+                rejectionReasons = (activeRecord.evaluation.rejectionReasons + revSuperReason).distinct(),
+                invalidationReason = revSuperReason,
+                invalidatedAtMillis = nowMillis,
+                evaluatedAtMillis = nowMillis
             )
+            val supersededRecord = activeRecord.copy(
+                evaluation = supersededEval,
+                lastEvaluatedAtMillis = nowMillis,
+                invalidationReason = revSuperReason,
+                invalidatedAtMillis = nowMillis,
+                signalVersion = nextInvVer
+            )
+            records[key] = supersededRecord
+            updateArchiveEntryLocked(supersededRecord)
+            priorVersionForNewSignal = nextInvVer
+            stateChanged = true
         }
 
-        // 6. Cooldown check per (symbol, timeframe)
-        if (hasPriorConfirm && nowMillis - lastConfirmed < cooldownMillis) {
+        // 6. Cooldown check per (symbol, timeframe) — bypassed ONLY by genuinely confirmed structural reversal
+        if (hasPriorConfirm && nowMillis - lastConfirmed < cooldownMillis && !isConfirmedStructuralReversal) {
             if (stateChanged) persistCurrentStateLocked(nowMillis)
             val remainMin = ((cooldownMillis - (nowMillis - lastConfirmed)) / 60_000L).coerceAtLeast(1L)
             return candidate.copy(
                 decision = HighAccuracyDecision.NO_TRADE,
                 signalState = HighAccuracySignalState.PENDING,
+                lifecycleDecision = SignalLifecycleDecision.WAIT,
+                signalVersion = priorVersionForNewSignal.coerceAtLeast(1),
                 netTradePlan = null,
                 rejectionReasons = candidate.rejectionReasons +
                     "Signal cooldown active (${remainMin}m remaining for ${candidate.symbol} ${candidate.entryTimeframe.label})"
@@ -463,21 +528,30 @@ class SignalStabilityTracker(
             return candidate.copy(
                 decision = HighAccuracyDecision.NO_TRADE,
                 signalState = priorTerminalState,
+                lifecycleDecision = when (priorTerminalState) {
+                    HighAccuracySignalState.INVALIDATED -> SignalLifecycleDecision.INVALIDATED
+                    HighAccuracySignalState.EXPIRED -> SignalLifecycleDecision.EXPIRED
+                    else -> SignalLifecycleDecision.REJECTED
+                },
+                signalVersion = activeRecord?.signalVersion ?: candidate.signalVersion,
                 netTradePlan = null,
                 rejectionReasons = candidate.rejectionReasons +
                     "Duplicate signal suppressed for closed candle (${candidate.symbol} ${candidate.entryTimeframe.label})"
             )
         }
 
-        // 7. Confirm and lock new immutable snapshot
+        // 7. Confirm and lock new immutable snapshot (with signalVersion increment & mutual exclusion)
         val signalId = candidate.signalId ?: generateUniqueSignalId(
             symbol = candidate.symbol,
             timeframe = candidate.entryTimeframe,
             decision = candidate.decision,
             candleConfirmationTimeMillis = candidate.candleConfirmationTimeMillis
         )
+        val nextSignalVersion = (priorVersionForNewSignal + 1).coerceAtLeast(1)
         val confirmed = candidate.copy(
             signalState = HighAccuracySignalState.CONFIRMED,
+            lifecycleDecision = SignalLifecycleDecision.CONFIRMED,
+            signalVersion = nextSignalVersion,
             signalId = signalId,
             invalidationReason = null,
             invalidatedAtMillis = null
@@ -489,13 +563,14 @@ class SignalStabilityTracker(
             lastEvaluatedAtMillis = nowMillis,
             signalId = signalId,
             dedupeId = candidateDedupeId,
-            hasFullContext = confirmed.mtfStatuses.isNotEmpty() || confirmed.gates.isNotEmpty()
+            hasFullContext = confirmed.mtfStatuses.isNotEmpty() || confirmed.gates.isNotEmpty(),
+            signalVersion = nextSignalVersion
         )
         records[key] = newRecord
         lastConfirmedMillisByKey[key] = nowMillis
         activeCooldowns[key] = PersistedSignalCooldown(
             key = key,
-            symbol = confirmed.symbol.trim().uppercase(),
+            symbol = normSymbol,
             timeframeCode = confirmed.entryTimeframe.code,
             lastSignalId = signalId,
             lastConfirmedAtMillis = nowMillis,
@@ -749,7 +824,10 @@ class SignalStabilityTracker(
             calibrationSampleNote = eval.calibrationSampleNote,
             invalidationReason = invalidationReason,
             invalidatedAtMillis = invalidatedAtMillis,
-            modeName = eval.mode.name
+            modeName = eval.mode.name,
+            signalVersion = signalVersion,
+            lifecycleDecisionName = eval.lifecycleDecision.name,
+            marketCategory = eval.marketCategory
         )
     }
 
@@ -827,7 +905,17 @@ class SignalStabilityTracker(
             spotFallbackBlocked = false,
             signalId = signalId,
             invalidationReason = invalidationReason,
-            invalidatedAtMillis = invalidatedAtMillis
+            invalidatedAtMillis = invalidatedAtMillis,
+            lifecycleDecision = SignalLifecycleDecision.entries.firstOrNull { it.name == lifecycleDecisionName }
+                ?: when (state) {
+                    HighAccuracySignalState.CONFIRMED -> SignalLifecycleDecision.CONFIRMED
+                    HighAccuracySignalState.INVALIDATED -> SignalLifecycleDecision.INVALIDATED
+                    HighAccuracySignalState.EXPIRED -> SignalLifecycleDecision.EXPIRED
+                    HighAccuracySignalState.PENDING -> SignalLifecycleDecision.WAIT
+                    else -> SignalLifecycleDecision.REJECTED
+                },
+            signalVersion = signalVersion.coerceAtLeast(1),
+            marketCategory = marketCategory.ifBlank { "Futures Perpetual" }
         )
 
         val key = "${eval.symbol}_${tf.code}"
@@ -840,7 +928,8 @@ class SignalStabilityTracker(
             dedupeId = dedupeId,
             invalidationReason = invalidationReason,
             invalidatedAtMillis = invalidatedAtMillis,
-            hasFullContext = false
+            hasFullContext = false,
+            signalVersion = signalVersion.coerceAtLeast(1)
         )
     }
 

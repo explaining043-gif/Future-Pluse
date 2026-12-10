@@ -32,6 +32,14 @@ data class SignalAlertRule(
         get() = Timeframe.fromCode(timeframeCode)
 }
 
+enum class SignalAlertCategory(val label: String) {
+    NORMAL_SIGNAL_UPDATE("Signal Update"),
+    ENTRY_SIGNAL("Entry Signal"),
+    CONFIRMED_REVERSAL("Confirmed Reversal"),
+    POSITION_INVALIDATION("Position Invalidation"),
+    EMERGENCY_RISK_WARNING("Emergency Risk Warning")
+}
+
 data class TriggeredAlertEvent(
     val id: String,
     val symbol: String,
@@ -55,7 +63,10 @@ data class TriggeredAlertEvent(
     val scoreSummary: String? = null,
     val timeframeSummaryText: String? = null,
     val expiresAtMillis: Long? = null,
-    val isMissedSync: Boolean = false
+    val isMissedSync: Boolean = false,
+    val alertCategory: SignalAlertCategory = SignalAlertCategory.NORMAL_SIGNAL_UPDATE,
+    val signalVersion: Int = 1,
+    val marketCategory: String = "Futures Perpetual"
 ) {
     val direction: SignalDirection
         get() = SignalDirection.entries.firstOrNull { it.name == directionName } ?: SignalDirection.NEUTRAL

@@ -217,6 +217,8 @@ export function evaluateAdaptiveMtf(params: {
         });
     }
 
+    const missingCount = orderedTimeframes.filter((tf) => !statusesByTimeframe[tf]).length;
+
     if (roleAssessments.length === 0) {
         return {
             mode,
@@ -226,9 +228,21 @@ export function evaluateAdaptiveMtf(params: {
             conflictBlocksStrategy: true,
             allowsCandidate: false,
             requiresWait: false,
-            explanation: "No valid multi-timeframe assessments available."
+            explanation: "No valid multi-timeframe assessments available.",
+            alignedCount: 0,
+            neutralCount: 0,
+            opposingCount: 0,
+            missingCount
         };
     }
+
+    const strictAlignedCount = roleAssessments.filter(
+        (r) => (wantBull && isBullish(r.trendBias)) || (!wantBull && isBearish(r.trendBias))
+    ).length;
+    const neutralTfCount = roleAssessments.filter((r) => r.trendBias === "NEUTRAL").length;
+    const opposingTfCount = roleAssessments.filter(
+        (r) => (wantBull && isBearish(r.trendBias)) || (!wantBull && isBullish(r.trendBias))
+    ).length;
 
     const macroRole = roleAssessments.find((r) => r.role === AdaptiveMtfRole.MACRO_CONTEXT_1D) ?? null;
     const mainRole = roleAssessments.find((r) => r.role === AdaptiveMtfRole.MAIN_STRUCTURE_4H) ?? roleAssessments[0];
@@ -263,10 +277,11 @@ export function evaluateAdaptiveMtf(params: {
         const mainAligned = (wantBull && isBullish(mainRole.trendBias)) || (!wantBull && isBearish(mainRole.trendBias));
         const macroSupportsOrNeutral = !macroOpposes;
         const conflict = !mainAligned || !macroSupportsOrNeutral || shortTermOpposes;
-        const alignedCount = roleAssessments.filter(
-            (r) => (wantBull && isBullish(r.trendBias)) || (!wantBull && isBearish(r.trendBias)) || r.trendBias === "NEUTRAL"
-        ).length;
-        const alignPct = clamp(Math.trunc((alignedCount / roleAssessments.length) * 100.0), 0, 100);
+        const alignPct = clamp(
+            Math.trunc(((strictAlignedCount + neutralTfCount * 0.25) / roleAssessments.length) * 100.0),
+            0,
+            100
+        );
         const highVolTolerance = strategy === AdaptiveStrategyType.HIGH_VOLATILITY && mainAligned && !macroOpposes;
 
         const blocks = highVolTolerance ? !mainAligned || !macroSupportsOrNeutral : conflict;
@@ -282,8 +297,12 @@ export function evaluateAdaptiveMtf(params: {
             allowsCandidate: allows,
             requiresWait,
             explanation: !blocks
-                ? `Trend continuation aligned across ${mainRole.timeframe} main structure and ${shortTermRole.timeframe} context.`
-                : `HTF trend continuation conflict: 1D=${macroRole?.trendBias ?? "N/A"}, ${mainRole.timeframe}=${mainRole.trendBias}, ${shortTermRole.timeframe}=${shortTermRole.trendBias}.`
+                ? `Trend continuation aligned across ${mainRole.timeframe} main structure and ${shortTermRole.timeframe} context (${strictAlignedCount} aligned, ${neutralTfCount} neutral, ${opposingTfCount} opposing).`
+                : `HTF trend continuation conflict: 1D=${macroRole?.trendBias ?? "N/A"}, ${mainRole.timeframe}=${mainRole.trendBias}, ${shortTermRole.timeframe}=${shortTermRole.trendBias}.`,
+            alignedCount: strictAlignedCount,
+            neutralCount: neutralTfCount,
+            opposingCount: opposingTfCount,
+            missingCount
         };
     }
 
@@ -418,7 +437,11 @@ export function evaluateAdaptiveMtf(params: {
                 ? `Countertrend ${wantBull ? "bullish" : "bearish"} reversal blocked: ${mainRole.timeframe}/${macroRole?.timeframe ?? ""} prior trend shows no exhaustion/CHoCH shift (Exhaustion ${lifecycleReport.exhaustionScore}/100).`
                 : waitNeeded
                 ? `Contextual HTF opposition noted (${macroRole?.trendBias ?? mainRole.trendBias}) with exhaustion (${lifecycleReport.exhaustionScore}/100); waiting for closed ${entryRole.timeframe} reversal confirmation/retest.`
-                : `Countertrend reversal permitted: prior HTF trend exhausted while ${shortTermRole.timeframe}/${entryRole.timeframe} structural shift confirmed.`
+                : `Countertrend reversal permitted: prior HTF trend exhausted while ${shortTermRole.timeframe}/${entryRole.timeframe} structural shift confirmed.`,
+            alignedCount: strictAlignedCount,
+            neutralCount: neutralTfCount,
+            opposingCount: opposingTfCount,
+            missingCount
         };
     }
 
@@ -441,7 +464,11 @@ export function evaluateAdaptiveMtf(params: {
             requiresWait,
             explanation: allows
                 ? `Range trading context validated on ${mainRole.timeframe}; trading boundary S/R or sweep reclaims.`
-                : `Range trading blocked: ${mainRole.timeframe} exhibits active directional trend (${mainRole.trendBias}).`
+                : `Range trading blocked: ${mainRole.timeframe} exhibits active directional trend (${mainRole.trendBias}).`,
+            alignedCount: strictAlignedCount,
+            neutralCount: neutralTfCount,
+            opposingCount: opposingTfCount,
+            missingCount
         };
     }
 
@@ -464,6 +491,10 @@ export function evaluateAdaptiveMtf(params: {
         requiresWait,
         explanation: allows
             ? `Volatility compression breakout evaluated against ${mainRole.timeframe} boundary without blocking HTF impulse.`
-            : `Breakout blocked by non-exhausted opposing ${mainRole.timeframe} trend (${mainRole.trendBias}).`
+            : `Breakout blocked by non-exhausted opposing ${mainRole.timeframe} trend (${mainRole.trendBias}).`,
+        alignedCount: strictAlignedCount,
+        neutralCount: neutralTfCount,
+        opposingCount: opposingTfCount,
+        missingCount
     };
 }

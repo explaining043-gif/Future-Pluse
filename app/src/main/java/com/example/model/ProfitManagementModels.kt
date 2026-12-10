@@ -20,27 +20,86 @@ enum class PositionOriginKind(val label: String) {
 }
 
 enum class ProfitLifecycleState(val label: String) {
+    POSITION_OPEN("Position Open"),
+    POSITION_ANALYZING("Position Analyzing"),
     POSITION_DETECTED("Position Detected"),
     TRADE_INITIALIZED("Trade Initialized"),
     ACTIVE_MONITORING("Active Monitoring"),
     PROFIT_ZONE_APPROACHING("Profit Zone Approaching"),
     TP1_APPROACHING("TP1 Approaching"),
     TP1_REACHED("TP1 Reached"),
+    TP1_RECOMMENDED("TP1 Recommended"),
+    TP1_AWAITING_CONFIRMATION("TP1 Awaiting Confirmation"),
+    TP1_EXECUTED("TP1 Executed"),
+    RUNNER_ACTIVE("Runner Active"),
     TP2_APPROACHING("TP2 Approaching"),
     TP2_REACHED("TP2 Reached"),
     TP3_APPROACHING("TP3 Approaching"),
     TP3_REACHED("TP3 Reached"),
     PROFIT_PROTECTION("Profit Protection"),
     BREAK_EVEN_SUGGESTED("Break-Even Suggested"),
+    BREAK_EVEN_RECOMMENDED("Break-Even Recommended"),
+    BREAK_EVEN_AWAITING_CONFIRMATION("Break-Even Awaiting Confirmation"),
+    BREAK_EVEN_EXECUTED("Break-Even Executed"),
     TRAILING_PROTECTION_SUGGESTED("Trailing Protection Suggested"),
+    TRAILING_UPDATE_RECOMMENDED("Trailing Update Recommended"),
+    TRAILING_AWAITING_CONFIRMATION("Trailing Awaiting Confirmation"),
     REVERSAL_WARNING("Reversal Warning"),
     EXIT_RECOMMENDED("Exit Recommended"),
+    FINAL_EXIT_RECOMMENDED("Final Exit Recommended"),
+    EXIT_AWAITING_CONFIRMATION("Exit Awaiting Confirmation"),
     STOP_LOSS_APPROACHING("Stop Loss Approaching"),
     POSITION_PARTIALLY_CLOSED("Partially Closed"),
     POSITION_CLOSED("Position Closed"),
     DATA_UNAVAILABLE("Data Unavailable");
 
     val isTerminal: Boolean get() = this == POSITION_CLOSED
+}
+
+enum class AdaptiveTp1Decision(val label: String) {
+    HOLD_FOR_EXPANSION("Hold — Strong Trend Runway"),
+    TAKE_PARTIAL_TP1("Take Adaptive Partial TP1"),
+    HOLD_AND_MOVE_SL_INSTEAD("Too Small to Split — Protect via SL"),
+    FULL_EXIT_SMALL_POSITION("Too Small to Split — Full Exit"),
+    COMPLETED_LOCKED("TP1 Already Executed")
+}
+
+enum class AdaptiveRunnerState(val label: String, val uiStatusTitle: String) {
+    STRONG_CONTINUATION("Strong Continuation", "STRONG TREND — HOLD RUNNER"),
+    HEALTHY_CONTINUATION("Healthy Continuation", "HEALTHY TREND — CONTINUE MONITORING"),
+    MOMENTUM_WEAKENING("Momentum Weakening", "MOMENTUM WEAKENING — PROTECTION REVIEW"),
+    REVERSAL_WARNING("Reversal Warning", "REVERSAL WARNING — REVIEW EXIT"),
+    CONFIRMED_STRUCTURAL_REVERSAL("Confirmed Structural Reversal", "STRUCTURE INVALIDATED — EXIT RECOMMENDED"),
+    TRADE_THESIS_INVALIDATED("Trade Thesis Invalidated", "STRUCTURE INVALIDATED — EXIT RECOMMENDED")
+}
+
+enum class BreakEvenTier(val label: String) {
+    NONE("Not Eligible"),
+    ENTRY_PRICE_ONLY("Entry-Price Break-Even"),
+    FEE_AWARE_NET("Fee-Aware Net Break-Even"),
+    PROFIT_LOCK_STOP("Profit-Lock Stop")
+}
+
+enum class ConfirmationActionType(val label: String) {
+    TP1_PARTIAL_CLOSE("TP1 Partial Close"),
+    RUNNER_PARTIAL_CLOSE("Runner Partial Close"),
+    MOVE_SL_BREAK_EVEN("Move SL to Break-Even"),
+    UPDATE_TRAILING_SL("Update Trailing Stop"),
+    FULL_POSITION_EXIT("Full Position Exit")
+}
+
+enum class ProfitConfirmationStatus(val label: String) {
+    PENDING("Awaiting User Confirmation"),
+    CONFIRMED_EXECUTING("Submitting to Bybit..."),
+    EXECUTED_VERIFIED("Executed & Verified"),
+    REJECTED("Rejected by User"),
+    EXPIRED("Expired"),
+    INVALIDATED_MARKET_CHANGED("Invalidated (Market Changed)"),
+    INVALIDATED_POSITION_CLOSED("Invalidated (Position Closed)"),
+    FAILED("Execution Failed");
+
+    val isTerminal: Boolean
+        get() = this != PENDING && this != CONFIRMED_EXECUTING
 }
 
 enum class ReversalExitTier(val label: String, val severityRank: Int) {
@@ -77,6 +136,10 @@ enum class ProfitGuidanceAlertType(val label: String) {
     POSITION_DETECTED("New Position Detected"),
     TP_APPROACHING("Profit Target Approaching"),
     TP_REACHED("Profit Target Reached"),
+    ACTION_CONFIRMATION_REQUIRED("Confirmation Required"),
+    RUNNER_CONTINUATION("Profit Runner Active"),
+    EXECUTION_VERIFIED("Exchange Action Verified"),
+    EXECUTION_FAILED("Exchange Action Failed"),
     BREAK_EVEN_SUGGESTED("Break-Even Protection Suggested"),
     TRAILING_TIGHTENED("Trailing Stop Tightened"),
     REVERSAL_WARNING("Reversal Exit Warning"),
@@ -86,6 +149,15 @@ enum class ProfitGuidanceAlertType(val label: String) {
     POSITION_CLOSED("Position Closed"),
     DATA_UNAVAILABLE("Guidance Data Unavailable")
 }
+
+data class InstrumentTradingRules(
+    val symbol: String,
+    val tickSize: Double = 0.01,
+    val qtyStep: Double = 0.001,
+    val minOrderQty: Double = 0.001,
+    val maxOrderQty: Double = 100_000.0,
+    val fetchedAtMillis: Long = 0L
+)
 
 data class ExchangePositionSnapshot(
     val positionKey: String,
@@ -209,7 +281,13 @@ data class BreakEvenAdvice(
     val isAlreadyProtectedAtBreakEven: Boolean,
     val totalRoundTripCostPct: Double,
     val fundingBufferPct: Double,
-    val rationale: String
+    val rationale: String,
+    val tier: BreakEvenTier = BreakEvenTier.FEE_AWARE_NET,
+    val entryOnlyBreakEvenPrice: Double = rawEntryPrice,
+    val profitLockPrice: Double? = null,
+    val proposedSlPrice: Double = netBreakEvenPrice,
+    val estimatedFeesAndFundingUsd: Double = 0.0,
+    val expectedNetOutcomeIfTriggeredUsd: Double = 0.0
 )
 
 data class TrailingStopAdvice(
@@ -222,7 +300,102 @@ data class TrailingStopAdvice(
     val structuralAnchorLabel: String,
     val estProtectedNetProfitUsd: Double?,
     val slRiskWarning: String?,
+    val rationale: String,
+    val selectedMethod: TrailingStopType = TrailingStopType.ATR_AND_SWING,
+    val tickAdjustedSuggestedSl: Double? = newSuggestedSl,
+    val volatilityBufferPrice: Double = 0.0
+)
+
+data class AdaptiveTp1Assessment(
+    val tp1Price: Double,
+    val tp1Completed: Boolean = false,
+    val decision: AdaptiveTp1Decision,
+    val recommendedClosePct: Double,
+    val rawRecommendedQty: Double,
+    val adjustedCloseQty: Double,
+    val remainingQtyAfterTp1: Double,
+    val estimatedGrossPnlUsd: Double,
+    val estimatedNetPnlUsd: Double,
+    val estimatedFeesAndFundingUsd: Double,
+    val expectedNetRrAtTp1: Double,
+    val shouldHoldInsteadOfTp1: Boolean,
+    val tooSmallForPartialClose: Boolean = false,
+    val smallPositionAlternative: String? = null,
+    val rationale: String,
+    val supportingSignals: List<String> = emptyList()
+)
+
+data class AdaptiveRunnerAssessment(
+    val isActive: Boolean,
+    val runnerState: AdaptiveRunnerState,
+    val uiStatusHeadline: String,
+    val remainingQty: Double,
+    val remainingRatioPct: Double,
+    val currentRoiPct: Double,
+    val highestObservedRoiPct: Double,
+    val peakPriceSinceTp1: Double,
+    val runnerNetUnrealizedPnlUsd: Double,
+    val recommendedPartialClosePct: Double? = null,
+    val recommendedExitFull: Boolean = false,
+    val holdReasons: List<String> = emptyList(),
+    val riskSignals: List<String> = emptyList(),
+    val trailingGuidanceSummary: String,
     val rationale: String
+)
+
+data class PendingConfirmationRecommendation(
+    val confirmationId: String,
+    val lifecycleId: String,
+    val positionKey: String,
+    val symbol: String,
+    val side: ProfitPositionSide,
+    val positionIdx: Int,
+    val actionType: ConfirmationActionType,
+    val status: ProfitConfirmationStatus = ProfitConfirmationStatus.PENDING,
+    val title: String,
+    val reason: String,
+    val proposedClosePct: Double? = null,
+    val proposedOrderQty: Double? = null,
+    val remainingQtyAfterAction: Double? = null,
+    val proposedStopLoss: Double? = null,
+    val currentExchangeStopLoss: Double? = null,
+    val netBreakEvenPrice: Double? = null,
+    val triggerPriceAtCreation: Double,
+    val estimatedGrossPnlUsd: Double? = null,
+    val estimatedFeesAndFundingUsd: Double? = null,
+    val estimatedNetPnlUsd: Double? = null,
+    val expectedNetRr: Double? = null,
+    val idempotencyKey: String,
+    val createdAtMillis: Long,
+    val expiresAtMillis: Long,
+    val resolvedAtMillis: Long? = null,
+    val resolutionNote: String? = null,
+    val exchangeOrderId: String? = null,
+    val verifiedFillQty: Double? = null,
+    val verifiedFillPrice: Double? = null
+)
+
+data class ExecutionAuditRecord(
+    val auditId: String,
+    val confirmationId: String,
+    val lifecycleId: String,
+    val positionKey: String,
+    val symbol: String,
+    val side: ProfitPositionSide,
+    val positionIdx: Int,
+    val actionType: ConfirmationActionType,
+    val idempotencyKey: String,
+    val requestedQty: Double? = null,
+    val requestedSl: Double? = null,
+    val status: ProfitConfirmationStatus,
+    val exchangeOrderId: String? = null,
+    val filledQty: Double? = null,
+    val avgFillPrice: Double? = null,
+    val realizedPnlUsd: Double? = null,
+    val feeUsd: Double? = null,
+    val failureReason: String? = null,
+    val createdAtMillis: Long,
+    val verifiedAtMillis: Long? = null
 )
 
 data class StructuralProtectionAssessment(
@@ -308,7 +481,9 @@ data class ProfitGuidanceAlertPreferences(
     val alertOnExitRecommended: Boolean = true,
     val alertOnSlApproaching: Boolean = true,
     val alertOnPartialOrClosed: Boolean = true,
-    val alertOnDataUnavailable: Boolean = false
+    val alertOnDataUnavailable: Boolean = false,
+    val alertOnConfirmationRequired: Boolean = true,
+    val alertOnExecutionOutcome: Boolean = true
 )
 
 data class MonitoredPositionState(
@@ -347,7 +522,15 @@ data class MonitoredPositionState(
     val marketCandleTimestampMillis: Long = 0L,
     val lastAnalysisTimestampMillis: Long = 0L,
     val isExchangeConnected: Boolean = true,
-    val staleReason: String? = null
+    val staleReason: String? = null,
+    val tp1Completed: Boolean = false,
+    val tp1CompletedAtMillis: Long? = null,
+    val tp1ExecutedQty: Double = 0.0,
+    val adaptiveTp1Assessment: AdaptiveTp1Assessment? = null,
+    val adaptiveRunnerAssessment: AdaptiveRunnerAssessment? = null,
+    val highestObservedRoiPct: Double = 0.0,
+    val peakPriceSinceTp1: Double? = null,
+    val instrumentRules: InstrumentTradingRules? = null
 )
 
 data class ProfitGuidancePersistedSnapshot(
@@ -357,10 +540,12 @@ data class ProfitGuidancePersistedSnapshot(
     val notifications: List<ProfitGuidanceNotification> = emptyList(),
     val alertPreferences: ProfitGuidanceAlertPreferences = ProfitGuidanceAlertPreferences(),
     val lastExchangeSyncMillis: Long = 0L,
-    val lastExchangeError: String? = null
+    val lastExchangeError: String? = null,
+    val pendingConfirmations: List<PendingConfirmationRecommendation> = emptyList(),
+    val executionAudits: List<ExecutionAuditRecord> = emptyList()
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }
 

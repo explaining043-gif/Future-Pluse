@@ -574,13 +574,17 @@ class FuturesRepository(
                 ?.invalidationReason
             val mtfPlan = HighAccuracySignalEngine.resolveMtfTimeframePlan(timeframe, mtfCandles, config)
             val mainTrendKey = mtfPlan.mainTrendTimeframe
+            val isConfirmedStructuralRev = rawHa.institutionalAnalysis?.trendReversal?.confirmedReversal == true ||
+                rawHa.adaptiveReport?.lifecycleReport?.reversalState == com.example.model.ReversalProgressionState.CONFIRMED_STRUCTURAL_REVERSAL ||
+                rawHa.adaptiveReport?.lifecycleReport?.reversalState == com.example.model.ReversalProgressionState.NEW_TREND_ESTABLISHED
             val stableHa = stabilityTracker.reconcile(
                 candidate = rawHa,
                 latestPrice = effectiveTicker.lastPrice.takeIf { it > 0.0 } ?: effectiveBaseAnalysis.candles.last().close,
                 h4Trend = rawHa.mtfStatuses[mainTrendKey]?.trend ?: rawHa.mtfStatuses[Timeframe.H4]?.trend,
                 config = config,
                 nowMillis = exchangeNow,
-                reversalInvalidationReason = revInvReason
+                reversalInvalidationReason = revInvReason,
+                isConfirmedStructuralReversal = isConfirmedStructuralRev
             )
             effectiveBaseAnalysis.copy(
                 highAccuracy = stableHa,
@@ -827,7 +831,7 @@ class FuturesRepository(
             entryTimeframe = entryTimeframe,
             candlesByTimeframe = emptyMap(),
             config = config
-        ).requiredTimeframes
+        ).allTimeframes
 
         val deferredByTf = baseRequired.associateWith { tf ->
             async {

@@ -7,6 +7,7 @@ import {
 } from "./regime.ts";
 import type { MarketStructureAnalysis } from "./structure.ts";
 import { BreakoutDirection, SrReactionType, type PriceActionSetup } from "./priceAction.ts";
+import { CandlestickDirection, CandlestickPatternState } from "./patterns.ts";
 import type { LiquidityAnalysis, ZoneLiquidityReport } from "./zones.ts";
 import type { FailedBreakoutAnalysis } from "./failedBreakout.ts";
 import type { FibonacciAnalysis } from "./fibonacci.ts";
@@ -79,11 +80,15 @@ function determineCandidateSpecs(params: {
     const divLower = momentumReport.rsiDivergence.toLowerCase();
     const bullRevEvidence =
         lifecycleReport.reversalDirection === "BULLISH_REVERSAL" ||
+        (entryPa.candlePatternDirection === CandlestickDirection.BULLISH &&
+            entryPa.candlePatternState === CandlestickPatternState.CONFIRMED_PATTERN) ||
         liquidity.latestSweep?.isBullishReclaim === true ||
         failedBreakout?.hasActiveBearTrap === true ||
         divLower.includes("bull");
     const bearRevEvidence =
         lifecycleReport.reversalDirection === "BEARISH_REVERSAL" ||
+        (entryPa.candlePatternDirection === CandlestickDirection.BEARISH &&
+            entryPa.candlePatternState === CandlestickPatternState.CONFIRMED_PATTERN) ||
         (liquidity.latestSweep !== null && !liquidity.latestSweep.isBullishReclaim) ||
         failedBreakout?.hasActiveBullTrap === true ||
         divLower.includes("bear");

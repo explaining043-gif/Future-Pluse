@@ -35,6 +35,8 @@ export const DEFAULT_CONFIRMATION_WEIGHTS: ConfirmationWeights = {
     mtfAlignmentWeight: 0.08
 };
 
+import { MarketRegime8 } from "./regime.ts";
+
 export interface ModuleConfirmation {
     moduleId: string;
     moduleName: string;
@@ -44,6 +46,8 @@ export interface ModuleConfirmation {
     confirmationStatus: ConfirmationStatus;
     dataQuality: ModuleDataQuality;
     explanation: string;
+    freshnessAgeMillis?: number;
+    staleReason?: string | null;
 }
 
 export interface ConfirmationResult {
@@ -63,6 +67,39 @@ export interface ConfirmationResult {
         confirmationSummary: string;
         conflictWarnings: string[];
     };
+    confirmedOrSupportiveCount: number;
+    neutralCount: number;
+    opposingCount: number;
+    unavailableCount: number;
+    staleCount: number;
+    activeModuleCount: number;
+    minimumThreshold: number;
+    thresholdPassed: boolean;
+    freshnessSummary: string;
+}
+
+export function minimumWeightedThreshold(
+    strategyType: AdaptiveStrategyType | null = null,
+    regime: MarketRegime8 | null = null
+): number {
+    switch (strategyType) {
+        case AdaptiveStrategyType.BULLISH_TREND_FOLLOWING:
+        case AdaptiveStrategyType.BEARISH_TREND_FOLLOWING:
+            if (regime === MarketRegime8.STRONG_BULLISH_TREND || regime === MarketRegime8.STRONG_BEARISH_TREND) return 48;
+            if (regime === MarketRegime8.HIGH_VOLATILITY) return 44;
+            return 42;
+        case AdaptiveStrategyType.BULLISH_REVERSAL:
+        case AdaptiveStrategyType.BEARISH_REVERSAL:
+            return 36;
+        case AdaptiveStrategyType.RANGE_MARKET:
+            return 35;
+        case AdaptiveStrategyType.VOLATILITY_COMPRESSION_BREAKOUT:
+            return 38;
+        case AdaptiveStrategyType.HIGH_VOLATILITY:
+            return 42;
+        default:
+            return 42;
+    }
 }
 
 export interface MtfTrendInput {
@@ -476,6 +513,7 @@ export function evaluateAdvancedConfirmation(params: {
     weights?: ConfirmationWeights;
     strategyType?: AdaptiveStrategyType | null;
     allowContextualCountertrend?: boolean;
+    regime?: MarketRegime8 | null;
 }): ConfirmationResult {
     const {
         candidateIsShort,
@@ -492,7 +530,8 @@ export function evaluateAdvancedConfirmation(params: {
         mtfStatuses,
         weights = DEFAULT_CONFIRMATION_WEIGHTS,
         strategyType = null,
-        allowContextualCountertrend = false
+        allowContextualCountertrend = false,
+        regime = null
     } = params;
 
     const want = candidateIsShort ? ModuleDirection.BEARISH : ModuleDirection.BULLISH;
@@ -545,21 +584,43 @@ export function evaluateAdvancedConfirmation(params: {
     }
 
     const distinctConflicts = Array.from(new Set(conflicts));
-    const filterPassed = distinctConflicts.length === 0;
-    const headline = `${filterPassed ? want : "NO TRADE (Conflict Filter)"} • ${entryTimeframe} • Weighted Confirm ${alignedWeighted}/100`;
-    const confirmedCount = activeModules.filter(
+    const confirmedOrSupportiveCount = allModules.filter(
         (m) => m.confirmationStatus === ConfirmationStatus.CONFIRMED || m.confirmationStatus === ConfirmationStatus.SUPPORTIVE
     ).length;
+    const neutralCount = allModules.filter((m) => m.confirmationStatus === ConfirmationStatus.NEUTRAL).length;
+    const opposingCount = allModules.filter(
+        (m) => m.confirmationStatus === ConfirmationStatus.CONFLICTING || m.confirmationStatus === ConfirmationStatus.REJECTED
+    ).length;
+    const staleCount = allModules.filter((m) => m.dataQuality === ModuleDataQuality.STALE).length;
+    const unavailableCount = allModules.filter(
+        (m) => m.confirmationStatus === ConfirmationStatus.UNAVAILABLE && m.dataQuality !== ModuleDataQuality.STALE
+    ).length;
+    const staleModules = allModules.filter((m) => m.dataQuality === ModuleDataQuality.STALE).map((m) => m.moduleName);
+    const freshnessSummary = staleModules.length === 0
+        ? `${activeModules.length}/7 active modules fresh (${unavailableCount} unavailable)`
+        : `${activeModules.length}/7 active • Stale: ${staleModules.join(", ")} • Unavailable: ${unavailableCount}`;
+
+    const minThreshold = minimumWeightedThreshold(strategyType, regime);
+    const thresholdPassed = activeModules.length >= 2 && alignedWeighted >= minThreshold;
+    const filterPassed = distinctConflicts.length === 0 && thresholdPassed;
+    const allFilterReasons = !thresholdPassed
+        ? Array.from(new Set([
+            ...distinctConflicts,
+            `Institutional weighted confirmation ${alignedWeighted}/100 below ${strategyType ?? "strategy"} minimum (${minThreshold}/100)`
+        ]))
+        : distinctConflicts;
+
+    const headline = `${filterPassed ? want : "NO TRADE (Confirm Filter)"} • ${entryTimeframe} • Weighted Confirm ${alignedWeighted}/100 (Min ${minThreshold})`;
     const verdictReason = filterPassed
-        ? `${confirmedCount}/${activeModules.length} active institutional modules align (${want}) with no structural contradictions.`
-        : `Signal Quality Filter blocked trade: ${distinctConflicts[0]}`;
+        ? `${confirmedOrSupportiveCount}/${activeModules.length} active modules align (${want}), ${neutralCount} neutral, ${opposingCount} opposing, ${unavailableCount} unavailable, ${staleCount} stale.`
+        : `Confirmation filter blocked: ${allFilterReasons[0]}`;
 
     return {
         modules: allModules,
         weightedDirectionalScore: signedWeighted,
         weightedAlignedScore: alignedWeighted,
         signalQualityFilterPassed: filterPassed,
-        conflictReasons: distinctConflicts,
+        conflictReasons: allFilterReasons,
         explanation: {
             headline,
             tradeVerdictReason: verdictReason,
@@ -569,7 +630,16 @@ export function evaluateAdvancedConfirmation(params: {
             vwapSummary: vwap.explanation,
             openInterestSummary: openInterest.explanation,
             confirmationSummary: activeModules.map((m) => `${m.moduleName}: ${m.confirmationStatus}`).join(" | "),
-            conflictWarnings: distinctConflicts
-        }
+            conflictWarnings: allFilterReasons
+        },
+        confirmedOrSupportiveCount,
+        neutralCount,
+        opposingCount,
+        unavailableCount,
+        staleCount,
+        activeModuleCount: activeModules.length,
+        minimumThreshold: minThreshold,
+        thresholdPassed,
+        freshnessSummary
     };
 }

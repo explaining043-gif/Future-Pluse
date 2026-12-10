@@ -1,5 +1,6 @@
 import type { Candle } from "./indicators.ts";
 import { BreakoutDirection, CandlePatternType, SrReactionType, type PriceActionSetup } from "./priceAction.ts";
+import { CandlestickDirection, CandlestickPatternState } from "./patterns.ts";
 import type { MarketStructureAnalysis } from "./structure.ts";
 import { MarketStructureState, StructureBreakType } from "./structure.ts";
 import type { LiquidityAnalysis, SmartMoneyAnalysis } from "./zones.ts";
@@ -413,13 +414,17 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
             (!isShort && priceAction.srReaction === SrReactionType.SUPPORT_BOUNCE) ||
             (isShort && priceAction.srReaction === SrReactionType.RESISTANCE_REJECTION)
         );
-        const hasCandlePattern = priceAction !== null && (!isShort
-            ? (priceAction.candlePattern === CandlePatternType.BULLISH_ENGULFING ||
-                priceAction.candlePattern === CandlePatternType.BULLISH_PIN_BAR ||
-                priceAction.candlePattern === CandlePatternType.STRONG_BULL_MARUBOZU)
-            : (priceAction.candlePattern === CandlePatternType.BEARISH_ENGULFING ||
-                priceAction.candlePattern === CandlePatternType.BEARISH_PIN_BAR ||
-                priceAction.candlePattern === CandlePatternType.STRONG_BEAR_MARUBOZU));
+        const wantCandleDir = !isShort ? CandlestickDirection.BULLISH : CandlestickDirection.BEARISH;
+        const hasCandlePattern = priceAction !== null &&
+            priceAction.candlePatternDirection === wantCandleDir &&
+            priceAction.candlePatternState === CandlestickPatternState.CONFIRMED_PATTERN &&
+            (!isShort
+                ? (priceAction.candlePattern === CandlePatternType.BULLISH_ENGULFING ||
+                    priceAction.candlePattern === CandlePatternType.BULLISH_PIN_BAR ||
+                    priceAction.candlePattern === CandlePatternType.STRONG_BULL_MARUBOZU)
+                : (priceAction.candlePattern === CandlePatternType.BEARISH_ENGULFING ||
+                    priceAction.candlePattern === CandlePatternType.BEARISH_PIN_BAR ||
+                    priceAction.candlePattern === CandlePatternType.STRONG_BEAR_MARUBOZU));
 
         const pd = smc?.premiumDiscount ?? null;
         const pdFavorable = pd !== null && ((!isShort && pd.zone === "DISCOUNT") || (isShort && pd.zone === "PREMIUM"));

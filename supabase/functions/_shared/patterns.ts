@@ -3,9 +3,24 @@ import type { ZoneLiquidityReport } from "./zones.ts";
 
 export const CandlestickConfirmationState = {
     PROVISIONAL: "PROVISIONAL",
-    CONFIRMED: "CONFIRMED"
+    CONFIRMED: "CONFIRMED",
+    INVALIDATED: "INVALIDATED"
 } as const;
 export type CandlestickConfirmationState = (typeof CandlestickConfirmationState)[keyof typeof CandlestickConfirmationState];
+
+export const CandlestickDirection = {
+    BULLISH: "BULLISH",
+    BEARISH: "BEARISH",
+    NEUTRAL: "NEUTRAL"
+} as const;
+export type CandlestickDirection = (typeof CandlestickDirection)[keyof typeof CandlestickDirection];
+
+export const CandlestickPatternState = {
+    FORMING_PATTERN: "FORMING_PATTERN",
+    CONFIRMED_PATTERN: "CONFIRMED_PATTERN",
+    INVALIDATED_PATTERN: "INVALIDATED_PATTERN"
+} as const;
+export type CandlestickPatternState = (typeof CandlestickPatternState)[keyof typeof CandlestickPatternState];
 
 export interface CandleMetrics {
     open: number;
@@ -55,6 +70,37 @@ export const CandlestickPatternKind = {
 } as const;
 export type CandlestickPatternKind = (typeof CandlestickPatternKind)[keyof typeof CandlestickPatternKind];
 
+export const CANDLESTICK_KIND_DIRECTION: Record<CandlestickPatternKind, CandlestickDirection> = {
+    HAMMER: CandlestickDirection.BULLISH,
+    INVERTED_HAMMER: CandlestickDirection.BULLISH,
+    SHOOTING_STAR: CandlestickDirection.BEARISH,
+    HANGING_MAN: CandlestickDirection.BEARISH,
+    BULLISH_ENGULFING: CandlestickDirection.BULLISH,
+    BEARISH_ENGULFING: CandlestickDirection.BEARISH,
+    MORNING_STAR: CandlestickDirection.BULLISH,
+    EVENING_STAR: CandlestickDirection.BEARISH,
+    PIERCING_PATTERN: CandlestickDirection.BULLISH,
+    DARK_CLOUD_COVER: CandlestickDirection.BEARISH,
+    TWEEZER_BOTTOM: CandlestickDirection.BULLISH,
+    TWEEZER_TOP: CandlestickDirection.BEARISH,
+    THREE_WHITE_SOLDIERS: CandlestickDirection.BULLISH,
+    THREE_BLACK_CROWS: CandlestickDirection.BEARISH,
+    BULLISH_PIN_BAR: CandlestickDirection.BULLISH,
+    BEARISH_PIN_BAR: CandlestickDirection.BEARISH,
+    DOJI: CandlestickDirection.NEUTRAL,
+    DRAGONFLY_DOJI: CandlestickDirection.BULLISH,
+    GRAVESTONE_DOJI: CandlestickDirection.BEARISH,
+    SPINNING_TOP: CandlestickDirection.NEUTRAL,
+    INSIDE_BAR: CandlestickDirection.NEUTRAL,
+    OUTSIDE_BAR: CandlestickDirection.NEUTRAL,
+    BULLISH_HARAMI: CandlestickDirection.BULLISH,
+    BEARISH_HARAMI: CandlestickDirection.BEARISH,
+    BULLISH_HARAMI_CROSS: CandlestickDirection.BULLISH,
+    BEARISH_HARAMI_CROSS: CandlestickDirection.BEARISH,
+    BULLISH_MARUBOZU: CandlestickDirection.BULLISH,
+    BEARISH_MARUBOZU: CandlestickDirection.BEARISH
+};
+
 export interface DetectedCandlestickPattern {
     kind: CandlestickPatternKind;
     isBullish: boolean;
@@ -65,6 +111,10 @@ export interface DetectedCandlestickPattern {
     qualityScore: number;
     confirmationState?: CandlestickConfirmationState;
     metrics?: CandleMetrics;
+    direction: CandlestickDirection;
+    patternState: CandlestickPatternState;
+    priorTrendAligned: boolean;
+    atKeyZone: boolean;
 }
 
 export const ChartPatternKind = {
@@ -126,48 +176,163 @@ export interface PatternDetectionReport {
     summary: string;
 }
 
+export function computeCandleMetrics(candle: Candle, volumeSma: number | null): CandleMetrics {
+    const range = Math.max(1e-9, candle.high - candle.low);
+    const body = Math.abs(candle.close - candle.open);
+    const upperWick = candle.high - Math.max(candle.open, candle.close);
+    const lowerWick = Math.min(candle.open, candle.close) - candle.low;
+    const volSma = volumeSma !== null && volumeSma > 0 ? volumeSma : candle.volume;
+    const volRatio = volSma > 0 ? candle.volume / volSma : 1.0;
+
+    return {
+        open: candle.open,
+        high: candle.high,
+        low: candle.low,
+        close: candle.close,
+        body,
+        upperWick,
+        lowerWick,
+        range,
+        bodyRatio: body / range,
+        upperWickRatio: upperWick / range,
+        lowerWickRatio: lowerWick / range,
+        volumeRatio: volRatio,
+        isBullish: candle.close >= candle.open
+    };
+}
+
 export function detectCandlestickPatterns(
     candles: Candle[],
     atr: number,
     volumeSma20: (number | null)[],
     evalIndex = candles.length - 1,
-    zoneReport?: ZoneLiquidityReport
+    zoneReport?: ZoneLiquidityReport,
+    isProvisional = false
 ): DetectedCandlestickPattern[] {
     if (candles.length < 12 || evalIndex < 10 || evalIndex > candles.length - 1) return [];
 
     const c = candles[evalIndex];
     const prev = candles[evalIndex - 1];
     const prev2 = candles[evalIndex - 2];
+    const nextClosed = evalIndex + 1 < candles.length ? candles[evalIndex + 1] : null;
     const safeAtr = Math.max(atr, c.close * 0.001);
     const volSma = volumeSma20[evalIndex] ?? c.volume;
     const volRatio = volSma > 0 ? c.volume / volSma : 1.0;
 
+    const metrics = computeCandleMetrics(c, volSma);
+    const range = metrics.range;
+    const body = metrics.body;
+    const bodyRatio = metrics.bodyRatio;
+    const upperWick = metrics.upperWick;
+    const lowerWick = metrics.lowerWick;
+
+    const prevRange = Math.max(1e-9, prev.high - prev.low);
+    const prevBody = Math.abs(prev.close - prev.open);
+    const prevMetrics = computeCandleMetrics(prev, volumeSma20[evalIndex - 1] ?? null);
+
     const priorStart = Math.max(0, evalIndex - 8);
     const priorDelta = prev.close - candles[priorStart].open;
-    const hadDowntrend = priorDelta <= -safeAtr * 0.6;
-    const hadUptrend = priorDelta >= safeAtr * 0.6;
+    const hadDowntrend = priorDelta <= -safeAtr * 0.55;
+    const hadUptrend = priorDelta >= safeAtr * 0.55;
 
-    const range = Math.max(1e-9, c.high - c.low);
-    const body = Math.abs(c.close - c.open);
-    const bodyRatio = body / range;
-    const upperWick = c.high - Math.max(c.open, c.close);
-    const lowerWick = Math.min(c.open, c.close) - c.low;
+    const nearSupport = zoneReport?.nearestSupportZone ? zoneReport.nearestSupportZone.distanceAtr <= 1.1 : false;
+    const nearResistance = zoneReport?.nearestResistanceZone ? zoneReport.nearestResistanceZone.distanceAtr <= 1.1 : false;
 
-    const nearSupport = zoneReport?.nearestSupportZone ? zoneReport.nearestSupportZone.distanceAtr <= 1.0 : false;
-    const nearResistance = zoneReport?.nearestResistanceZone ? zoneReport.nearestResistanceZone.distanceAtr <= 1.0 : false;
+    function zoneNoteFor(direction: CandlestickDirection): string | null {
+        if (direction === CandlestickDirection.BULLISH && nearSupport) {
+            return `At ${zoneReport?.nearestSupportZone?.type ?? "Support"}`;
+        }
+        if (direction === CandlestickDirection.BEARISH && nearResistance) {
+            return `At ${zoneReport?.nearestResistanceZone?.type ?? "Resistance"}`;
+        }
+        return null;
+    }
 
-    function score(base: number, isBullish: boolean): number {
+    function resolvePriorAlignment(direction: CandlestickDirection, isContinuation: boolean): boolean {
+        if (direction === CandlestickDirection.BULLISH) return isContinuation ? hadUptrend : (hadDowntrend || nearSupport);
+        if (direction === CandlestickDirection.BEARISH) return isContinuation ? hadDowntrend : (hadUptrend || nearResistance);
+        return false;
+    }
+
+    function resolvePatternState(direction: CandlestickDirection): CandlestickPatternState {
+        if (isProvisional) return CandlestickPatternState.FORMING_PATTERN;
+        if (nextClosed !== null) {
+            if (direction === CandlestickDirection.BULLISH && nextClosed.close < c.low - safeAtr * 0.05) {
+                return CandlestickPatternState.INVALIDATED_PATTERN;
+            }
+            if (direction === CandlestickDirection.BEARISH && nextClosed.close > c.high + safeAtr * 0.05) {
+                return CandlestickPatternState.INVALIDATED_PATTERN;
+            }
+        }
+        return CandlestickPatternState.CONFIRMED_PATTERN;
+    }
+
+    function resolveConfState(patternState: CandlestickPatternState): CandlestickConfirmationState {
+        if (patternState === CandlestickPatternState.CONFIRMED_PATTERN) return CandlestickConfirmationState.CONFIRMED;
+        if (patternState === CandlestickPatternState.FORMING_PATTERN) return CandlestickConfirmationState.PROVISIONAL;
+        return CandlestickConfirmationState.INVALIDATED;
+    }
+
+    function score(
+        base: number,
+        direction: CandlestickDirection,
+        priorAligned: boolean,
+        atKeyZone: boolean,
+        patternState: CandlestickPatternState
+    ): number {
+        if (direction === CandlestickDirection.NEUTRAL) {
+            let n = Math.max(30, Math.min(55, base - 10));
+            if (volRatio >= 1.35) n += 4;
+            return Math.max(30, Math.min(60, n));
+        }
+        if (patternState === CandlestickPatternState.INVALIDATED_PATTERN) {
+            return 25;
+        }
         let s = base;
-        if (volRatio >= 1.3) s += 8;
-        else if (volRatio >= 1.1) s += 4;
-        if ((isBullish && nearSupport) || (!isBullish && nearResistance)) s += 10;
-        return Math.max(40, Math.min(96, s));
+        if (priorAligned) s += 5;
+        if (volRatio >= 1.35) s += 8;
+        else if (volRatio >= 1.10) s += 4;
+        else if (volRatio < 0.70) s -= 8;
+        if (atKeyZone) s += 10;
+        if (patternState === CandlestickPatternState.FORMING_PATTERN) s -= 12;
+        return Math.max(35, Math.min(96, s));
     }
 
     const detected: DetectedCandlestickPattern[] = [];
-    const isBull = c.close >= c.open;
-    const prevIsBull = prev.close >= prev.open;
-    const prev2IsBull = prev2.close >= prev2.open;
+
+    function addPattern(
+        kind: CandlestickPatternKind,
+        baseScore: number,
+        direction: CandlestickDirection = CANDLESTICK_KIND_DIRECTION[kind],
+        isContinuation = false
+    ) {
+        const zNote = zoneNoteFor(direction);
+        const atKeyZone = zNote !== null;
+        const priorAligned = resolvePriorAlignment(direction, isContinuation);
+        const pState = resolvePatternState(direction);
+        detected.push({
+            kind,
+            isBullish: direction === CandlestickDirection.BULLISH,
+            barIndex: evalIndex,
+            closedAtMillis: c.closeTime,
+            contextZoneNote: zNote,
+            volumeRatio: volRatio,
+            qualityScore: score(baseScore, direction, priorAligned, atKeyZone, pState),
+            confirmationState: resolveConfState(pState),
+            metrics,
+            direction,
+            patternState: pState,
+            priorTrendAligned: priorAligned,
+            atKeyZone
+        });
+    }
+
+    const isBull = c.close > c.open;
+    const isBear = c.close < c.open;
+    const prevIsBull = prev.close > prev.open;
+    const prevIsBear = prev.close < prev.open;
+    const prev2IsBull = prev2.close > prev2.open;
+    const prev2IsBear = prev2.close < prev2.open;
 
     // 1. Hammer
     if (hadDowntrend &&
@@ -176,15 +341,7 @@ export function detectCandlestickPatterns(
         body > 0 &&
         (c.close - c.low) / range >= 0.62
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.HAMMER,
-            isBullish: true,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearSupport ? "At Support Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(72, true)
-        });
+        addPattern(CandlestickPatternKind.HAMMER, 74, CandlestickDirection.BULLISH);
     }
 
     // 2. Inverted Hammer
@@ -194,33 +351,18 @@ export function detectCandlestickPatterns(
         body > 0 &&
         (c.high - c.close) / range >= 0.55
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.INVERTED_HAMMER,
-            isBullish: true,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearSupport ? "At Support Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(64, true)
-        });
+        addPattern(CandlestickPatternKind.INVERTED_HAMMER, 66, CandlestickDirection.BULLISH);
     }
 
     // 3. Shooting Star
-    if (hadUptrend &&
+    const atResistanceRejection = nearResistance && c.high > prev.high;
+    if ((hadUptrend || atResistanceRejection) &&
         upperWick >= Math.max(body * 2.0, safeAtr * 0.40) &&
-        lowerWick <= range * 0.18 &&
+        lowerWick <= range * 0.20 &&
         body > 0 &&
-        (c.high - c.close) / range >= 0.62
+        (c.high - c.close) / range >= 0.60
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.SHOOTING_STAR,
-            isBullish: false,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearResistance ? "At Resistance Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(72, false)
-        });
+        addPattern(CandlestickPatternKind.SHOOTING_STAR, 76, CandlestickDirection.BEARISH);
     }
 
     // 4. Hanging Man
@@ -229,179 +371,205 @@ export function detectCandlestickPatterns(
         upperWick <= range * 0.18 &&
         body > 0
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.HANGING_MAN,
-            isBullish: false,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearResistance ? "At Resistance Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(62, false)
-        });
+        addPattern(CandlestickPatternKind.HANGING_MAN, 64, CandlestickDirection.BEARISH);
     }
 
-    // 5. Bullish Engulfing
-    const prevBody = Math.abs(prev.close - prev.open);
-    if (isBull && !prevIsBull &&
+    // 5. Dragonfly Doji
+    if (bodyRatio <= 0.10 && upperWick <= range * 0.10 && lowerWick >= range * 0.65 && (hadDowntrend || nearSupport)) {
+        addPattern(CandlestickPatternKind.DRAGONFLY_DOJI, 72, CandlestickDirection.BULLISH);
+    }
+
+    // 6. Gravestone Doji
+    if (bodyRatio <= 0.10 && lowerWick <= range * 0.10 && upperWick >= range * 0.65 && (hadUptrend || nearResistance)) {
+        addPattern(CandlestickPatternKind.GRAVESTONE_DOJI, 72, CandlestickDirection.BEARISH);
+    }
+
+    // 7. Standard Doji (STRICTLY NEUTRAL)
+    if (bodyRatio <= 0.08 && range >= safeAtr * 0.30 &&
+        !detected.some(d => d.kind === CandlestickPatternKind.DRAGONFLY_DOJI || d.kind === CandlestickPatternKind.GRAVESTONE_DOJI)
+    ) {
+        addPattern(CandlestickPatternKind.DOJI, 54, CandlestickDirection.NEUTRAL);
+    }
+
+    // 8. Spinning Top (STRICTLY NEUTRAL)
+    if (bodyRatio >= 0.10 && bodyRatio <= 0.35 &&
+        metrics.upperWickRatio >= 0.25 &&
+        metrics.lowerWickRatio >= 0.25 &&
+        range >= safeAtr * 0.35
+    ) {
+        addPattern(CandlestickPatternKind.SPINNING_TOP, 52, CandlestickDirection.NEUTRAL);
+    }
+
+    // 9. Bullish / Bearish Pin Bar
+    if (lowerWick >= Math.max(body * 2.0, safeAtr * 0.45) &&
+        upperWick <= range * 0.25 &&
+        (c.close - c.low) / range >= 0.60 &&
+        !detected.some(d => d.kind === CandlestickPatternKind.HAMMER || d.kind === CandlestickPatternKind.DRAGONFLY_DOJI)
+    ) {
+        addPattern(CandlestickPatternKind.BULLISH_PIN_BAR, 70, CandlestickDirection.BULLISH);
+    }
+    if (upperWick >= Math.max(body * 2.0, safeAtr * 0.45) &&
+        lowerWick <= range * 0.25 &&
+        (c.high - c.close) / range >= 0.60 &&
+        !detected.some(d => d.kind === CandlestickPatternKind.SHOOTING_STAR || d.kind === CandlestickPatternKind.GRAVESTONE_DOJI)
+    ) {
+        addPattern(CandlestickPatternKind.BEARISH_PIN_BAR, 70, CandlestickDirection.BEARISH);
+    }
+
+    // 10. Marubozu
+    if (isBull && bodyRatio >= 0.72 && body >= safeAtr * 0.85) {
+        addPattern(CandlestickPatternKind.BULLISH_MARUBOZU, 75, CandlestickDirection.BULLISH, true);
+    } else if (isBear && bodyRatio >= 0.72 && body >= safeAtr * 0.85) {
+        addPattern(CandlestickPatternKind.BEARISH_MARUBOZU, 75, CandlestickDirection.BEARISH, true);
+    }
+
+    // 11. Bullish Engulfing
+    if (isBull && prevIsBear &&
         c.open <= prev.close * 1.001 &&
         c.close >= prev.open &&
         body > prevBody * 1.05 &&
         body >= safeAtr * 0.35
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.BULLISH_ENGULFING,
-            isBullish: true,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearSupport ? "At Support Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(78, true)
-        });
+        addPattern(CandlestickPatternKind.BULLISH_ENGULFING, 80, CandlestickDirection.BULLISH);
     }
 
-    // 6. Bearish Engulfing
-    if (!isBull && prevIsBull &&
+    // 12. Bearish Engulfing
+    if (isBear && prevIsBull &&
         c.open >= prev.close * 0.999 &&
         c.close <= prev.open &&
         body > prevBody * 1.05 &&
         body >= safeAtr * 0.35
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.BEARISH_ENGULFING,
-            isBullish: false,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearResistance ? "At Resistance Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(78, false)
-        });
+        addPattern(CandlestickPatternKind.BEARISH_ENGULFING, 80, CandlestickDirection.BEARISH);
     }
 
-    // 7. Morning Star
+    // 13. Piercing Pattern
+    if (prevIsBear && isBull &&
+        prevBody >= safeAtr * 0.40 &&
+        c.open <= prev.close * 1.001 &&
+        c.close >= prev.close + prevBody * 0.50 &&
+        c.close < prev.open &&
+        !detected.some(d => d.kind === CandlestickPatternKind.BULLISH_ENGULFING)
+    ) {
+        addPattern(CandlestickPatternKind.PIERCING_PATTERN, 74, CandlestickDirection.BULLISH);
+    }
+
+    // 14. Dark Cloud Cover
+    if (prevIsBull && isBear &&
+        prevBody >= safeAtr * 0.40 &&
+        c.open >= prev.close * 0.999 &&
+        c.close <= prev.close - prevBody * 0.50 &&
+        c.close > prev.open &&
+        !detected.some(d => d.kind === CandlestickPatternKind.BEARISH_ENGULFING)
+    ) {
+        addPattern(CandlestickPatternKind.DARK_CLOUD_COVER, 74, CandlestickDirection.BEARISH);
+    }
+
+    // 15. Tweezer Bottom
+    if (Math.abs(c.low - prev.low) <= safeAtr * 0.12 &&
+        (isBull || lowerWick >= range * 0.40) &&
+        prevRange >= safeAtr * 0.35 && range >= safeAtr * 0.35 &&
+        (hadDowntrend || nearSupport)
+    ) {
+        addPattern(CandlestickPatternKind.TWEEZER_BOTTOM, 72, CandlestickDirection.BULLISH);
+    }
+
+    // 16. Tweezer Top
+    if (Math.abs(c.high - prev.high) <= safeAtr * 0.12 &&
+        (isBear || upperWick >= range * 0.40) &&
+        prevRange >= safeAtr * 0.35 && range >= safeAtr * 0.35 &&
+        (hadUptrend || nearResistance)
+    ) {
+        addPattern(CandlestickPatternKind.TWEEZER_TOP, 72, CandlestickDirection.BEARISH);
+    }
+
+    // 17. Morning Star
     const b2 = Math.abs(prev2.close - prev2.open);
-    const r1 = Math.max(1e-9, prev.high - prev.low);
-    const b1 = Math.abs(prev.close - prev.open);
+    const r1 = prevRange;
+    const b1 = prevBody;
     const prev2Mid = (prev2.open + prev2.close) * 0.5;
-    if (!prev2IsBull && b2 >= safeAtr * 0.45 &&
+    if (prev2IsBear && b2 >= safeAtr * 0.45 &&
         b1 <= b2 * 0.45 && (b1 / r1) <= 0.45 &&
         isBull && body >= safeAtr * 0.40 && c.close >= prev2Mid
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.MORNING_STAR,
-            isBullish: true,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearSupport ? "At Support Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(82, true)
-        });
+        addPattern(CandlestickPatternKind.MORNING_STAR, 84, CandlestickDirection.BULLISH);
     }
 
-    // 8. Evening Star
+    // 18. Evening Star
     if (prev2IsBull && b2 >= safeAtr * 0.45 &&
         b1 <= b2 * 0.45 && (b1 / r1) <= 0.45 &&
-        !isBull && body >= safeAtr * 0.40 && c.close <= prev2Mid
+        isBear && body >= safeAtr * 0.40 && c.close <= prev2Mid
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.EVENING_STAR,
-            isBullish: false,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearResistance ? "At Resistance Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(82, false)
-        });
+        addPattern(CandlestickPatternKind.EVENING_STAR, 84, CandlestickDirection.BEARISH);
     }
 
-    // 9. Three White Soldiers
+    // 19. Three White Soldiers
     if (prev2IsBull && prevIsBull && isBull &&
         prev.close > prev2.close && c.close > prev.close &&
         prev.open >= prev2.open && c.open >= prev.open &&
         b2 >= safeAtr * 0.35 && prevBody >= safeAtr * 0.35 && body >= safeAtr * 0.35 &&
         upperWick <= range * 0.25
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.THREE_WHITE_SOLDIERS,
-            isBullish: true,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearSupport ? "At Support Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(80, true)
-        });
+        addPattern(CandlestickPatternKind.THREE_WHITE_SOLDIERS, 82, CandlestickDirection.BULLISH, true);
     }
 
-    // 10. Three Black Crows
-    if (!prev2IsBull && !prevIsBull && !isBull &&
+    // 20. Three Black Crows
+    if (prev2IsBear && prevIsBear && isBear &&
         prev.close < prev2.close && c.close < prev.close &&
         prev.open <= prev2.open && c.open <= prev.open &&
         b2 >= safeAtr * 0.35 && prevBody >= safeAtr * 0.35 && body >= safeAtr * 0.35 &&
         lowerWick <= range * 0.25
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.THREE_BLACK_CROWS,
-            isBullish: false,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearResistance ? "At Resistance Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(80, false)
-        });
+        addPattern(CandlestickPatternKind.THREE_BLACK_CROWS, 82, CandlestickDirection.BEARISH, true);
     }
 
-    // 11. Pin Bar
-    if (lowerWick >= Math.max(body * 2.0, safeAtr * 0.45) &&
-        upperWick <= range * 0.25 &&
-        (c.close - c.low) / range >= 0.60 &&
-        !detected.some(d => d.kind === CandlestickPatternKind.HAMMER)
+    // 21. Bullish Harami / Cross
+    if (!prevMetrics.isBullish && prevBody >= safeAtr * 0.40 &&
+        c.open >= prev.close && c.close <= prev.open && body < prevBody * 0.65 &&
+        (hadDowntrend || nearSupport)
     ) {
-        detected.push({
-            kind: CandlestickPatternKind.BULLISH_PIN_BAR,
-            isBullish: true,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearSupport ? "At Support Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(70, true)
-        });
-    }
-    if (upperWick >= Math.max(body * 2.0, safeAtr * 0.45) &&
-        lowerWick <= range * 0.25 &&
-        (c.high - c.close) / range >= 0.60 &&
-        !detected.some(d => d.kind === CandlestickPatternKind.SHOOTING_STAR)
-    ) {
-        detected.push({
-            kind: CandlestickPatternKind.BEARISH_PIN_BAR,
-            isBullish: false,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearResistance ? "At Resistance Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(70, false)
-        });
+        if (bodyRatio <= 0.12) {
+            addPattern(CandlestickPatternKind.BULLISH_HARAMI_CROSS, 74, CandlestickDirection.BULLISH);
+        } else if (isBull) {
+            addPattern(CandlestickPatternKind.BULLISH_HARAMI, 68, CandlestickDirection.BULLISH);
+        }
     }
 
-    // 12. Marubozu
-    if (isBull && bodyRatio >= 0.72 && body >= safeAtr * 0.85) {
-        detected.push({
-            kind: CandlestickPatternKind.BULLISH_MARUBOZU,
-            isBullish: true,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearSupport ? "At Support Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(74, true)
-        });
-    } else if (!isBull && bodyRatio >= 0.72 && body >= safeAtr * 0.85) {
-        detected.push({
-            kind: CandlestickPatternKind.BEARISH_MARUBOZU,
-            isBullish: false,
-            barIndex: evalIndex,
-            closedAtMillis: c.closeTime,
-            contextZoneNote: nearResistance ? "At Resistance Zone" : null,
-            volumeRatio: volRatio,
-            qualityScore: score(74, false)
-        });
+    // 22. Bearish Harami / Cross
+    if (prevMetrics.isBullish && prevBody >= safeAtr * 0.40 &&
+        c.open <= prev.close && c.close >= prev.open && body < prevBody * 0.65 &&
+        (hadUptrend || nearResistance)
+    ) {
+        if (bodyRatio <= 0.12) {
+            addPattern(CandlestickPatternKind.BEARISH_HARAMI_CROSS, 74, CandlestickDirection.BEARISH);
+        } else if (isBear) {
+            addPattern(CandlestickPatternKind.BEARISH_HARAMI, 68, CandlestickDirection.BEARISH);
+        }
+    }
+
+    // 23. Inside Bar (STRICTLY NEUTRAL)
+    if (c.high <= prev.high * 1.0005 && c.low >= prev.low * 0.9995) {
+        addPattern(CandlestickPatternKind.INSIDE_BAR, 54, CandlestickDirection.NEUTRAL);
+    }
+
+    // 24. Outside Bar (context-neutral unless strong breakout close + key zone/trend + volume)
+    if (c.high >= prev.high && c.low <= prev.low && body >= safeAtr * 0.40) {
+        const bullOutsideContext = isBull &&
+            (c.close - c.low) / range >= 0.70 &&
+            c.close > prev.high &&
+            (nearSupport || hadDowntrend) &&
+            volRatio >= 1.15;
+        const bearOutsideContext = isBear &&
+            (c.high - c.close) / range >= 0.70 &&
+            c.close < prev.low &&
+            (nearResistance || hadUptrend) &&
+            volRatio >= 1.15;
+        const outsideDir = bullOutsideContext
+            ? CandlestickDirection.BULLISH
+            : bearOutsideContext
+            ? CandlestickDirection.BEARISH
+            : CandlestickDirection.NEUTRAL;
+        addPattern(CandlestickPatternKind.OUTSIDE_BAR, 66, outsideDir);
     }
 
     return detected.sort((a, b) => b.qualityScore - a.qualityScore);

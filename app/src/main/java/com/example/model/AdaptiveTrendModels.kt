@@ -86,7 +86,11 @@ data class AdaptiveMtfAssessment(
     val conflictBlocksStrategy: Boolean,
     val allowsCandidate: Boolean,
     val requiresWait: Boolean,
-    val explanation: String
+    val explanation: String,
+    val alignedCount: Int = 0,
+    val neutralCount: Int = 0,
+    val opposingCount: Int = 0,
+    val missingCount: Int = 0
 )
 
 data class AdaptiveWeightEntry(

@@ -54,7 +54,8 @@ object HighAccuracySignalEngine {
         val confirmTimeframe: Timeframe,
         val entryTimeframe: Timeframe,
         val optionalTimingTimeframe: Timeframe?,
-        val requiredTimeframes: List<Timeframe>
+        val requiredTimeframes: List<Timeframe>,
+        val allTimeframes: List<Timeframe> = (requiredTimeframes + listOfNotNull(optionalTimingTimeframe)).distinct()
     )
 
     private data class ResolvedMtfStack(
@@ -65,7 +66,8 @@ object HighAccuracySignalEngine {
         val entryTf: Timeframe,
         val optionalTimingTf: Timeframe?,
         val roleLabels: Map<Timeframe, String>,
-        val requiredTimeframes: List<Timeframe>
+        val requiredTimeframes: List<Timeframe>,
+        val allTimeframes: List<Timeframe> = (requiredTimeframes + listOfNotNull(optionalTimingTf)).distinct()
     )
 
     fun resolveMtfTimeframePlan(
@@ -81,7 +83,8 @@ object HighAccuracySignalEngine {
             confirmTimeframe = stack.confirmTf,
             entryTimeframe = stack.entryTf,
             optionalTimingTimeframe = stack.optionalTimingTf,
-            requiredTimeframes = stack.requiredTimeframes
+            requiredTimeframes = stack.requiredTimeframes,
+            allTimeframes = stack.allTimeframes
         )
     }
 
@@ -105,7 +108,8 @@ object HighAccuracySignalEngine {
             if (swingTimingTf != null && swingTimingTf != effectiveEntryTf) {
                 roles[swingTimingTf] = "Entry Timing (Opt)"
             }
-            val required = listOfNotNull(Timeframe.H4, Timeframe.H1, effectiveEntryTf, swingTimingTf).distinct()
+            val required = listOf(Timeframe.H4, Timeframe.H1, effectiveEntryTf).distinct()
+            val allTfs = listOfNotNull(Timeframe.H4, Timeframe.H1, effectiveEntryTf, swingTimingTf).distinct()
             return ResolvedMtfStack(
                 isIntradayStack = false,
                 macroTf = null,
@@ -114,7 +118,8 @@ object HighAccuracySignalEngine {
                 entryTf = effectiveEntryTf,
                 optionalTimingTf = swingTimingTf,
                 roleLabels = roles,
-                requiredTimeframes = required
+                requiredTimeframes = required,
+                allTimeframes = allTfs
             )
         }
 
@@ -149,7 +154,8 @@ object HighAccuracySignalEngine {
             if (timingTf != null && timingTf != effectiveEntryTf) {
                 roles[timingTf] = "Entry Timing (Opt)"
             }
-            val required = listOfNotNull(mainTf, structTf, effectiveEntryTf, timingTf).distinct()
+            val required = listOf(mainTf, structTf, effectiveEntryTf).distinct()
+            val allTfs = listOfNotNull(mainTf, structTf, effectiveEntryTf, timingTf).distinct()
             ResolvedMtfStack(
                 isIntradayStack = true,
                 macroTf = null,
@@ -158,7 +164,8 @@ object HighAccuracySignalEngine {
                 entryTf = effectiveEntryTf,
                 optionalTimingTf = timingTf,
                 roleLabels = roles,
-                requiredTimeframes = required
+                requiredTimeframes = required,
+                allTimeframes = allTfs
             )
         } else {
             val roles = linkedMapOf(
@@ -170,7 +177,8 @@ object HighAccuracySignalEngine {
             if (timingTf != null && timingTf != entryTimeframe) {
                 roles[timingTf] = "Entry Timing (Opt)"
             }
-            val required = listOfNotNull(Timeframe.D1, Timeframe.H4, Timeframe.H1, entryTimeframe, timingTf).distinct()
+            val required = listOf(Timeframe.D1, Timeframe.H4, Timeframe.H1, entryTimeframe).distinct()
+            val allTfs = listOfNotNull(Timeframe.D1, Timeframe.H4, Timeframe.H1, entryTimeframe, timingTf).distinct()
             ResolvedMtfStack(
                 isIntradayStack = false,
                 macroTf = Timeframe.D1,
@@ -179,7 +187,8 @@ object HighAccuracySignalEngine {
                 entryTf = entryTimeframe,
                 optionalTimingTf = timingTf,
                 roleLabels = roles,
-                requiredTimeframes = required
+                requiredTimeframes = required,
+                allTimeframes = allTfs
             )
         }
     }
@@ -207,25 +216,44 @@ object HighAccuracySignalEngine {
         val effectiveEntryTf = stack.entryTf
         val isSpotFallback = ticker.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR
 
-        // Gate 1: Strict closed-candle validation per required timeframe
-        val validations = stack.requiredTimeframes.associateWith { tf ->
+        // Gate 1: Strict closed-candle validation per required timeframe; optional timing TF validated non-blockingly
+        val requiredValidations = stack.requiredTimeframes.associateWith { tf ->
             MarketDataValidator.validate(
                 symbol = cleanSymbol,
                 timeframe = tf,
                 rawCandles = candlesByTimeframe[tf].orEmpty(),
                 feedSource = ticker.feedSource,
                 nowMillis = nowMillis,
-                allowStaleHistorical = allowStaleHistorical
+                allowStaleHistorical = allowStaleHistorical,
+                isOptional = false
             )
+        }
+        val optionalTimingTf = stack.optionalTimingTf?.takeIf { it !in stack.requiredTimeframes }
+        val optionalTimingValidation = optionalTimingTf?.let { tf ->
+            MarketDataValidator.validate(
+                symbol = cleanSymbol,
+                timeframe = tf,
+                rawCandles = candlesByTimeframe[tf].orEmpty(),
+                feedSource = ticker.feedSource,
+                nowMillis = nowMillis,
+                allowStaleHistorical = allowStaleHistorical,
+                isOptional = true
+            )
+        }
+        val validations = buildMap {
+            putAll(requiredValidations)
+            if (optionalTimingTf != null && optionalTimingValidation != null) {
+                put(optionalTimingTf, optionalTimingValidation)
+            }
         }
 
         val dataIssues = buildList {
             if (isSpotFallback) {
                 add("Spot mirror fallback active — USD-M Futures perpetual signals disabled")
             }
-            addAll(validations.values.flatMap { it.issues })
+            addAll(requiredValidations.values.flatMap { it.issues })
         }
-        val entryValidation = validations[effectiveEntryTf]!!
+        val entryValidation = requiredValidations[effectiveEntryTf]!!
         val closedEntryCandles = entryValidation.closedCandles
 
         // If entry timeframe has too few candles to compute indicators, fail cleanly with NO_TRADE
@@ -271,7 +299,8 @@ object HighAccuracySignalEngine {
                 evaluatedAtMillis = nowMillis,
                 calibrationSampleCount = 0,
                 spotFallbackBlocked = isSpotFallback,
-                finalOutcome = if (isSpotFallback) FinalSignalOutcome.NO_TRADE else FinalSignalOutcome.DATA_UNAVAILABLE
+                finalOutcome = if (isSpotFallback) FinalSignalOutcome.NO_TRADE else FinalSignalOutcome.DATA_UNAVAILABLE,
+                lifecycleDecision = if (isSpotFallback) com.example.model.SignalLifecycleDecision.REJECTED else com.example.model.SignalLifecycleDecision.WAIT
             )
         }
 
@@ -281,8 +310,13 @@ object HighAccuracySignalEngine {
         val tfExtraMap = mutableMapOf<Timeframe, TfMetrics>()
         val tfInstMap = linkedMapOf<Timeframe, TfInstitutional>()
 
-        for (tf in stack.requiredTimeframes) {
-            val closed = validations[tf]!!.closedCandles
+        for (tf in stack.allTimeframes) {
+            val validation = validations[tf] ?: continue
+            val isOptionalTf = tf == optionalTimingTf
+            if (isOptionalTf && (!validation.isValid || validation.closedCandles.size < 35)) {
+                continue
+            }
+            val closed = validation.closedCandles
             if (closed.size >= 35) {
                 val analyzed = analyzeTimeframe(cleanSymbol, tf, stack.roleLabels[tf] ?: tf.label, closed)
                 tfStatusMap[tf] = analyzed.status
@@ -695,12 +729,22 @@ object HighAccuracySignalEngine {
             mtfStatuses = tfStatusMap,
             weights = config.confirmationWeights,
             strategyType = selectedStrategy,
-            allowContextualCountertrend = adaptiveMtfAllows
+            allowContextualCountertrend = adaptiveMtfAllows,
+            regime = adaptivePreResult.contextualRegimeReport.regime
         )
 
+        val expectedCandlestickDir = if (!candidateIsShort) {
+            com.example.model.CandlestickDirection.BULLISH
+        } else {
+            com.example.model.CandlestickDirection.BEARISH
+        }
         val paConfirmedForTelemetry = legacyPriceActionScore >= 12 ||
             primaryConfirmedPattern != null ||
-            detectedCandles.any { it.kind.isBullish == !candidateIsShort && it.qualityScore >= 72 } ||
+            detectedCandles.any {
+                it.patternState == com.example.model.CandlestickPatternState.CONFIRMED_PATTERN &&
+                    it.direction == expectedCandlestickDir &&
+                    it.qualityScore >= 72
+            } ||
             adaptivePreResult.entryTriggerType != com.example.model.EntryTriggerType.NONE
 
         val slDistancePct = if (candidatePlan != null && candidatePlan.entryPrice > 0.0) {
@@ -724,24 +768,35 @@ object HighAccuracySignalEngine {
 
         val timingTf = stack.optionalTimingTf
         val timingLast = timingCandles?.lastOrNull()
-        val optionalTimingOk = if (timingTf == null || timingTf == effectiveEntryTf) {
+        val timingValidation = timingTf?.let { validations[it] }
+        val optionalTimingLiveAndValid = timingTf != null &&
+            timingTf != effectiveEntryTf &&
+            timingValidation?.isValid == true &&
+            timingStatus != null &&
+            timingLast != null &&
+            (allowStaleHistorical || (!timingValidation.isStale && timingLast.closeTime <= nowMillis))
+        val optionalTimingNote: String? = when {
+            timingTf == null || timingTf == effectiveEntryTf -> null
+            !optionalTimingLiveAndValid ->
+                "Optional ${timingTf.label} timing unavailable or stale — timing precision degraded (non-blocking)"
+            else -> null
+        }
+        val optionalTimingOk = if (timingTf == null || timingTf == effectiveEntryTf || !optionalTimingLiveAndValid) {
             true
-        } else if (timingStatus == null || timingLast == null || (!allowStaleHistorical && timingLast.closeTime > nowMillis)) {
-            false
         } else if (!candidateIsShort) {
-            !timingStatus.trend.isBearish && (timingLast.isBullish || timingStatus.macdHist > 0.0) && timingStatus.rsi14 < 76.0
+            !timingStatus!!.trend.isBearish && (timingLast!!.isBullish || timingStatus.macdHist > 0.0) && timingStatus.rsi14 < 76.0
         } else {
-            !timingStatus.trend.isBullish && (!timingLast.isBullish || timingStatus.macdHist < 0.0) && timingStatus.rsi14 > 24.0
+            !timingStatus!!.trend.isBullish && (!timingLast!!.isBullish || timingStatus.macdHist < 0.0) && timingStatus.rsi14 > 24.0
         }
 
         // Read-only 10-item Adaptive & Hard Safety telemetry projection (NO legacy gate override authority)
         val gates = buildAdaptiveSafetyTelemetry(
             isShort = candidateIsShort,
             stack = stack,
-            validations = validations,
+            requiredValidations = requiredValidations,
+            optionalTimingOk = optionalTimingOk,
+            optionalTimingNote = optionalTimingNote,
             entry = entryStatus,
-            timing = timingStatus,
-            timingCandles = timingCandles,
             entryPa = entryPa,
             entryMetrics = entryMetrics,
             entryInst = entryInst,
@@ -1045,6 +1100,18 @@ object HighAccuracySignalEngine {
             momentumReport = momentumReport
         )
 
+        val lifecycleDecision = when {
+            finalOutcome == FinalSignalOutcome.CONFIRMED_LONG || finalOutcome == FinalSignalOutcome.CONFIRMED_SHORT ->
+                com.example.model.SignalLifecycleDecision.CONFIRMED
+            trendReversalAnalysis.invalidationTriggered || finalOutcome == FinalSignalOutcome.INVALID_SETUP ->
+                com.example.model.SignalLifecycleDecision.INVALIDATED
+            finalOutcome == FinalSignalOutcome.WAIT ->
+                com.example.model.SignalLifecycleDecision.WAIT
+            scoringBundle.scoreBreakdown.hardRejections.isNotEmpty() || obstacleReject || !slValid || !rrOk ->
+                com.example.model.SignalLifecycleDecision.REJECTED
+            else -> com.example.model.SignalLifecycleDecision.WATCH
+        }
+
         return HighAccuracyEvaluation(
             symbol = cleanSymbol,
             entryTimeframe = effectiveEntryTf,
@@ -1085,7 +1152,9 @@ object HighAccuracySignalEngine {
                 adaptiveReport = adaptiveDecisionReport
             ),
             elliottWave = elliottWaveAnalysis,
-            adaptiveReport = adaptiveDecisionReport
+            adaptiveReport = adaptiveDecisionReport,
+            lifecycleDecision = lifecycleDecision,
+            optionalTimingNote = optionalTimingNote
         )
     }
 
@@ -1359,15 +1428,15 @@ object HighAccuracySignalEngine {
             (isShort && entryPa.confirmedBreakout == BreakoutDirection.BEARISH)
         val hasSr = (!isShort && entryPa.srReaction == SrReactionType.SUPPORT_BOUNCE) ||
             (isShort && entryPa.srReaction == SrReactionType.RESISTANCE_REJECTION)
-        val hasPattern = if (!isShort) {
-            entryPa.candlePattern == CandlePatternType.BULLISH_ENGULFING ||
-                entryPa.candlePattern == CandlePatternType.BULLISH_PIN_BAR ||
-                entryPa.candlePattern == CandlePatternType.STRONG_BULL_MARUBOZU
+        val expectedCandleDir = if (!isShort) {
+            com.example.model.CandlestickDirection.BULLISH
         } else {
-            entryPa.candlePattern == CandlePatternType.BEARISH_ENGULFING ||
-                entryPa.candlePattern == CandlePatternType.BEARISH_PIN_BAR ||
-                entryPa.candlePattern == CandlePatternType.STRONG_BEAR_MARUBOZU
+            com.example.model.CandlestickDirection.BEARISH
         }
+        val hasPattern = entryPa.candlePattern != CandlePatternType.NONE &&
+            !entryPa.candlePattern.isNeutral &&
+            entryPa.candlePatternDirection == expectedCandleDir &&
+            entryPa.candlePatternState == com.example.model.CandlestickPatternState.CONFIRMED_PATTERN
         val sweep = entryInst.liquidity.latestSweep
         val hasConfirmedSweep = sweep != null && sweep.confirmedByClose &&
             sweep.sweepBarAge <= 3 && ((!isShort && sweep.isBullishReclaim) || (isShort && !sweep.isBullishReclaim))
@@ -1458,10 +1527,10 @@ object HighAccuracySignalEngine {
     private fun buildAdaptiveSafetyTelemetry(
         isShort: Boolean,
         stack: ResolvedMtfStack,
-        validations: Map<Timeframe, DataValidationResult>,
+        requiredValidations: Map<Timeframe, DataValidationResult>,
+        optionalTimingOk: Boolean,
+        optionalTimingNote: String?,
         entry: TimeframeTrendStatus,
-        timing: TimeframeTrendStatus?,
-        timingCandles: List<Candle>?,
         entryPa: PriceActionSetup,
         entryMetrics: TfMetrics,
         entryInst: TfInstitutional,
@@ -1489,7 +1558,7 @@ object HighAccuracySignalEngine {
             !adaptivePreResult.mtfAssessment.requiresWait
 
         val isSpotFallback = ticker.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR
-        val allDataIssues = validations.values.flatMap { it.issues }
+        val allDataIssues = requiredValidations.values.flatMap { it.issues }
         val gate1Passed = !isSpotFallback && allDataIssues.isEmpty()
         val gate1 = SignalGateResult(
             gateNumber = 1,
@@ -1498,7 +1567,8 @@ object HighAccuracySignalEngine {
             reason = when {
                 isSpotFallback -> "Spot mirror fallback active — USD-M Futures perpetual signals disabled"
                 allDataIssues.isNotEmpty() -> allDataIssues.first()
-                else -> "All ${stack.requiredTimeframes.size} timeframes passed closed-bar/gap/freshness checks"
+                optionalTimingNote != null -> "Required ${stack.requiredTimeframes.size} timeframes valid ($optionalTimingNote)"
+                else -> "All ${stack.requiredTimeframes.size} required timeframes passed closed-bar/gap/freshness checks"
             }
         )
 
@@ -1535,25 +1605,16 @@ object HighAccuracySignalEngine {
         val directionalClose = if (!isShort) isStrictBullBar || entryMetrics.closePrice > entry.ema21
         else isStrictBearBar || entryMetrics.closePrice < entry.ema21
         val timingTf = stack.optionalTimingTf
-        val timingLast = timingCandles?.lastOrNull()
-        val timingOk = if (timingTf == null || timingTf == entry.timeframe) {
-            true
-        } else if (timing == null || timingLast == null || (!allowStaleHistorical && timingLast.closeTime > nowMillis)) {
-            false
-        } else if (!isShort) {
-            !timing.trend.isBearish && (timingLast.isBullish || timing.macdHist > 0.0) && timing.rsi14 < 76.0
-        } else {
-            !timing.trend.isBullish && (!timingLast.isBullish || timing.macdHist < 0.0) && timing.rsi14 > 24.0
-        }
 
         val gate4 = SignalGateResult(
             gateNumber = 4,
             name = "Closed ${entry.timeframe.label} Timing Integrity (Hard Safety)",
-            passed = candleClosedOk && directionalClose && timingOk,
+            passed = candleClosedOk && directionalClose && optionalTimingOk,
             reason = when {
                 !candleClosedOk -> "Latest ${entry.timeframe.label} candle has not closed"
                 !directionalClose -> "Closed ${entry.timeframe.label} bar failed directional close filter"
-                !timingOk -> "Optional ${timingTf?.label} entry timing disagrees or data unclosed"
+                !optionalTimingOk -> "Optional ${timingTf?.label} entry timing disagrees"
+                optionalTimingNote != null -> optionalTimingNote
                 else -> "Evaluated strictly on closed ${entry.timeframe.label} candle"
             }
         )

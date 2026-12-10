@@ -37,8 +37,36 @@ object AdvancedConfirmationEngine {
         val weightedAlignedScore: Int,
         val signalQualityFilterPassed: Boolean,
         val conflictReasons: List<String>,
-        val explanation: TechnicalAnalysisExplanation
+        val explanation: TechnicalAnalysisExplanation,
+        val confirmedOrSupportiveCount: Int = 0,
+        val neutralCount: Int = 0,
+        val opposingCount: Int = 0,
+        val unavailableCount: Int = 0,
+        val staleCount: Int = 0,
+        val activeModuleCount: Int = 0,
+        val minimumThreshold: Int = 45,
+        val thresholdPassed: Boolean = true,
+        val freshnessSummary: String = "All active modules live"
     )
+
+    fun minimumWeightedThreshold(
+        strategyType: AdaptiveStrategyType?,
+        regime: com.example.model.MarketRegime8? = null
+    ): Int = when (strategyType) {
+        AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+        AdaptiveStrategyType.BEARISH_TREND_FOLLOWING -> when (regime) {
+            com.example.model.MarketRegime8.STRONG_BULLISH_TREND,
+            com.example.model.MarketRegime8.STRONG_BEARISH_TREND -> 48
+            com.example.model.MarketRegime8.HIGH_VOLATILITY -> 44
+            else -> 42
+        }
+        AdaptiveStrategyType.BULLISH_REVERSAL,
+        AdaptiveStrategyType.BEARISH_REVERSAL -> 36
+        AdaptiveStrategyType.RANGE_MARKET -> 35
+        AdaptiveStrategyType.VOLATILITY_COMPRESSION_BREAKOUT -> 38
+        AdaptiveStrategyType.HIGH_VOLATILITY -> 42
+        null -> 42
+    }
 
     fun evaluate(
         candidateIsShort: Boolean,
@@ -55,7 +83,9 @@ object AdvancedConfirmationEngine {
         mtfStatuses: Map<Timeframe, TimeframeTrendStatus>,
         weights: ConfirmationWeights,
         strategyType: AdaptiveStrategyType? = null,
-        allowContextualCountertrend: Boolean = false
+        allowContextualCountertrend: Boolean = false,
+        regime: com.example.model.MarketRegime8? = null,
+        nowMillis: Long = System.currentTimeMillis()
     ): ConfirmationResult {
         val wantDirection = if (candidateIsShort) ModuleDirection.BEARISH else ModuleDirection.BULLISH
 
@@ -129,19 +159,41 @@ object AdvancedConfirmationEngine {
         }
 
         val distinctConflicts = conflicts.distinct()
-        val filterPassed = distinctConflicts.isEmpty()
+        val confirmedOrSupportiveCount = allModules.count {
+            it.confirmationStatus == ConfirmationStatus.CONFIRMED || it.confirmationStatus == ConfirmationStatus.SUPPORTIVE
+        }
+        val neutralCount = allModules.count { it.confirmationStatus == ConfirmationStatus.NEUTRAL }
+        val opposingCount = allModules.count {
+            it.confirmationStatus == ConfirmationStatus.CONFLICTING || it.confirmationStatus == ConfirmationStatus.REJECTED
+        }
+        val staleCount = allModules.count { it.dataQuality == ModuleDataQuality.STALE }
+        val unavailableCount = allModules.count {
+            it.confirmationStatus == ConfirmationStatus.UNAVAILABLE && it.dataQuality != ModuleDataQuality.STALE
+        }
+        val staleModules = allModules.filter { it.dataQuality == ModuleDataQuality.STALE }.map { it.moduleName }
+        val freshnessSummary = if (staleModules.isEmpty()) {
+            "${activeModules.size}/7 active modules fresh (${unavailableCount} unavailable)"
+        } else {
+            "${activeModules.size}/7 active • Stale: ${staleModules.joinToString(", ")} • Unavailable: $unavailableCount"
+        }
+
+        val minThreshold = minimumWeightedThreshold(strategyType, regime)
+        val thresholdPassed = activeModules.size >= 2 && alignedWeighted >= minThreshold
+        val filterPassed = distinctConflicts.isEmpty() && thresholdPassed
+        val allFilterReasons = if (!thresholdPassed) {
+            (distinctConflicts + "Institutional weighted confirmation $alignedWeighted/100 below ${strategyType?.label ?: "strategy"} minimum ($minThreshold/100)").distinct()
+        } else {
+            distinctConflicts
+        }
 
         val headline = buildString {
-            val dirText = if (filterPassed) wantDirection.label else "NO TRADE (Conflict Filter)"
-            append("$dirText • ${entryTimeframe.label} • Weighted Confirm $alignedWeighted/100")
+            val dirText = if (filterPassed) wantDirection.label else "NO TRADE (Confirm Filter)"
+            append("$dirText • ${entryTimeframe.label} • Weighted Confirm $alignedWeighted/100 (Min $minThreshold)")
         }
         val verdictReason = if (filterPassed) {
-            val confirmedCount = activeModules.count {
-                it.confirmationStatus == ConfirmationStatus.CONFIRMED || it.confirmationStatus == ConfirmationStatus.SUPPORTIVE
-            }
-            "$confirmedCount/${activeModules.size} active institutional modules align (${wantDirection.label}) with no structural contradictions."
+            "$confirmedOrSupportiveCount/${activeModules.size} active modules align (${wantDirection.label}), $neutralCount neutral, $opposingCount opposing, $unavailableCount unavailable, $staleCount stale."
         } else {
-            "Signal Quality Filter blocked trade: ${distinctConflicts.first()}"
+            "Confirmation filter blocked: ${allFilterReasons.first()}"
         }
 
         val explanation = TechnicalAnalysisExplanation(
@@ -153,7 +205,7 @@ object AdvancedConfirmationEngine {
             vwapSummary = vwap.explanation,
             openInterestSummary = openInterest.explanation,
             confirmationSummary = activeModules.joinToString(" | ") { "${it.moduleName}: ${it.confirmationStatus.label}" },
-            conflictWarnings = distinctConflicts
+            conflictWarnings = allFilterReasons
         )
 
         return ConfirmationResult(
@@ -161,8 +213,17 @@ object AdvancedConfirmationEngine {
             weightedDirectionalScore = signedWeighted,
             weightedAlignedScore = alignedWeighted,
             signalQualityFilterPassed = filterPassed,
-            conflictReasons = distinctConflicts,
-            explanation = explanation
+            conflictReasons = allFilterReasons,
+            explanation = explanation,
+            confirmedOrSupportiveCount = confirmedOrSupportiveCount,
+            neutralCount = neutralCount,
+            opposingCount = opposingCount,
+            unavailableCount = unavailableCount,
+            staleCount = staleCount,
+            activeModuleCount = activeModules.size,
+            minimumThreshold = minThreshold,
+            thresholdPassed = thresholdPassed,
+            freshnessSummary = freshnessSummary
         )
     }
 
@@ -313,7 +374,8 @@ object AdvancedConfirmationEngine {
                 weight = weight,
                 confirmationStatus = ConfirmationStatus.UNAVAILABLE,
                 dataQuality = of.dataQuality,
-                explanation = of.explanation
+                explanation = of.staleReason ?: of.explanation,
+                staleReason = of.staleReason
             )
         }
 

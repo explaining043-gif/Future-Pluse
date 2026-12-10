@@ -284,7 +284,9 @@ fun FuturesPulseApp(
     val cloudScannerError by viewModel.cloudScannerError.collectAsStateWithLifecycle()
     val geminiAiState by viewModel.geminiAiState.collectAsStateWithLifecycle()
     val profitGuidanceSnapshot by viewModel.profitGuidanceSnapshot.collectAsStateWithLifecycle()
+    val profitGuidanceChartAnalyses by viewModel.profitGuidanceChartAnalyses.collectAsStateWithLifecycle()
     val isProfitGuidanceRefreshing by viewModel.isProfitGuidanceRefreshing.collectAsStateWithLifecycle()
+    val isProfitActionExecuting by viewModel.isProfitActionExecuting.collectAsStateWithLifecycle()
     val profitGuidanceError by viewModel.profitGuidanceError.collectAsStateWithLifecycle()
     val activeLiveTradesCount = remember(trackedTrades) {
         trackedTrades.count { it.lifecycleState.isLiveTrackable && !it.isPaused }
@@ -534,7 +536,11 @@ fun FuturesPulseApp(
                             onOpenGuidanceSymbolChart = { symbol ->
                                 viewModel.selectSymbol(symbol)
                                 currentTab = BotDestination.CHART
-                            }
+                            },
+                            chartAnalysesBySymbol = profitGuidanceChartAnalyses,
+                            isProfitActionExecuting = isProfitActionExecuting,
+                            onConfirmProfitAction = viewModel::confirmProfitAction,
+                            onRejectProfitAction = viewModel::rejectProfitAction
                         )
 
                         BotDestination.SCANNER -> ScannerScreen(

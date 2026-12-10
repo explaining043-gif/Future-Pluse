@@ -78,6 +78,10 @@ object SignalNotificationHelper {
     const val EXTRA_NAVIGATE_TRADE_ID = "extra_navigate_trade_id"
     const val EXTRA_NAVIGATE_SIGNAL_ID = "extra_navigate_signal_id"
     const val EXTRA_OUTBOX_EVENT_ID = "extra_outbox_event_id"
+    const val EXTRA_MARKET_CATEGORY = "extra_market_category"
+    const val EXTRA_POSITION_ID = "extra_position_id"
+    const val EXTRA_SIDE = "extra_side"
+    const val EXTRA_ENTRY_PRICE = "extra_entry_price"
 
     enum class NotificationTone(val colorInt: Int) {
         BULLISH(COLOR_BULLISH_GREEN),
@@ -700,8 +704,12 @@ object SignalNotificationHelper {
             putExtra(EXTRA_NAVIGATE_SYMBOL, event.symbol)
             putExtra(EXTRA_NAVIGATE_TIMEFRAME, event.timeframeCode)
             putExtra(EXTRA_NAVIGATE_TAB, "CHART")
+            event.signalId?.let { putExtra(EXTRA_NAVIGATE_SIGNAL_ID, it) }
+            putExtra(EXTRA_MARKET_CATEGORY, event.marketCategory)
+            putExtra(EXTRA_SIDE, event.directionName)
+            putExtra(EXTRA_ENTRY_PRICE, event.triggerPrice)
         }
-        val uniqueKey = "${event.symbol}_${event.timeframeCode}_${event.directionName}"
+        val uniqueKey = "${event.symbol}_${event.marketCategory}_${event.timeframeCode}_${event.signalId ?: event.id}_${event.signalVersion}_${event.alertCategory.name}_${event.directionName}"
         val pendingIntent = PendingIntent.getActivity(
             context,
             uniqueKey.hashCode(),
@@ -831,9 +839,13 @@ object SignalNotificationHelper {
             putExtra(EXTRA_NAVIGATE_SYMBOL, event.symbol)
             putExtra(EXTRA_NAVIGATE_TIMEFRAME, event.timeframeCode)
             putExtra(EXTRA_NAVIGATE_TRADE_ID, event.tradeId)
+            putExtra(EXTRA_POSITION_ID, event.tradeId)
+            putExtra(EXTRA_SIDE, event.direction.name)
+            putExtra(EXTRA_ENTRY_PRICE, event.triggerPrice)
+            putExtra(EXTRA_MARKET_CATEGORY, "Futures Perpetual")
             putExtra(EXTRA_NAVIGATE_TAB, "TRADES")
         }
-        val uniqueKey = "${event.tradeId}_${event.alertType.name}"
+        val uniqueKey = "${event.tradeId}_${event.symbol}_${event.direction.name}_${event.timeframeCode}_${event.alertType.name}"
         val pendingIntent = PendingIntent.getActivity(
             context,
             uniqueKey.hashCode(),

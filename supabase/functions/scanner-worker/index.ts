@@ -27,11 +27,13 @@ import {
 import { createSupabaseInstitutionalCacheRepo } from "../_shared/institutionalGeminiCache.ts";
 import {
     SignalLifecycleState,
+    SignalAlertCategory,
     canTransitionLifecycle,
     isTerminalLifecycleState,
     isActiveMonitoringState,
     buildSetupFingerprint,
     evaluateActiveSignalMonitoring,
+    resolveCandidateTransition,
     type CanonicalDecisionSnapshot,
     type LifecycleEventType
 } from "../_shared/signalLifecycle.ts";
@@ -587,17 +589,32 @@ Deno.serve(async (req) => {
                 }
             }
 
-            // 6. Signal Lifecycle Management: Canonical Signal Lock & Active Monitoring
+            // 6. Signal Lifecycle Management: Canonical Signal Lock, Confirmed Reversal Superseding & Active Monitoring
             const existingActive = activeSignalMap.get(sym);
+            let supersededActiveThisCycle = false;
+            const isConfirmedReversalCandidate = Boolean(analysis.trendReversal?.confirmedReversal) ||
+                analysis.adaptiveReport?.lifecycleReport?.reversalState === "CONFIRMED_STRUCTURAL_REVERSAL" ||
+                analysis.adaptiveReport?.selectedStrategy === "BULLISH_REVERSAL" ||
+                analysis.adaptiveReport?.selectedStrategy === "BEARISH_REVERSAL";
+
             if (existingActive) {
-                // CANONICAL SIGNAL LOCK: A confirmed active signal already exists for this symbol.
-                // It CANNOT be replaced or overwritten by fresh scanner candidates while valid.
-                // Instead, continuously monitor it against live market price and technical conditions.
                 const isLong = existingActive.direction === "LONG" ||
                     existingActive.direction === "CONFIRMED_BUY" ||
                     existingActive.direction === "CONFIRMED_LONG";
-                const snap15m = analysis.tfSnapshots["15m"];
+                const activeDirNormalized = isLong ? "CONFIRMED_LONG" : "CONFIRMED_SHORT";
+                const candidateDirForTransition = (analysis.allGatesPassed && analysis.decision !== "NO_TRADE")
+                    ? analysis.decision
+                    : "NO_TRADE";
+                const transition = resolveCandidateTransition({
+                    activeSignalId: existingActive.signal_id,
+                    activeDirection: activeDirNormalized,
+                    activeVersion: 1,
+                    activeCooldownRemainingMs: 0,
+                    candidateDirection: candidateDirForTransition,
+                    isConfirmedStructuralReversal: isConfirmedReversalCandidate
+                });
 
+                const snap15m = analysis.tfSnapshots["15m"];
                 const opposingDiv = snap15m
                     ? (isLong
                         ? (snap15m.macdHist < 0 && snap15m.rsi14 > 68)
@@ -611,10 +628,12 @@ Deno.serve(async (req) => {
                 const obstacleWallAhead = analysis.adaptiveReport?.obstacleAssessment?.category === "STRONG_OBSTACLE" &&
                     analysis.adaptiveReport.obstacleAssessment.decision === "REJECT";
 
-                const structBreakOpposite = analysis.adaptiveReport?.candidateDirection !== "NO_TRADE" &&
+                const structBreakOpposite = transition.supersedeActiveSignal || (
+                    analysis.adaptiveReport?.candidateDirection !== "NO_TRADE" &&
                     (isLong
                         ? analysis.adaptiveReport?.candidateDirection === "CONFIRMED_SHORT"
-                        : analysis.adaptiveReport?.candidateDirection === "CONFIRMED_LONG");
+                        : analysis.adaptiveReport?.candidateDirection === "CONFIRMED_LONG")
+                );
 
                 const monResult = evaluateActiveSignalMonitoring({
                     signalId: existingActive.signal_id,
@@ -637,7 +656,10 @@ Deno.serve(async (req) => {
                     opposingDivergenceDetected: opposingDiv,
                     momentumExhausted: momExhausted,
                     structuralBreakOpposite: structBreakOpposite,
-                    structuralObstacleWallAhead: obstacleWallAhead
+                    structuralObstacleWallAhead: obstacleWallAhead,
+                    hardInvalidationReason: transition.supersedeActiveSignal
+                        ? `Superseded by confirmed ${analysis.decision} structural reversal`
+                        : null
                 });
 
                 if (monResult.hasStatusChanged) {
@@ -668,11 +690,18 @@ Deno.serve(async (req) => {
                         monitoring_status: monResult.monitoringStatus
                     }).eq("signal_id", existingActive.signal_id);
                 }
-                // Protected by Canonical Signal Lock: do not evaluate fresh candidate for this symbol
-                continue;
+
+                // Allow immediate replacement ONLY when a confirmed opposing reversal superseded the prior active signal
+                if (transition.supersedeActiveSignal && monResult.nextStatus === SignalLifecycleState.INVALIDATED) {
+                    supersededActiveThisCycle = true;
+                    activeSignalMap.delete(sym);
+                } else {
+                    // Protected by Canonical Signal Lock (including during valid pullbacks): do not overwrite active signal
+                    continue;
+                }
             }
 
-            // Persist NEW confirmed signals ONLY if no active signal exists, all checks pass, and not in cooldown
+            // Persist NEW confirmed signals ONLY if no active signal remains (or was superseded by confirmed reversal), all checks pass, and not blocked by cooldown
             if (analysis.allGatesPassed && analysis.decision !== "NO_TRADE") {
                 if (aiRanCleanly && review && review.decisionValidation.finalDecision !== "TRADE") {
                     aiVetoedCount++;
@@ -681,10 +710,19 @@ Deno.serve(async (req) => {
 
                 const cooldownKey = `${sym}_${analysis.timeframe}_${analysis.decision}`;
                 const lastConfirmMs = recentSignalMap.get(cooldownKey) ?? 0;
-                const inCooldown = lastConfirmMs > 0 &&
-                    (analysis.candleConfirmationTime - lastConfirmMs) < COOLDOWN_MS;
+                const cooldownRemainingMs = lastConfirmMs > 0
+                    ? Math.max(0, COOLDOWN_MS - (analysis.candleConfirmationTime - lastConfirmMs))
+                    : 0;
+                const transition = resolveCandidateTransition({
+                    activeSignalId: null,
+                    activeDirection: null,
+                    activeVersion: 1,
+                    activeCooldownRemainingMs: cooldownRemainingMs,
+                    candidateDirection: analysis.decision,
+                    isConfirmedStructuralReversal: isConfirmedReversalCandidate || supersededActiveThisCycle
+                });
 
-                if (inCooldown) {
+                if (transition.lifecycleDecision !== "CONFIRMED" && !transition.bypassCooldown) {
                     cooldownSkippedCount++;
                     continue;
                 }

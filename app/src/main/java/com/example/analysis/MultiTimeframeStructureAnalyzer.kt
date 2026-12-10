@@ -98,6 +98,16 @@ object MultiTimeframeStructureAnalyzer {
         val alignmentScore = computeAlignmentScore(details, overallBias, conflicts)
         val hasMajorConflict = conflicts.any { it.severity == "MAJOR" }
 
+        val targetBull = overallBias.isBullish
+        val alignedCount = if (overallBias == TrendBias.NEUTRAL) 0 else details.count {
+            (targetBull && it.trendBias.isBullish) || (!targetBull && it.trendBias.isBearish)
+        }
+        val neutralCount = details.count { it.trendBias == TrendBias.NEUTRAL }
+        val opposingCount = if (overallBias == TrendBias.NEUTRAL) 0 else details.count {
+            (targetBull && it.trendBias.isBearish) || (!targetBull && it.trendBias.isBullish)
+        }
+        val missingCount = (orderedTimeframes.size - details.size).coerceAtLeast(0)
+
         val summary = buildString {
             append("${overallBias.label} bias ($alignmentScore% MTF align)")
             if (conflicts.isNotEmpty()) {
@@ -122,7 +132,11 @@ object MultiTimeframeStructureAnalyzer {
             conflicts = conflicts,
             hasMajorConflict = hasMajorConflict,
             trendlineBreaks = trendlineBreaks,
-            summary = summary
+            summary = summary,
+            alignedCount = alignedCount,
+            neutralCount = neutralCount,
+            opposingCount = opposingCount,
+            missingCount = missingCount
         )
     }
 

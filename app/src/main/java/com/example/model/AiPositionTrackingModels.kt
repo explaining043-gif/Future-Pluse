@@ -52,5 +52,9 @@ data class AiPositionEvaluation(
     val supportingEvidence: List<String>,
     val relevantTimeframe: String,
     val recommendedAction: String,
-    val analyzedAtMillis: Long
+    val analyzedAtMillis: Long,
+    val marketCategory: String = "Futures Perpetual",
+    val positionId: String = "${symbol}_${side.name}_0",
+    val signalId: String? = null,
+    val timeframe: String = relevantTimeframe
 )

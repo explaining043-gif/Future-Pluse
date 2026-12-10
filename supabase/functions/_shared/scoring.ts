@@ -16,7 +16,7 @@ import {
     type PriceActionSetup
 } from "./priceAction.ts";
 import type { LiquidityAnalysis, SmartMoneyAnalysis, ZoneLiquidityReport } from "./zones.ts";
-import { PatternState, type PatternDetectionReport } from "./patterns.ts";
+import { CandlestickDirection, CandlestickPatternState, PatternState, type PatternDetectionReport } from "./patterns.ts";
 import type { NetTradePlan } from "./risk.ts";
 import type { FailedBreakoutAnalysis } from "./failedBreakout.ts";
 import { ObstacleDecision, type StructuralObstacleAssessment } from "./obstacles.ts";
@@ -206,17 +206,13 @@ export function resolveEntryTrigger(
 
     const hasSr = (!isShort && entryPa.srReaction === SrReactionType.SUPPORT_BOUNCE) ||
         (isShort && entryPa.srReaction === SrReactionType.RESISTANCE_REJECTION);
-    const hasCandle = !isShort
-        ? (entryPa.candlePattern === CandlePatternType.BULLISH_ENGULFING ||
-            entryPa.candlePattern === CandlePatternType.BULLISH_PIN_BAR ||
-            entryPa.candlePattern === CandlePatternType.STRONG_BULL_MARUBOZU)
-        : (entryPa.candlePattern === CandlePatternType.BEARISH_ENGULFING ||
-            entryPa.candlePattern === CandlePatternType.BEARISH_PIN_BAR ||
-            entryPa.candlePattern === CandlePatternType.STRONG_BEAR_MARUBOZU);
+    const wantCandleDir = !isShort ? CandlestickDirection.BULLISH : CandlestickDirection.BEARISH;
+    const hasCandle = entryPa.candlePatternDirection === wantCandleDir &&
+        entryPa.candlePatternState === CandlestickPatternState.CONFIRMED_PATTERN;
     if (hasSr || hasCandle) {
         return {
             triggerType: EntryTriggerType.SR_REJECTION,
-            detail: `${entryPa.srReaction} / ${entryPa.candlePattern} closed-bar reaction`
+            detail: `${entryPa.srReaction} / ${hasCandle ? entryPa.candlePattern : "S&R close"} closed-bar reaction`
         };
     }
 
@@ -418,11 +414,20 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     else if (nearZone || smcAligned) cat4Zone = 10;
 
     // 5. Chart & Candle Patterns (0..10 pts)
+    const targetDir = !isShort ? CandlestickDirection.BULLISH : CandlestickDirection.BEARISH;
+    const opposingDir = !isShort ? CandlestickDirection.BEARISH : CandlestickDirection.BULLISH;
     const confirmedChart = patternReport.chartPatterns.find(p =>
         p.directionIsShort === isShort &&
         (p.state === PatternState.CONFIRMED_BREAKOUT || p.state === PatternState.RETESTING_BREAKOUT)
     ) ?? null;
-    const alignedCandle = patternReport.candlestickPatterns.find(p => p.isBullish === !isShort) ?? null;
+    const alignedCandle = patternReport.candlestickPatterns.find(p =>
+        p.direction === targetDir && p.patternState === CandlestickPatternState.CONFIRMED_PATTERN
+    ) ?? null;
+    const opposingCandle = patternReport.candlestickPatterns.find(p =>
+        p.direction === opposingDir && p.patternState === CandlestickPatternState.CONFIRMED_PATTERN
+    ) ?? null;
+    const paAlignedCandle = entryPa.candlePatternDirection === targetDir &&
+        entryPa.candlePatternState === CandlestickPatternState.CONFIRMED_PATTERN;
     const waveAdj = Math.max(-8, Math.min(6, Math.round(waveConfluenceAdjustment)));
     const waveCatBoost = waveAdj > 0 ? waveAdj : 0;
     let cat5Pattern = 3;
@@ -430,9 +435,12 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     else if (confirmedChart) cat5Pattern = 9;
     else if (alignedCandle && alignedCandle.qualityScore >= 75) cat5Pattern = 8;
     else if (alignedCandle) cat5Pattern = 7;
-    else if (entryPa.candlePattern !== CandlePatternType.NONE) cat5Pattern = 6;
+    else if (paAlignedCandle) cat5Pattern = 6;
     else if (hasBreakoutOrRetest) cat5Pattern = 6;
     else if (patternReport.chartPatterns.some(p => p.directionIsShort === isShort)) cat5Pattern = 5;
+    if (opposingCandle && !alignedCandle && !paAlignedCandle) {
+        cat5Pattern = Math.max(0, cat5Pattern - 3);
+    }
     cat5Pattern = Math.max(0, Math.min(10, cat5Pattern + waveCatBoost));
 
     // 6. Momentum Confirmation (0..10 pts)
@@ -511,6 +519,18 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     if (waveAdj < 0) {
         penalties.push({ code: "ELLIOTT_HEADWIND", pointsDeducted: Math.min(8, Math.abs(waveAdj)), reason: "Opposing Elliott wave context" });
     }
+    const hasOpposingConfirmedCandle = patternReport.candlestickPatterns.some(p =>
+        p.direction === opposingDir &&
+        p.patternState === CandlestickPatternState.CONFIRMED_PATTERN &&
+        p.qualityScore >= 70
+    );
+    if (hasOpposingConfirmedCandle) {
+        penalties.push({
+            code: "OPPOSING_CANDLE_PATTERN",
+            pointsDeducted: 5,
+            reason: "Opposing confirmed candlestick pattern against trade direction"
+        });
+    }
 
     const totalPenalty = Math.max(0, Math.min(35, penalties.reduce((sum, p) => sum + p.pointsDeducted, 0)));
     const baseFinalScore = Math.max(0, Math.min(100, rawScore - totalPenalty));
@@ -541,6 +561,13 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
         (!obstacleAssessment.passed && obstacleAssessment.decision !== ObstacleDecision.WAIT);
     const obstacleWait = obstacleAssessment.decision === ObstacleDecision.WAIT;
 
+    const structuralConflictsOnly = confirmationConflicts.filter(
+        (c) => !c.startsWith("Multi-Timeframe") && !c.startsWith("Institutional weighted confirmation")
+    );
+    const weightedThresholdFailed = confirmationConflicts.some(
+        (c) => c.startsWith("Institutional weighted confirmation")
+    );
+
     const hardRejections: HardRejectionReason[] = [];
     if (!dataValid) hardRejections.push(HardRejectionReason.DATA_UNAVAILABLE);
     if (adaptiveMtfConflict) hardRejections.push(HardRejectionReason.MAJOR_HTF_CONFLICT);
@@ -555,7 +582,7 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
         waveBlocksSignal ||
         (!isShort && failedBreakout?.hasActiveBullTrap) ||
         (isShort && failedBreakout?.hasActiveBearTrap) ||
-        confirmationConflicts.some((c) => !c.startsWith("Multi-Timeframe"))
+        structuralConflictsOnly.length > 0
     ) {
         hardRejections.push(HardRejectionReason.TREND_REVERSAL_INVALIDATION);
     }
@@ -569,6 +596,7 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
         !isInvalidated &&
         (adaptivePreResult?.mtfAssessment.requiresWait === true ||
             obstacleWait ||
+            weightedThresholdFailed ||
             lifecycleBlocksContinuation ||
             (adaptivePreResult?.strategyConfirmationBlocks.length ?? 0) > 0 ||
             triggerType === EntryTriggerType.NONE ||
@@ -582,7 +610,8 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
             !adaptivePreResult.mtfAssessment.requiresWait &&
             adaptivePreResult.strategyConfirmationBlocks.length === 0 &&
             !lifecycleBlocksContinuation &&
-            obstacleAssessment.decision === ObstacleDecision.PASS)
+            obstacleAssessment.decision === ObstacleDecision.PASS &&
+            !weightedThresholdFailed)
         : false;
 
     const allClear = hardRejections.length === 0 &&
@@ -606,6 +635,8 @@ export function evaluateSetupScoring(input: SetupScoringInput): SetupScoringResu
     const waitMissing = finalOutcome === FinalSignalOutcome.WAIT
         ? (obstacleWait
             ? obstacleAssessment.reason
+            : weightedThresholdFailed
+            ? confirmationConflicts.find((c) => c.startsWith("Institutional weighted confirmation")) ?? null
             : lifecycleBlocksContinuation
             ? `Trend ${adaptivePreResult?.lifecycleReport.stage ?? "overextended"}: wait for pullback or structural reset before continuation entry.`
             : (adaptivePreResult?.strategyConfirmationBlocks.length ?? 0) > 0

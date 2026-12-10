@@ -79,20 +79,40 @@ data class AiStatusColors(
 fun resolveInstitutionalAiStatusColors(rawStatus: String?): AiStatusColors {
     val norm = rawStatus?.trim()?.uppercase().orEmpty()
     return when {
-        norm == "CONFIRMED LONG" || norm == "CONFIRMED_LONG" -> AiStatusColors(
+        norm == "SIGNAL CONFIRMED" || norm == "CONFIRMED LONG" || norm == "CONFIRMED_LONG" -> AiStatusColors(
             fg = BullEmerald,
             bg = BullEmeraldContainer,
-            label = "CONFIRMED LONG"
+            label = if (norm == "CONFIRMED SHORT" || norm == "CONFIRMED_SHORT") "CONFIRMED SHORT" else if (norm == "SIGNAL CONFIRMED") "SIGNAL CONFIRMED" else "CONFIRMED LONG"
         )
         norm == "CONFIRMED SHORT" || norm == "CONFIRMED_SHORT" -> AiStatusColors(
             fg = BearCrimson,
             bg = BearCrimsonContainer,
             label = "CONFIRMED SHORT"
         )
+        norm == "AI ANALYSIS COMPLETED" -> AiStatusColors(
+            fg = InfoCyan,
+            bg = Color(0xFF0F243A),
+            label = "AI ANALYSIS COMPLETED"
+        )
+        norm == "QUANTITATIVE COMPLETED" || norm == "AI APPROVED (LOCAL)" -> AiStatusColors(
+            fg = InfoCyan,
+            bg = Color(0xFF0F243A),
+            label = norm
+        )
         norm == "AI APPROVED" || norm == "APPROVED" -> AiStatusColors(
             fg = BullEmerald,
             bg = BullEmeraldContainer,
             label = "AI APPROVED"
+        )
+        norm == "WAITING FOR ENTRY" || norm == "AI WAITING (LOCAL)" -> AiStatusColors(
+            fg = BinanceGold,
+            bg = BinanceGoldContainer,
+            label = "WAITING FOR ENTRY"
+        )
+        norm == "SIGNAL NOT CONFIRMED" -> AiStatusColors(
+            fg = BinanceGold,
+            bg = BinanceGoldContainer,
+            label = "SIGNAL NOT CONFIRMED"
         )
         norm == "WATCHING ENTRY ZONE" || norm == "WATCHING_ZONE" || norm == "WATCHING" -> AiStatusColors(
             fg = InfoCyan,
@@ -117,17 +137,22 @@ fun resolveInstitutionalAiStatusColors(rawStatus: String?): AiStatusColors {
         norm == "AI WAITING" || norm == "WAIT" -> AiStatusColors(
             fg = BinanceGold,
             bg = BinanceGoldContainer,
-            label = "WAIT"
+            label = "WAITING FOR ENTRY"
         )
         norm == "AI REJECTED" || norm == "REJECTED" || norm == "REJECT" || norm == "REJECT_SETUP" -> AiStatusColors(
             fg = BearCrimson,
             bg = BearCrimsonContainer,
-            label = "REJECTED"
+            label = "SIGNAL NOT CONFIRMED"
         )
-        norm == "INVALIDATED" || norm == "INVALIDATE_SETUP" -> AiStatusColors(
+        norm == "SIGNAL INVALIDATED" || norm == "INVALIDATED" || norm == "INVALIDATE_SETUP" || norm == "SAFETY BLOCKED" -> AiStatusColors(
             fg = Color(0xFFE53935),
             bg = Color(0xFF381010),
-            label = "INVALIDATED"
+            label = "SIGNAL INVALIDATED"
+        )
+        norm == "DATA UNAVAILABLE" || norm == "INSUFFICIENT_DATA" -> AiStatusColors(
+            fg = OrangeEma,
+            bg = Color(0xFF2E1A0B),
+            label = "DATA UNAVAILABLE"
         )
         norm == "EXPIRED" -> AiStatusColors(
             fg = TextMuted,
@@ -137,7 +162,7 @@ fun resolveInstitutionalAiStatusColors(rawStatus: String?): AiStatusColors {
         norm.contains("QUOTA") || norm.contains("UNAVAILABLE") || norm.contains("FAILED") || norm.contains("INSUFFICIENT") -> AiStatusColors(
             fg = OrangeEma,
             bg = Color(0xFF2E1A0B),
-            label = "AI UNAVAILABLE"
+            label = "DATA UNAVAILABLE"
         )
         else -> AiStatusColors(
             fg = TextSecondary,
@@ -171,7 +196,7 @@ fun InstitutionalAiReviewPanel(
     val summary = signal.institutionalAiSummary
     val displayStatus = signal.resolvedAiDisplayStatus()
     val statusColors = resolveInstitutionalAiStatusColors(displayStatus)
-    var expanded by rememberSaveable(signal.signalId) { mutableStateOf(initiallyExpanded) }
+    var expanded by rememberSaveable(signal.signalId, signal.symbol, signal.entryTimeframe) { mutableStateOf(initiallyExpanded) }
 
     Surface(
         color = DeepNavyCanvas,
@@ -376,13 +401,19 @@ fun InstitutionalAiReviewPanel(
                             )
                         }
 
-                        // Predictive Entry Zone & Risk Firewall Audit
+                        // Predictive Entry Zone & Risk Firewall Audit (entry hidden unless confirmed)
+                        val isSignalConfirmedForUi = (signal.direction.contains("LONG", ignoreCase = true) || signal.direction.contains("SHORT", ignoreCase = true)) &&
+                            statusColors.label !in setOf("SIGNAL NOT CONFIRMED", "SIGNAL INVALIDATED", "DATA UNAVAILABLE", "EXPIRED", "WAITING FOR ENTRY")
                         val zoneText = buildString {
-                            if (signal.entryZoneLow != null && signal.entryZoneHigh != null) {
-                                append("Zone: [${signal.entryZoneLow} - ${signal.entryZoneHigh}]")
-                                append(" • Preferred: ${signal.entryPrice}")
+                            if (isSignalConfirmedForUi) {
+                                if (signal.entryZoneLow != null && signal.entryZoneHigh != null) {
+                                    append("Zone: [${signal.entryZoneLow} - ${signal.entryZoneHigh}]")
+                                    append(" • Entry: ${signal.entryPrice}")
+                                } else {
+                                    append("Confirmed Entry: ${signal.entryPrice}")
+                                }
                             } else {
-                                append("Preferred Entry: ${signal.entryPrice}")
+                                append("Entry Price: Locked until confirmed")
                             }
                             append(" • SL: ${signal.stopLoss}")
                             append(" • TP1: ${signal.tp1}")
@@ -527,14 +558,21 @@ fun LiveGeminiAiAnalystCard(
         aiState is GeminiAiUiState.Streaming && aiState.symbol.equals(symbol, ignoreCase = true) ->
             AiStatusColors(VioletSignal, Color(0xFF26183B), "STREAMING")
         aiState is GeminiAiUiState.Error && aiState.symbol.equals(symbol, ignoreCase = true) ->
-            AiStatusColors(BearCrimson, BearCrimsonContainer, "AI ERROR")
+            AiStatusColors(BearCrimson, BearCrimsonContainer, "DATA UNAVAILABLE")
         activeBriefing != null ->
-            resolveInstitutionalAiStatusColors(activeBriefing.summary.aiDisplayStatus)
+            resolveInstitutionalAiStatusColors(activeBriefing.entryStatusLabel)
         else ->
             AiStatusColors(InfoCyan, Color(0xFF0F243A), "READY")
     }
 
-    var expanded by rememberSaveable(symbol, timeframe.code) { mutableStateOf(true) }
+    val completionColors = if (activeBriefing != null) {
+        resolveInstitutionalAiStatusColors(activeBriefing.completionStatusBadge)
+    } else {
+        statusColors
+    }
+
+    // Requirement 6: Institutional detailed breakdown is collapsed by default (expanded = false) and keyed by (symbol, timeframe)
+    var expanded by rememberSaveable(symbol, timeframe.code, "ai_institutional_details") { mutableStateOf(false) }
 
     Surface(
         color = TerminalSurface,
@@ -556,24 +594,22 @@ fun LiveGeminiAiAnalystCard(
                 ) {
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = "Live Institutional Gemini AI",
+                        contentDescription = "AI Analysis Summary",
                         tint = VioletSignal,
                         modifier = Modifier.size(19.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Institutional Gemini AI",
+                            text = "AI Analysis Summary",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = activeBriefing?.let {
-                                buildCompactPreviewLine(it.summary, statusColors.label)
-                            } ?: "$symbol (${timeframe.code}) • Live AI Analyst",
-                            style = MonoCaption.copy(fontSize = 10.5.sp),
+                            text = "$symbol · ${timeframe.code.uppercase()}",
+                            style = MonoCaption.copy(fontSize = 11.sp),
                             color = TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -581,10 +617,11 @@ fun LiveGeminiAiAnalystCard(
                     }
                 }
                 V2Badge(
-                    text = statusColors.label,
-                    fgColor = statusColors.fg,
-                    bgColor = statusColors.bg,
-                    borderColor = statusColors.fg.copy(alpha = 0.45f)
+                    text = completionColors.label,
+                    fgColor = completionColors.fg,
+                    bgColor = completionColors.bg,
+                    borderColor = completionColors.fg.copy(alpha = 0.45f),
+                    modifier = Modifier.testTag("ai_completion_badge")
                 )
             }
 
@@ -607,7 +644,7 @@ fun LiveGeminiAiAnalystCard(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Running live Gemini AI analysis on $symbol (${timeframe.code}) closed-candle structure...",
+                                text = "Running live AI analysis on $symbol (${timeframe.code}) closed-candle structure...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
@@ -633,7 +670,7 @@ fun LiveGeminiAiAnalystCard(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Streaming AI institutional briefing (${aiState.charsReceived} chars received)...",
+                                text = "Streaming AI briefing (${aiState.charsReceived} chars received)...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextPrimary
                             )
@@ -699,24 +736,196 @@ fun LiveGeminiAiAnalystCard(
 
                 activeBriefing != null -> {
                     val summary = activeBriefing.summary
+
+                    // Explicit Entry Status Badge Row + Last Analysis Timestamp
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        V2Badge(
+                            text = activeBriefing.entryStatusLabel,
+                            fgColor = statusColors.fg,
+                            bgColor = statusColors.bg,
+                            borderColor = statusColors.fg.copy(alpha = 0.45f),
+                            modifier = Modifier.testTag("ai_entry_status_badge")
+                        )
+                        Text(
+                            text = "Updated ${formatClockTime(activeBriefing.generatedAtMillis)}",
+                            style = MonoCaption.copy(fontSize = 10.sp),
+                            color = TextMuted
+                        )
+                    }
+
+                    // Primary Summary Grid: Market Bias, Final AI Decision, Entry Status, Reversal Risk
+                    V2StatGrid(
+                        items = listOf(
+                            Triple(
+                                "Market Bias",
+                                summary.marketBias ?: "—",
+                                biasColor(summary.marketBias)
+                            ),
+                            Triple(
+                                "Final AI Decision",
+                                summary.finalDecision ?: "WAIT",
+                                when (summary.finalDecision?.uppercase()) {
+                                    "APPROVE" -> BullEmerald
+                                    "REJECT" -> BearCrimson
+                                    else -> BinanceGold
+                                }
+                            ),
+                            Triple(
+                                "Entry Status",
+                                activeBriefing.entryStatusLabel,
+                                statusColors.fg
+                            ),
+                            Triple(
+                                "Reversal Risk",
+                                buildString {
+                                    append(summary.reversalRisk ?: "LOW")
+                                    summary.reversalDirection?.takeIf { it != "NONE" }?.let { append(" • $it") }
+                                },
+                                reversalRiskColor(summary.reversalRisk)
+                            )
+                        )
+                    )
+
+                    // Trade Levels Tile: Entry Price shown ONLY when confirmed!
+                    if (activeBriefing.isSignalConfirmed && activeBriefing.entryPrice != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            V2RecessedTile(
+                                label = "Entry Price",
+                                value = formatPrice(activeBriefing.entryPrice),
+                                valueColor = TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            V2RecessedTile(
+                                label = "Stop Loss",
+                                value = activeBriefing.stopLoss?.let { formatPrice(it) } ?: "—",
+                                valueColor = BearCrimson,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            V2RecessedTile(
+                                label = "TP1",
+                                value = activeBriefing.tp1?.let { formatPrice(it) } ?: "—",
+                                valueColor = BullEmerald,
+                                modifier = Modifier.weight(1f)
+                            )
+                            V2RecessedTile(
+                                label = "TP2",
+                                value = activeBriefing.tp2?.let { formatPrice(it) } ?: "—",
+                                valueColor = BullEmerald,
+                                modifier = Modifier.weight(1f)
+                            )
+                            V2RecessedTile(
+                                label = "TP3",
+                                value = activeBriefing.tp3?.let { formatPrice(it) } ?: "—",
+                                valueColor = InfoCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    } else {
+                        Surface(
+                            color = DeepNavyCanvas,
+                            border = BorderStroke(1.dp, TerminalBorder),
+                            shape = TileShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_unconfirmed_levels_notice")
+                        ) {
+                            Text(
+                                text = "Entry, SL & TPs withheld until ${activeBriefing.symbol} (${activeBriefing.timeframe.code}) setup is confirmed.",
+                                style = MonoCaption.copy(fontSize = 11.sp),
+                                color = TextSecondary,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    // Short Evidence-Based Explanation + Recommendation
+                    val recLabel = summary.preferredAction?.replace('_', ' ') ?: "WAIT FOR CONFIRMATION"
+                    Surface(
+                        color = DeepNavyCanvas,
+                        border = BorderStroke(1.dp, TerminalBorder),
+                        shape = TileShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Recommendation: $recLabel",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = statusColors.fg
+                            )
+                            Text(
+                                text = summary.reasoning?.takeIf { it.isNotBlank() }
+                                    ?: "Quantitative synthesis completed for ${activeBriefing.symbol} (${activeBriefing.timeframe.code}).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Non-blocking Cloud AI notice if Gemini cloud failed and local quantitative synthesis was used
+                    activeBriefing.aiErrorDetail?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                        Surface(
+                            color = Color(0xFF2E1A0B),
+                            border = BorderStroke(1.dp, OrangeEma.copy(alpha = 0.55f)),
+                            shape = TileShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WarningAmber,
+                                    contentDescription = "Cloud AI unavailable",
+                                    tint = OrangeEma,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Cloud Gemini AI unavailable — showing Quantitative fallback ($errMsg)",
+                                    style = MonoCaption.copy(fontSize = 10.5.sp),
+                                    color = OrangeEma,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    // Expand/Collapse toggle for Detailed 12-Point Institutional Analysis
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
                             .clip(TileShape)
                             .clickable { expanded = !expanded }
-                            .padding(vertical = 2.dp),
+                            .padding(vertical = 2.dp)
+                            .testTag("gemini_ai_details_toggle"),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (expanded) "Hide AI Scenarios & Risk Audit" else "Show AI Scenarios & Risk Audit",
+                            text = if (expanded) "Hide Institutional Breakdown" else "Show Institutional Breakdown",
                             style = MonoCaption.copy(fontWeight = FontWeight.Bold),
                             color = InfoCyan
                         )
                         Icon(
                             imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (expanded) "Collapse AI briefing" else "Expand AI briefing",
+                            contentDescription = if (expanded) "Collapse institutional details" else "Expand institutional details",
                             tint = TextSecondary,
                             modifier = Modifier.size(18.dp)
                         )
@@ -822,7 +1031,7 @@ fun LiveGeminiAiAnalystCard(
                             }
 
                             Text(
-                                text = "Model: ${activeBriefing.modelUsed} • Live Firebase AI Analysis",
+                                text = "12. Model: ${activeBriefing.modelUsed} • Analysed ${formatClockTime(activeBriefing.generatedAtMillis)}",
                                 style = MonoCaption.copy(fontSize = 10.sp),
                                 color = TextMuted
                             )

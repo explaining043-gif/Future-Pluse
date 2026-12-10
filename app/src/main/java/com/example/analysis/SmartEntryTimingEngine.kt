@@ -401,11 +401,15 @@ object SmartEntryTimingEngine {
                 (isShort && priceAction.confirmedBreakout == BreakoutDirection.BEARISH))
             val hasSrBounce = priceAction != null && ((!isShort && priceAction.srReaction == SrReactionType.SUPPORT_BOUNCE) ||
                 (isShort && priceAction.srReaction == SrReactionType.RESISTANCE_REJECTION))
-            val hasCandlePattern = priceAction != null && if (!isShort) {
-                priceAction.candlePattern.isBullish
+            val expectedCandleDir = if (!isShort) {
+                com.example.model.CandlestickDirection.BULLISH
             } else {
-                priceAction.candlePattern.isBearish
+                com.example.model.CandlestickDirection.BEARISH
             }
+            val hasCandlePattern = priceAction != null &&
+                !priceAction.candlePattern.isNeutral &&
+                priceAction.candlePatternDirection == expectedCandleDir &&
+                priceAction.candlePatternState == com.example.model.CandlestickPatternState.CONFIRMED_PATTERN
             val pd = smc?.premiumDiscount
             val pdFavorable = pd != null && ((!isShort && pd.zone == DealingRangePosition.DISCOUNT) ||
                 (isShort && pd.zone == DealingRangePosition.PREMIUM))

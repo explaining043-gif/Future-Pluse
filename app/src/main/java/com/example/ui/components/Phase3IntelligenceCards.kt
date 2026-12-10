@@ -83,10 +83,13 @@ fun timingStateColor(state: SmartEntryTimingState): Color = when (state) {
 @Composable
 fun SmartEntryTimingCard(
     timing: SmartEntryTimingAnalysis,
+    contextKey: String = "",
     modifier: Modifier = Modifier
 ) {
     val stateColor = timingStateColor(timing.timingState)
-    var showBreakdown by rememberSaveable { mutableStateOf(false) }
+    var showBreakdown by rememberSaveable(contextKey, timing.timingState.name, "timing_breakdown") {
+        mutableStateOf(false)
+    }
 
     Surface(
         color = DeepNavyCanvas,
@@ -487,11 +490,14 @@ fun reversalLifecycleColor(state: ReversalLifecycleState): Color = when (state) 
 @Composable
 fun ReversalDetectionCard(
     reversal: TrendReversalAnalysis,
+    contextKey: String = "",
     modifier: Modifier = Modifier
 ) {
     val riskColor = reversalRiskColor(reversal.riskLevel)
     val lifecycleColor = reversalLifecycleColor(reversal.lifecycleState)
-    var showEvidence by rememberSaveable { mutableStateOf(false) }
+    var showEvidence by rememberSaveable(contextKey, reversal.confirmationTimeframe.code, "reversal_evidence") {
+        mutableStateOf(false)
+    }
 
     Surface(
         color = DeepNavyCanvas,

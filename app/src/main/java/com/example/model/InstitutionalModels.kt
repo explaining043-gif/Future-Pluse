@@ -227,7 +227,9 @@ data class ModuleConfirmation(
     val weight: Double,
     val confirmationStatus: ConfirmationStatus,
     val dataQuality: ModuleDataQuality,
-    val explanation: String
+    val explanation: String,
+    val freshnessAgeMillis: Long? = null,
+    val staleReason: String? = null
 )
 
 data class ConfirmationWeights(

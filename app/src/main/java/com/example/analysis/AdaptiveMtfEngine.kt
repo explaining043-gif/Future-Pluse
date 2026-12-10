@@ -179,16 +179,22 @@ object AdaptiveMtfEngine {
             entryRole.hasChochTowardCandidate ||
             entryRole.hasBosTowardCandidate)
 
+        val expectedTfCount = orderedTimeframes.size.coerceAtLeast(1)
+        val missingCount = (expectedTfCount - roleAssessments.size).coerceAtLeast(0)
+        val alignedCountExact = roleAssessments.count { r ->
+            (wantBull && r.trendBias.isBullish) || (!wantBull && r.trendBias.isBearish)
+        }
+        val neutralCountExact = roleAssessments.count { r -> r.trendBias == com.example.model.TrendBias.NEUTRAL }
+        val opposingCountExact = roleAssessments.count { r ->
+            (wantBull && r.trendBias.isBearish) || (!wantBull && r.trendBias.isBullish)
+        }
+
         return when (mode) {
             AdaptiveMtfMode.TREND_CONTINUATION -> {
                 val mainAligned = (wantBull && mainRole.trendBias.isBullish) || (!wantBull && mainRole.trendBias.isBearish)
                 val macroSupportsOrNeutral = !macroOpposes
                 val conflict = !mainAligned || !macroSupportsOrNeutral || shortTermOpposes
-                val alignedCount = roleAssessments.count { r ->
-                    (wantBull && r.trendBias.isBullish) || (!wantBull && r.trendBias.isBearish) ||
-                        r.trendBias == com.example.model.TrendBias.NEUTRAL
-                }
-                val alignPct = ((alignedCount.toDouble() / roleAssessments.size) * 100.0).toInt().coerceIn(0, 100)
+                val alignPct = ((alignedCountExact.toDouble() / roleAssessments.size) * 100.0).toInt().coerceIn(0, 100)
                 val highVolTolerance = strategy == AdaptiveStrategyType.HIGH_VOLATILITY && mainAligned && !macroOpposes
 
                 val blocks = if (highVolTolerance) !mainAligned || !macroSupportsOrNeutral else conflict
@@ -204,10 +210,14 @@ object AdaptiveMtfEngine {
                     allowsCandidate = allows,
                     requiresWait = requiresWait,
                     explanation = if (!blocks) {
-                        "Trend continuation aligned across ${mainRole.timeframe.label} main structure and ${shortTermRole.timeframe.label} context."
+                        "Trend continuation aligned ($alignedCountExact aligned, $neutralCountExact neutral, $opposingCountExact opposing) across ${mainRole.timeframe.label} main structure and ${shortTermRole.timeframe.label} context."
                     } else {
                         "HTF trend continuation conflict: 1D=${macroRole?.trendBias?.label ?: "N/A"}, ${mainRole.timeframe.label}=${mainRole.trendBias.label}, ${shortTermRole.timeframe.label}=${shortTermRole.trendBias.label}."
-                    }
+                    },
+                    alignedCount = alignedCountExact,
+                    neutralCount = neutralCountExact,
+                    opposingCount = opposingCountExact,
+                    missingCount = missingCount
                 )
             }
 
@@ -305,7 +315,11 @@ object AdaptiveMtfEngine {
                         blocks -> "Countertrend ${if (wantBull) "bullish" else "bearish"} reversal blocked: ${mainRole.timeframe.label}/${macroRole?.timeframe?.label ?: ""} prior trend shows no exhaustion/CHoCH shift (Exhaustion ${lifecycleReport.exhaustionScore}/100)."
                         waitNeeded -> "Contextual HTF opposition noted (${macroRole?.trendBias?.label ?: mainRole.trendBias.label}) with exhaustion (${lifecycleReport.exhaustionScore}/100); waiting for closed ${entryRole.timeframe.label} reversal confirmation/retest."
                         else -> "Countertrend reversal permitted: prior HTF trend exhausted while ${shortTermRole.timeframe.label}/${entryRole.timeframe.label} structural shift confirmed."
-                    }
+                    },
+                    alignedCount = alignedCountExact,
+                    neutralCount = neutralCountExact,
+                    opposingCount = opposingCountExact,
+                    missingCount = missingCount
                 )
             }
 
@@ -330,7 +344,11 @@ object AdaptiveMtfEngine {
                         "Range trading context validated on ${mainRole.timeframe.label}; trading boundary S/R or sweep reclaims."
                     } else {
                         "Range trading blocked: ${mainRole.timeframe.label} exhibits active directional trend (${mainRole.trendBias.label})."
-                    }
+                    },
+                    alignedCount = alignedCountExact,
+                    neutralCount = neutralCountExact,
+                    opposingCount = opposingCountExact,
+                    missingCount = missingCount
                 )
             }
 
@@ -361,7 +379,11 @@ object AdaptiveMtfEngine {
                         "Volatility compression breakout evaluated against ${mainRole.timeframe.label} boundary without blocking HTF impulse."
                     } else {
                         "Breakout blocked by non-exhausted opposing ${mainRole.timeframe.label} trend (${mainRole.trendBias.label})."
-                    }
+                    },
+                    alignedCount = alignedCountExact,
+                    neutralCount = neutralCountExact,
+                    opposingCount = opposingCountExact,
+                    missingCount = missingCount
                 )
             }
         }

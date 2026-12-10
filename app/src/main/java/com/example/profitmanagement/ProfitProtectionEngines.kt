@@ -2,7 +2,9 @@ package com.example.profitmanagement
 
 import com.example.analysis.RiskManagementEngine
 import com.example.model.BreakEvenAdvice
+import com.example.model.BreakEvenTier
 import com.example.model.ExchangePositionSnapshot
+import com.example.model.InstrumentTradingRules
 import com.example.model.PositionMarketContext
 import com.example.model.ProfitMetricsBreakdown
 import com.example.model.StructuralProtectionAssessment
@@ -12,12 +14,9 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Component F: BreakEvenGuidanceEngine
- * Component G: AdaptiveTrailingStopAdvisor
+ * Component F: BreakEvenGuidanceEngine (3-tier distinction + fee-aware + user confirmation gated)
+ * Component G: AdaptiveTrailingStopAdvisor (ATR / Swing / Hybrid selection + tick rounding + monotonic)
  * Component J: StructuralProfitProtectionEngine
- *
- * Strictly advisory (MODE A). Separates currentExchangeSl, lastSuggestedSl, and newSuggestedSl,
- * computes fee/slippage/funding-aware break-even, and enforces monotonic trailing protection.
  */
 object BreakEvenGuidanceEngine {
 
@@ -28,7 +27,10 @@ object BreakEvenGuidanceEngine {
         slippagePct: Double,
         fundingRatePer8hPct: Double,
         elapsedFundingIntervals: Int,
-        breakEvenTriggerR: Double = 1.0
+        breakEvenTriggerR: Double = 1.0,
+        tp1Completed: Boolean = false,
+        atr14: Double = 0.0,
+        instrumentRules: InstrumentTradingRules? = null
     ): BreakEvenAdvice {
         val isShort = position.side.isShort
         val rawEntry = position.avgEntryPrice
@@ -36,32 +38,103 @@ object BreakEvenGuidanceEngine {
         val fundingBufferPct = fundingRatePer8hPct.coerceAtLeast(0.0) * elapsedFundingIntervals.coerceAtLeast(0)
         val totalCostPct = roundTripPct + fundingBufferPct
 
-        // Compute fee+slippage+funding-aware net break-even price (never equal to raw entry if cost > 0)
-        val effectiveCostRatio = (totalCostPct.coerceAtLeast(0.0)) / 100.0
-        val minPositiveFloorRatio = maxOf(effectiveCostRatio, 0.0002) // ensures strictly net-positive when costs apply
-        val netBreakEvenPrice = if (!isShort) {
-            rawEntry * (1.0 + minPositiveFloorRatio)
+        // 1. Fee-aware net break-even covers entry fee + exit fee + exit slippage + accrued funding
+        val effectiveCostRatio = totalCostPct.coerceAtLeast(0.0) / 100.0
+        val minPositiveRatio = maxOf(effectiveCostRatio, 0.0002)
+        val rawNetBe = if (!isShort) {
+            rawEntry * (1.0 + minPositiveRatio)
         } else {
-            rawEntry * (1.0 - minPositiveFloorRatio)
+            rawEntry * (1.0 - minPositiveRatio)
+        }
+        val tick = instrumentRules?.tickSize ?: 0.0
+        val netBreakEvenPrice = if (tick > 0.0) {
+            val rounded = ExchangePrecisionHelper.roundPriceToTick(rawNetBe, tick, isShort)
+            when {
+                !isShort && rounded < rawNetBe -> rounded + tick
+                isShort && rounded > rawNetBe -> (rounded - tick).coerceAtLeast(tick)
+                !isShort && rounded <= rawEntry -> rounded + tick
+                isShort && rounded >= rawEntry -> (rounded - tick).coerceAtLeast(tick)
+                else -> rounded
+            }
+        } else rawNetBe
+
+        // 2. Profit-lock stop (locks a small net cushion above net BE once >= 1.5R or post-TP1 expansion)
+        val profitLockRatio = minPositiveRatio + 0.0025
+        val rawProfitLock = if (!isShort) rawEntry * (1.0 + profitLockRatio) else rawEntry * (1.0 - profitLockRatio)
+        val profitLockPrice = if (metrics.currentRMultiple >= 1.5 || (tp1Completed && metrics.currentRMultiple >= 1.2)) {
+            if (tick > 0.0) {
+                val rounded = ExchangePrecisionHelper.roundPriceToTick(rawProfitLock, tick, isShort)
+                when {
+                    !isShort && rounded < rawProfitLock -> rounded + tick
+                    isShort && rounded > rawProfitLock -> (rounded - tick).coerceAtLeast(tick)
+                    else -> rounded
+                }
+            } else rawProfitLock
+        } else null
+
+        val currentPrice = position.effectiveMarketPrice
+        val safeBuffer = maxOf(atr14 * 0.15, rawEntry * 0.0008)
+        val proposedSlPrice = if (profitLockPrice != null &&
+            ((!isShort && currentPrice > profitLockPrice + safeBuffer) ||
+                (isShort && currentPrice < profitLockPrice - safeBuffer))
+        ) {
+            profitLockPrice
+        } else {
+            netBreakEvenPrice
         }
 
-        val currentExSl = position.exchangeStopLoss
+        val currentExSl = position.exchangeStopLoss?.takeIf { it.isFinite() && it > 0.0 }
         val alreadyProtected = if (currentExSl != null && currentExSl > 0.0) {
             if (!isShort) currentExSl >= netBreakEvenPrice else currentExSl <= netBreakEvenPrice
         } else {
             false
         }
+        val onlyEntryPriceProtected = currentExSl != null && !alreadyProtected && (
+            (!isShort && currentExSl >= rawEntry) || (isShort && currentExSl <= rawEntry)
+            )
 
-        val isEligibleByProfit = metrics.currentRMultiple >= breakEvenTriggerR
-        val currentPrice = position.effectiveMarketPrice
-        val marketSupportsStop = if (!isShort) currentPrice > netBreakEvenPrice else currentPrice < netBreakEvenPrice
+        val tier = when {
+            alreadyProtected && profitLockPrice != null &&
+                ((!isShort && (currentExSl ?: 0.0) >= profitLockPrice) ||
+                    (isShort && (currentExSl ?: Double.MAX_VALUE) <= profitLockPrice)) -> BreakEvenTier.PROFIT_LOCK_STOP
+            alreadyProtected -> BreakEvenTier.FEE_AWARE_NET
+            onlyEntryPriceProtected -> BreakEvenTier.ENTRY_PRICE_ONLY
+            profitLockPrice != null && proposedSlPrice == profitLockPrice -> BreakEvenTier.PROFIT_LOCK_STOP
+            else -> BreakEvenTier.FEE_AWARE_NET
+        }
+
+        val isEligibleByProfit = metrics.currentRMultiple >= breakEvenTriggerR ||
+            (tp1Completed && metrics.estimatedNetUnrealizedPnlUsd > 0.0 && metrics.currentRMultiple >= 0.75)
+
+        val marketSupportsStop = if (!isShort) {
+            currentPrice > proposedSlPrice + (safeBuffer * 0.35)
+        } else {
+            currentPrice < proposedSlPrice - (safeBuffer * 0.35)
+        }
         val triggered = isEligibleByProfit && marketSupportsStop && !alreadyProtected
 
+        val estFeesAndFundingUsd = metrics.estimatedEntryFeeUsd +
+            metrics.estimatedExitFeeUsd +
+            metrics.estimatedExitSlippageUsd +
+            metrics.estimatedFundingCostUsd
+        val grossOutcomeAtProposed = if (!isShort) {
+            (proposedSlPrice - rawEntry) * position.size
+        } else {
+            (rawEntry - proposedSlPrice) * position.size
+        }
+        val expectedNetOutcomeUsd = grossOutcomeAtProposed - estFeesAndFundingUsd
+
         val rationale = when {
-            alreadyProtected -> "Exchange SL already protects net break-even (${formatNum(netBreakEvenPrice)})."
-            triggered -> "Position is +${String.format(Locale.US, "%.2f", metrics.currentRMultiple)}R; moving SL to ${formatNum(netBreakEvenPrice)} covers ${String.format(Locale.US, "%.3f", totalCostPct)}% round-trip fees, slippage & funding."
-            isEligibleByProfit && !marketSupportsStop -> "Price near fee-aware break-even (${formatNum(netBreakEvenPrice)}); wait for clean buffer before tightening SL."
-            else -> "Fee-aware net break-even sits at ${formatNum(netBreakEvenPrice)} (+${String.format(Locale.US, "%.3f", totalCostPct)}% costs above raw entry ${formatNum(rawEntry)})."
+            alreadyProtected ->
+                "Exchange SL already protects ${tier.label} (${formatNum(netBreakEvenPrice)})."
+            onlyEntryPriceProtected && triggered ->
+                "Current SL (${formatNum(currentExSl)}) covers only raw entry — fees/funding would still lose money. Confirm move to Fee-Aware Net BE (${formatNum(proposedSlPrice)})."
+            triggered ->
+                "Position at +${String.format(Locale.US, "%.2f", metrics.currentRMultiple)}R; confirm moving SL to ${formatNum(proposedSlPrice)} (${tier.label}) to cover ${String.format(Locale.US, "%.3f", totalCostPct)}% total costs."
+            isEligibleByProfit && !marketSupportsStop ->
+                "Price near fee-aware break-even (${formatNum(proposedSlPrice)}); waiting for cleaner buffer before recommending SL update."
+            else ->
+                "Fee-aware Net BE sits at ${formatNum(netBreakEvenPrice)} (Raw entry ${formatNum(rawEntry)} + ${String.format(Locale.US, "%.3f", totalCostPct)}% costs)."
         }
 
         return BreakEvenAdvice(
@@ -73,7 +146,13 @@ object BreakEvenGuidanceEngine {
             isAlreadyProtectedAtBreakEven = alreadyProtected,
             totalRoundTripCostPct = roundTripPct,
             fundingBufferPct = fundingBufferPct,
-            rationale = rationale
+            rationale = rationale,
+            tier = tier,
+            entryOnlyBreakEvenPrice = rawEntry,
+            profitLockPrice = profitLockPrice,
+            proposedSlPrice = proposedSlPrice,
+            estimatedFeesAndFundingUsd = estFeesAndFundingUsd,
+            expectedNetOutcomeIfTriggeredUsd = expectedNetOutcomeUsd
         )
     }
 
@@ -157,11 +236,9 @@ object StructuralProfitProtectionEngine {
 object AdaptiveTrailingStopAdvisor {
 
     /**
-     * Evaluates monotonic trailing protection while keeping:
-     * - currentExchangeSl (what Bybit actually has on the exchange)
-     * - lastSuggestedSl (prior AI recommendation)
-     * - newSuggestedSl (updated monotonic AI recommendation)
-     * strictly separate and clearly reported.
+     * Adaptively chooses trailing method (ATR_ONLY, SWING_STRUCTURE, or ATR_AND_SWING),
+     * separates currentExchangeSl vs lastSuggestedSl vs newSuggestedSl, rounds to exchange tickSize,
+     * preserves a volatility noise buffer, and enforces strict monotonicity.
      */
     fun evaluate(
         position: ExchangePositionSnapshot,
@@ -173,15 +250,30 @@ object AdaptiveTrailingStopAdvisor {
         peakFavorablePrice: Double,
         atrMultiplier: Double = 2.0,
         profitLockTriggerR: Double = 1.5,
-        profitLockFloorPct: Double = 50.0
+        profitLockFloorPct: Double = 50.0,
+        instrumentRules: InstrumentTradingRules? = null
     ): TrailingStopAdvice {
         val isShort = position.side.isShort
         val currentPrice = position.effectiveMarketPrice
         val entry = position.avgEntryPrice
         val currentExchangeSl = position.exchangeStopLoss?.takeIf { it.isFinite() && it > 0.0 }
         val atr = context.atr14.takeIf { it.isFinite() && it > 0.0 } ?: (currentPrice * 0.01)
+        val noiseBuffer = maxOf(atr * 0.22, currentPrice * 0.0010)
 
-        // Baseline protective floor starts from lastSuggestedSl, currentExchangeSl, or structural fallback
+        val swingAnchor = if (!isShort) structuralProtection.structuralSupportFloor else structuralProtection.structuralResistanceCeiling
+        val swingDistAtr = if (swingAnchor != null && atr > 0.0) {
+            abs(currentPrice - swingAnchor) / atr
+        } else Double.POSITIVE_INFINITY
+
+        val selectedMethod = when {
+            context.volatilityCondition.contains("High", ignoreCase = true) || swingAnchor == null || swingDistAtr > 3.2 ->
+                TrailingStopType.ATR_ONLY
+            context.adx14 >= 22.0 && swingDistAtr in 0.7..2.4 ->
+                TrailingStopType.SWING_STRUCTURE
+            else ->
+                TrailingStopType.ATR_AND_SWING
+        }
+
         val baselineSl = if (!isShort) {
             listOfNotNull(
                 lastSuggestedSl,
@@ -197,14 +289,15 @@ object AdaptiveTrailingStopAdvisor {
         val candidates = mutableListOf<Pair<Double, String>>()
 
         if (breakEvenAdvice.isEligibleByProfit) {
-            val bePrice = breakEvenAdvice.netBreakEvenPrice
-            if ((!isShort && bePrice < currentPrice) || (isShort && bePrice > currentPrice)) {
-                candidates += bePrice to "Fee-Aware Net Break-Even"
+            val bePrice = breakEvenAdvice.proposedSlPrice
+            if ((!isShort && bePrice < currentPrice - noiseBuffer * 0.4) ||
+                (isShort && bePrice > currentPrice + noiseBuffer * 0.4)
+            ) {
+                candidates += bePrice to breakEvenAdvice.tier.label
             }
         }
 
         if (metrics.currentRMultiple >= 1.2) {
-            val swingAnchor = if (!isShort) structuralProtection.structuralSupportFloor else structuralProtection.structuralResistanceCeiling
             val smartOutcome = RiskManagementEngine.calculateSmartTrailingStopLoss(
                 isShort = isShort,
                 currentPrice = currentPrice,
@@ -212,7 +305,7 @@ object AdaptiveTrailingStopAdvisor {
                 entryPrice = entry,
                 atr = atr,
                 atrMultiplier = atrMultiplier,
-                trailingType = TrailingStopType.ATR_AND_SWING,
+                trailingType = selectedMethod,
                 swingAnchor = swingAnchor,
                 structuralObstacle = structuralProtection.safeStopAnchor
             )
@@ -237,13 +330,13 @@ object AdaptiveTrailingStopAdvisor {
         }
 
         val bestCandidate = if (!isShort) {
-            candidates.filter { it.first < currentPrice - (atr * 0.15) }.maxByOrNull { it.first }
+            candidates.filter { it.first < currentPrice - noiseBuffer }.maxByOrNull { it.first }
         } else {
-            candidates.filter { it.first > currentPrice + (atr * 0.15) }.minByOrNull { it.first }
+            candidates.filter { it.first > currentPrice + noiseBuffer }.minByOrNull { it.first }
         }
 
         // Strict Monotonic Guard against lastSuggestedSl
-        val newSuggestedSl: Double?
+        val rawSuggestedSl: Double?
         val anchorLabel: String
         if (bestCandidate != null) {
             val candPrice = bestCandidate.first
@@ -252,22 +345,30 @@ object AdaptiveTrailingStopAdvisor {
             } else false
 
             if (violatesMonotonic) {
-                newSuggestedSl = lastSuggestedSl
+                rawSuggestedSl = lastSuggestedSl
                 anchorLabel = "Monotonic Protected Floor Preserved"
             } else if (!isShort && candPrice > (lastSuggestedSl ?: Double.NEGATIVE_INFINITY)) {
-                newSuggestedSl = candPrice
+                rawSuggestedSl = candPrice
                 anchorLabel = bestCandidate.second
             } else if (isShort && candPrice < (lastSuggestedSl ?: Double.POSITIVE_INFINITY)) {
-                newSuggestedSl = candPrice
+                rawSuggestedSl = candPrice
                 anchorLabel = bestCandidate.second
             } else {
-                newSuggestedSl = lastSuggestedSl
+                rawSuggestedSl = lastSuggestedSl
                 anchorLabel = "Existing AI Protected Floor"
             }
         } else {
-            newSuggestedSl = lastSuggestedSl
+            rawSuggestedSl = lastSuggestedSl
             anchorLabel = if (lastSuggestedSl != null) "Existing AI Protected Floor" else "Initial Structural Risk Floor"
         }
+
+        val tick = instrumentRules?.tickSize ?: 0.0
+        val newSuggestedSl = if (rawSuggestedSl != null && tick > 0.0) {
+            val rounded = ExchangePrecisionHelper.roundPriceToTick(rawSuggestedSl, tick, isShort)
+            if (lastSuggestedSl != null) {
+                if (!isShort) maxOf(rounded, lastSuggestedSl) else minOf(rounded, lastSuggestedSl)
+            } else rounded
+        } else rawSuggestedSl
 
         val effectiveStopFloor = newSuggestedSl ?: currentExchangeSl
 
@@ -281,7 +382,7 @@ object AdaptiveTrailingStopAdvisor {
 
         val slRiskWarning = when {
             currentExchangeSl == null ->
-                "No Stop Loss detected on exchange! Set protective SL manually on Bybit."
+                "No Stop Loss detected on Bybit! Confirm placing protective SL."
             !isShort && currentExchangeSl >= currentPrice ->
                 "Exchange SL sits above current price; verify order status on Bybit."
             isShort && currentExchangeSl <= currentPrice ->
@@ -302,7 +403,7 @@ object AdaptiveTrailingStopAdvisor {
             newSuggestedSl == null ->
                 "Position at ${String.format(Locale.US, "%.2f", metrics.currentRMultiple)}R; keep standard initial stop below structure until >= ${profitLockTriggerR}R or BE trigger."
             shouldTightenExchangeSl ->
-                "Consider tightening Bybit SL manually to ${String.format(Locale.US, "%.2f", newSuggestedSl)} ($anchorLabel)."
+                "Confirm tightening Bybit SL to ${String.format(Locale.US, "%.2f", newSuggestedSl)} via ${selectedMethod.name} ($anchorLabel)."
             else ->
                 "Protected stop floor remains at ${String.format(Locale.US, "%.2f", newSuggestedSl)} (monotonic invariant preserved)."
         }
@@ -317,7 +418,10 @@ object AdaptiveTrailingStopAdvisor {
             structuralAnchorLabel = anchorLabel,
             estProtectedNetProfitUsd = estProtectedProfitUsd,
             slRiskWarning = slRiskWarning,
-            rationale = rationale
+            rationale = rationale,
+            selectedMethod = selectedMethod,
+            tickAdjustedSuggestedSl = newSuggestedSl,
+            volatilityBufferPrice = noiseBuffer
         )
     }
 }

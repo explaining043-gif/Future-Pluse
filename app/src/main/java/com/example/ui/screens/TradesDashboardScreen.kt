@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.example.analysis.AiPositionTrackingEngine
 import com.example.model.AiPositionDecisionState
 import com.example.model.AiPositionEvaluation
+import com.example.model.ChartAnalysis
 import com.example.model.ExchangePositionSnapshot
 import com.example.model.ProfitGuidancePersistedSnapshot
 import com.example.model.ProfitPositionSide
@@ -59,6 +60,7 @@ import com.example.model.TrackingConnectionStatus
 import com.example.model.TradeNotificationPreferences
 import com.example.model.TrendReversalAnalysis
 import com.example.ui.components.CoinLogo
+import com.example.ui.components.ProfitManagementSection
 import com.example.ui.components.V2Badge
 import com.example.ui.components.V2RecessedTile
 import com.example.ui.components.formatCompactUsd
@@ -107,18 +109,26 @@ fun TradesDashboardScreen(
     onRefreshProfitGuidance: () -> Unit = {},
     onToggleProfitGuidanceAlerts: () -> Unit = {},
     onOpenGuidanceSymbolChart: (String) -> Unit = {},
+    chartAnalysesBySymbol: Map<String, ChartAnalysis> = emptyMap(),
+    isProfitActionExecuting: Boolean = false,
+    onConfirmProfitAction: (String) -> Unit = {},
+    onRejectProfitAction: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedPositionKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val nowMillis = remember { System.currentTimeMillis() }
+    val nowMillis = remember(profitGuidanceSnapshot.lastExchangeSyncMillis) {
+        System.currentTimeMillis()
+    }
 
     val livePositions = profitGuidanceSnapshot.activePositions.map { it.snapshot }
-    val evaluations = remember(livePositions, reversalBySymbol, nowMillis) {
-        livePositions.map { pos ->
+    val evaluations = remember(profitGuidanceSnapshot.activePositions, chartAnalysesBySymbol, reversalBySymbol, nowMillis) {
+        profitGuidanceSnapshot.activePositions.map { monitored ->
             AiPositionTrackingEngine.evaluatePosition(
-                position = pos,
-                analysis = null,
-                nowMillis = nowMillis
+                position = monitored.snapshot,
+                analysis = chartAnalysesBySymbol[monitored.symbol],
+                nowMillis = nowMillis,
+                marketCategory = "Futures Perpetual",
+                matchedSignalId = monitored.matchedSignalId ?: monitored.snapshot.matchedSignalId
             )
         }
     }
@@ -212,6 +222,27 @@ fun TradesDashboardScreen(
                         totalPositions = livePositions.size,
                         hasCredentials = hasExchangeCredentials,
                         errorMessage = profitGuidanceError
+                    )
+                }
+
+                // Adaptive AI Profit Management + User Confirmation Center
+                item(key = "adaptive_profit_management") {
+                    ProfitManagementSection(
+                        activePositions = profitGuidanceSnapshot.activePositions,
+                        closedPositions = profitGuidanceSnapshot.closedPositions,
+                        alertPreferences = profitGuidanceSnapshot.alertPreferences,
+                        isRefreshing = isProfitGuidanceRefreshing,
+                        lastSyncMillis = profitGuidanceSnapshot.lastExchangeSyncMillis,
+                        errorMessage = profitGuidanceError,
+                        hasExchangeCredentials = hasExchangeCredentials,
+                        onRefreshClick = onRefreshProfitGuidance,
+                        onToggleAlerts = onToggleProfitGuidanceAlerts,
+                        onOpenSymbolChart = onOpenGuidanceSymbolChart,
+                        pendingConfirmations = profitGuidanceSnapshot.pendingConfirmations,
+                        executionAudits = profitGuidanceSnapshot.executionAudits,
+                        isActionExecuting = isProfitActionExecuting,
+                        onConfirmAction = onConfirmProfitAction,
+                        onRejectAction = onRejectProfitAction
                     )
                 }
 

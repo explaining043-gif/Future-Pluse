@@ -27,6 +27,8 @@ import {
     type ZoneLiquidityReport
 } from "./zones.ts";
 import {
+    CandlestickDirection,
+    CandlestickPatternState,
     detectCandlestickPatterns,
     detectChartPatterns,
     type PatternDetectionReport
@@ -155,6 +157,7 @@ export interface CloudAnalysisResult {
     invalidationCondition: string;
     scoreSummary: string;
     timeframeSummary: string;
+    optionalTimingNote?: string | null;
 }
 
 interface AnalyzedTimeframeFull {
@@ -467,13 +470,16 @@ function computeLegacyCategoryTotalAndPaScore(params: {
         (isShort && entryPa.confirmedBreakout === BreakoutDirection.BEARISH);
     const hasSr = (!isShort && entryPa.srReaction === SrReactionType.SUPPORT_BOUNCE) ||
         (isShort && entryPa.srReaction === SrReactionType.RESISTANCE_REJECTION);
-    const hasPattern = !isShort
-        ? (entryPa.candlePattern === CandlePatternType.BULLISH_ENGULFING ||
-            entryPa.candlePattern === CandlePatternType.BULLISH_PIN_BAR ||
-            entryPa.candlePattern === CandlePatternType.STRONG_BULL_MARUBOZU)
-        : (entryPa.candlePattern === CandlePatternType.BEARISH_ENGULFING ||
-            entryPa.candlePattern === CandlePatternType.BEARISH_PIN_BAR ||
-            entryPa.candlePattern === CandlePatternType.STRONG_BEAR_MARUBOZU);
+    const wantCandleDir = !isShort ? CandlestickDirection.BULLISH : CandlestickDirection.BEARISH;
+    const hasPattern = entryPa.candlePatternDirection === wantCandleDir &&
+        entryPa.candlePatternState === CandlestickPatternState.CONFIRMED_PATTERN &&
+        (!isShort
+            ? (entryPa.candlePattern === CandlePatternType.BULLISH_ENGULFING ||
+                entryPa.candlePattern === CandlePatternType.BULLISH_PIN_BAR ||
+                entryPa.candlePattern === CandlePatternType.STRONG_BULL_MARUBOZU)
+            : (entryPa.candlePattern === CandlePatternType.BEARISH_ENGULFING ||
+                entryPa.candlePattern === CandlePatternType.BEARISH_PIN_BAR ||
+                entryPa.candlePattern === CandlePatternType.STRONG_BEAR_MARUBOZU));
     const sweep = entry.liquidity.latestSweep;
     const hasConfirmedSweep = sweep !== null && sweep.confirmedByClose && sweep.sweepBarAge <= 3 &&
         ((!isShort && sweep.isBullishReclaim) || (isShort && !sweep.isBullishReclaim));
@@ -539,7 +545,8 @@ export function evaluateCloudSymbol(
     nowMillis = Date.now(),
     allowStaleHistorical = false,
     openInterest: number | null = null,
-    feedSource: "BINANCE_FUTURES" | "BINANCE_VISION_MIRROR" = "BINANCE_FUTURES"
+    feedSource: "BINANCE_FUTURES" | "BINANCE_VISION_MIRROR" = "BINANCE_FUTURES",
+    optionalCandles5m: Candle[] | null = null
 ): CloudAnalysisResult {
     return evaluateCloudSymbolWithCache(
         symbol,
@@ -553,7 +560,9 @@ export function evaluateCloudSymbol(
         nowMillis,
         allowStaleHistorical,
         openInterest,
-        feedSource
+        feedSource,
+        null,
+        optionalCandles5m
     );
 }
 
@@ -566,7 +575,8 @@ export function evaluateCloudSymbolWithCache(
     allowStaleHistorical = false,
     openInterest: number | null = null,
     feedSource: "BINANCE_FUTURES" | "BINANCE_VISION_MIRROR" = "BINANCE_FUTURES",
-    previousReversalState: PreviousReversalStateRecord | null = null
+    previousReversalState: PreviousReversalStateRecord | null = null,
+    optionalCandles5mRaw: Candle[] | null = null
 ): CloudAnalysisResult {
     const cleanSymbol = symbol.trim().toUpperCase();
     const isSpotFallback = feedSource === "BINANCE_VISION_MIRROR";
@@ -1033,8 +1043,32 @@ export function evaluateCloudSymbolWithCache(
         rsiDivergence: a15m.rsiDivergence,
         mtfStatuses: mtfStatusesForConf,
         strategyType: selectedStrategy,
-        allowContextualCountertrend: adaptiveMtfAllows
+        allowContextualCountertrend: adaptiveMtfAllows,
+        regime: adaptivePreResult.contextualRegimeReport.regime
     });
+
+    const v5m = optionalCandles5mRaw
+        ? validateMarketData(cleanSymbol, "5m", optionalCandles5mRaw, nowMillis, allowStaleHistorical, true)
+        : null;
+    const optionalTimingLiveAndValid = Boolean(
+        v5m &&
+        v5m.isValid &&
+        !v5m.isStale &&
+        v5m.closedCandles.length >= 25
+    );
+    const a5m = optionalTimingLiveAndValid ? analyzeSingleTimeframe("5m", v5m!.closedCandles) : null;
+    const optionalTimingNote: string | null = !optionalTimingLiveAndValid
+        ? "Optional 5m timing unavailable or stale — timing precision degraded (non-blocking)"
+        : null;
+    const optionalTimingOk = !a5m
+        ? true
+        : !candidateIsShort
+        ? (!isBearishBias(a5m.snapshot.trendBias) &&
+            (v5m!.closedCandles[v5m!.closedCandles.length - 1].close >= v5m!.closedCandles[v5m!.closedCandles.length - 1].open || a5m.snapshot.macdHist > 0) &&
+            a5m.snapshot.rsi14 < 76)
+        : (!isBullishBias(a5m.snapshot.trendBias) &&
+            (v5m!.closedCandles[v5m!.closedCandles.length - 1].close <= v5m!.closedCandles[v5m!.closedCandles.length - 1].open || a5m.snapshot.macdHist < 0) &&
+            a5m.snapshot.rsi14 > 24);
 
     const slDistPct = candidatePlan && candidatePlan.entryPrice > 0
         ? (Math.abs(candidatePlan.entryPrice - candidatePlan.stopLoss) / candidatePlan.entryPrice) * 100
@@ -1080,14 +1114,18 @@ export function evaluateCloudSymbolWithCache(
             : `Regime/Lifecycle (${adaptivePreResult.lifecycleReport.stage}) restricts new continuation`
     });
 
-    const strategyAligned = adaptiveMtfStrictAllows && adaptivePreResult.strategyConfirmationBlocks.length === 0;
+    const strategyAligned = adaptiveMtfStrictAllows && adaptivePreResult.strategyConfirmationBlocks.length === 0 && optionalTimingOk;
     gates.push({
         gateNumber: 3,
         name: `Adaptive MTF Role Hierarchy (${ADAPTIVE_STRATEGY_META[selectedStrategy].code})`,
         passed: strategyAligned,
         reason: strategyAligned
-            ? adaptivePreResult.mtfAssessment.explanation
-            : (adaptivePreResult.strategyConfirmationBlocks[0]?.message ?? adaptivePreResult.mtfAssessment.explanation)
+            ? (optionalTimingNote
+                ? `${adaptivePreResult.mtfAssessment.explanation} (${optionalTimingNote})`
+                : adaptivePreResult.mtfAssessment.explanation)
+            : (!optionalTimingOk
+                ? "Optional 5m entry timing disagrees with setup direction"
+                : (adaptivePreResult.strategyConfirmationBlocks[0]?.message ?? adaptivePreResult.mtfAssessment.explanation))
     });
 
     const last15mCandle = closedEntryCandles[closedEntryCandles.length - 1];
@@ -1130,9 +1168,12 @@ export function evaluateCloudSymbolWithCache(
     });
 
     const sweep = a15m.liquidity.latestSweep;
+    const expectedCandleDir = !candidateIsShort ? CandlestickDirection.BULLISH : CandlestickDirection.BEARISH;
     const paConfirmed = legacyPriceActionScore >= 12 ||
         primaryConfirmedPattern !== null ||
-        patternReport.candlestickPatterns.some(p => p.isBullish === !candidateIsShort && p.qualityScore >= 72) ||
+        patternReport.candlestickPatterns.some(
+            p => p.patternState === CandlestickPatternState.CONFIRMED_PATTERN && p.direction === expectedCandleDir && p.qualityScore >= 72
+        ) ||
         adaptivePreResult.entryTriggerType !== "NONE";
 
     gates.push({
@@ -1190,7 +1231,7 @@ export function evaluateCloudSymbolWithCache(
         sweep.sweepBarAge <= 2 &&
         ((!candidateIsShort && !sweep.isBullishReclaim) || (candidateIsShort && sweep.isBullishReclaim));
     const primaryConflict = confirmationResult.conflictReasons.find(
-        (c) => !c.startsWith("Multi-Timeframe alignment")
+        (c) => !c.startsWith("Multi-Timeframe alignment") && !c.startsWith("Institutional weighted confirmation")
     ) ?? null;
     const noContradiction = !divConflict && !fundingConflict && !opposingSweepTrap && obstacleAssessment.passed && primaryConflict === null;
     gates.push({
@@ -1348,7 +1389,8 @@ export function evaluateCloudSymbolWithCache(
     const totalScore = scoringResult.scoreBreakdown.finalScore;
     const effectiveMtfClear = adaptivePreResult.mtfAssessment.allowsCandidate &&
         !adaptivePreResult.mtfAssessment.conflictBlocksStrategy &&
-        !adaptivePreResult.mtfAssessment.requiresWait;
+        !adaptivePreResult.mtfAssessment.requiresWait &&
+        optionalTimingOk;
     const strategyBlocksClear = adaptivePreResult.strategyConfirmationBlocks.length === 0 &&
         !lifecycleBlocksContinuation;
 
@@ -1601,6 +1643,7 @@ export function evaluateCloudSymbolWithCache(
         signalReason,
         invalidationCondition,
         scoreSummary,
-        timeframeSummary
+        timeframeSummary,
+        optionalTimingNote
     };
 }

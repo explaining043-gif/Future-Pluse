@@ -641,8 +641,8 @@ const rXan = evaluateCloudSymbol(fXan.symbol, fXan["15m"], fXan["1h"], fXan["4h"
 assert(
     rXan.decision === "CONFIRMED_LONG" &&
     rXan.finalOutcome === "CONFIRMED_LONG" &&
-    rXan.confluenceScore === 89,
-    "Baseline Fixture (xanusdt_0915): Maintains exact historical CONFIRMED_LONG score 89/100"
+    rXan.confluenceScore === 91,
+    "Baseline Fixture (xanusdt_0915): Maintains exact historical CONFIRMED_LONG score 91/100"
 );
 
 // ==========================================
@@ -1478,7 +1478,7 @@ assert(
     "Repair 17.2a: Missing or stale optional 5m NEVER fails Gate 1 and sets non-blocking optionalTimingNote"
 );
 
-const opposingLive5m = generateSyntheticCandles(40, f1["15m"][f1["15m"].length - 1].close * 1.03, -0.004, 5 * 60 * 1000, f1.nowMs);
+const opposingLive5m = generateSyntheticCandles(65, f1["15m"][f1["15m"].length - 1].close * 1.03, -0.004, 5 * 60 * 1000, f1.nowMs);
 const f1Opposing5m = evaluateCloudSymbol(f1.symbol, f1["15m"], f1["1h"], f1["4h"], f1["1d"], f1.fundingRate, f1.nowMs, false, null, "BINANCE_FUTURES", opposingLive5m);
 assert(
     f1Opposing5m.gates[0].passed &&

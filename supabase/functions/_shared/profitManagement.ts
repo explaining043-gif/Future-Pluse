@@ -257,6 +257,7 @@ export function classifyReversalExitTier(params: {
     earlyReversalWarningAgainstPosition: boolean;
     reversalRiskScore: number;
     momentumWeakening: boolean;
+    hasStructuralOrMultiFactorConfirmation?: boolean;
 }): ReversalExitTier {
     const isShort = params.side === ProfitPositionSide.SHORT;
     const inv = params.structuralInvalidationPrice;
@@ -265,7 +266,9 @@ export function classifyReversalExitTier(params: {
     if (breached || params.invalidationTriggeredByEngine) {
         return ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED;
     }
-    if (params.confirmedReversalAgainstPosition || params.reversalRiskScore >= 78) {
+    const structuralOk = params.hasStructuralOrMultiFactorConfirmation ?? true;
+    // Never promote unconfirmed high reversalRiskScore (>= 78) to REVERSAL_CONFIRMED without structural/multi-factor confirmation
+    if (params.confirmedReversalAgainstPosition && structuralOk) {
         return ReversalExitTier.REVERSAL_CONFIRMED;
     }
     if (params.earlyReversalWarningAgainstPosition || params.reversalRiskScore >= 55) {
@@ -413,6 +416,8 @@ export function evaluateAdaptiveTp1Parity(params: {
     hasStrongStructuralObstacleAhead: boolean;
     volatilityExpanding: boolean;
     momentumStrong: boolean;
+    matureOrExhaustedStage?: boolean;
+    momentumFading?: boolean;
 }): {
     decision: AdaptiveTp1DecisionTs;
     recommendedClosePct: number;
@@ -428,12 +433,15 @@ export function evaluateAdaptiveTp1Parity(params: {
         };
     }
 
+    const healthyLateStageAllowed = !params.matureOrExhaustedStage || (params.momentumStrong && !params.momentumFading && params.reversalRiskScore < 30);
+
     const strongOpenRunway =
         params.trendStrengthScore >= 72 &&
         params.reversalRiskScore < 28 &&
         !params.hasStrongStructuralObstacleAhead &&
         params.volatilityExpanding &&
-        params.momentumStrong;
+        params.momentumStrong &&
+        healthyLateStageAllowed;
 
     if (strongOpenRunway) {
         return {
@@ -491,9 +499,12 @@ export function evaluateAdaptiveRunnerParity(params: {
     adx14: number;
     emaAligned: boolean;
     mtfAlignedCount: number;
+    totalMtfCount?: number;
     reversalTier: ReversalExitTier;
     reversalRiskScore: number;
     hasStrongObstacleAhead: boolean;
+    exhaustedTrendStage?: boolean;
+    momentumSlowing?: boolean;
 }): {
     isActive: boolean;
     runnerState: AdaptiveRunnerStateTs;
@@ -517,7 +528,8 @@ export function evaluateAdaptiveRunnerParity(params: {
             recommendedPartialClosePct: null
         };
     }
-    if (params.reversalTier === ReversalExitTier.REVERSAL_CONFIRMED || params.reversalRiskScore >= 76) {
+    // Strict gate parity with Android: raw reversalRiskScore >= 76 alone NEVER forces CONFIRMED_STRUCTURAL_REVERSAL
+    if (params.reversalTier === ReversalExitTier.REVERSAL_CONFIRMED) {
         return {
             isActive: true,
             runnerState: AdaptiveRunnerStateTs.CONFIRMED_STRUCTURAL_REVERSAL,
@@ -530,20 +542,42 @@ export function evaluateAdaptiveRunnerParity(params: {
             isActive: true,
             runnerState: AdaptiveRunnerStateTs.REVERSAL_WARNING,
             recommendedExitFull: false,
-            recommendedPartialClosePct: 35
+            recommendedPartialClosePct: params.reversalRiskScore >= 65 ? 50 : 35
         };
     }
-    if (params.reversalTier === ReversalExitTier.MOMENTUM_WEAKENING || params.reversalRiskScore >= 38) {
+
+    const totalMtf = Math.max(1, params.totalMtfCount ?? 3);
+    const exhaustedWithRealWeakness = Boolean(params.exhaustedTrendStage) && (
+        !params.emaAligned ||
+        Boolean(params.momentumSlowing) ||
+        params.adx14 < 20 ||
+        params.mtfAlignedCount <= Math.floor(totalMtf / 2) ||
+        params.hasStrongObstacleAhead ||
+        params.reversalRiskScore >= 35
+    );
+
+    if (
+        params.reversalTier === ReversalExitTier.MOMENTUM_WEAKENING ||
+        params.reversalRiskScore >= 35 ||
+        (params.hasStrongObstacleAhead && Boolean(params.momentumSlowing)) ||
+        exhaustedWithRealWeakness
+    ) {
         return {
             isActive: true,
             runnerState: AdaptiveRunnerStateTs.MOMENTUM_WEAKENING,
             recommendedExitFull: false,
-            recommendedPartialClosePct: params.hasStrongObstacleAhead ? 25 : null
+            recommendedPartialClosePct: params.hasStrongObstacleAhead ? 30 : null
         };
     }
 
-    // Notice: Zero ROI ceiling! Even at 200%+ ROI, healthy/strong trend holds the runner.
-    if (params.trendStrengthScore >= 70 && params.adx14 >= 22 && params.emaAligned && params.mtfAlignedCount >= 2) {
+    // Notice: Zero ROI ceiling! Even at 200%+ / 400%+ ROI, healthy/strong trend holds the runner.
+    if (
+        params.trendStrengthScore >= 72 &&
+        params.adx14 >= 24 &&
+        params.emaAligned &&
+        params.mtfAlignedCount >= Math.max(1, totalMtf - 1) &&
+        params.reversalRiskScore < 35
+    ) {
         return {
             isActive: true,
             runnerState: AdaptiveRunnerStateTs.STRONG_CONTINUATION,
@@ -558,6 +592,95 @@ export function evaluateAdaptiveRunnerParity(params: {
         recommendedExitFull: false,
         recommendedPartialClosePct: null
     };
+}
+
+export function computeExitDecisionConfidenceParity(params: {
+    action: ProfitExitAction;
+    reversalTier: ReversalExitTier;
+    reversalRiskScore: number;
+    trendStrengthScore: number;
+    adx14: number;
+    emaAligned: boolean;
+    mtfAlignedCount: number;
+    totalMtfCount: number;
+    currentRMultiple: number;
+    distinctReversalCategories: number;
+    wallDistanceAtr?: number;
+    breakEvenTier?: BreakEvenTierTs;
+    stopBufferAtr?: number;
+    highVolatility?: boolean;
+}): number {
+    const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(v)));
+    const totalMtf = Math.max(1, params.totalMtfCount);
+    const alignedRatio = Math.max(0, Math.min(1, params.mtfAlignedCount / totalMtf));
+    const opposingRatio = 1 - alignedRatio;
+    const wallDistAtr = params.wallDistanceAtr ?? Infinity;
+
+    switch (params.action) {
+        case ProfitExitAction.EXIT_RECOMMENDED: {
+            const tierBonus = params.reversalTier === ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED ? 14 : 8;
+            const scorePart = params.reversalRiskScore * 0.42;
+            const mtfPart = opposingRatio * 14;
+            const breadthPart = Math.min(16, params.distinctReversalCategories * 4);
+            const emaBonus = !params.emaAligned ? 6 : 0;
+            return clamp(26 + tierBonus + scorePart + mtfPart + breadthPart + emaBonus, 62, 96);
+        }
+        case ProfitExitAction.CONSIDER_EXIT: {
+            const scorePart = params.reversalRiskScore * 0.35;
+            const mtfPart = opposingRatio * 12;
+            const breadthPart = Math.min(12, params.distinctReversalCategories * 3);
+            const emaBonus = !params.emaAligned ? 6 : 0;
+            return clamp(38 + scorePart + mtfPart + breadthPart + emaBonus, 58, 91);
+        }
+        case ProfitExitAction.REVERSAL_WARNING: {
+            const scorePart = params.reversalRiskScore * 0.42;
+            const mtfPart = opposingRatio * 14;
+            const breadthPart = Math.min(14, params.distinctReversalCategories * 4);
+            const wallBonus = wallDistAtr <= 0.8 ? 7 : 0;
+            return clamp(22 + scorePart + mtfPart + breadthPart + wallBonus, 52, 89);
+        }
+        case ProfitExitAction.CONSIDER_BREAK_EVEN: {
+            const rPart = Math.max(0.75, Math.min(3.0, params.currentRMultiple)) * 14;
+            const bufferAtr = Math.max(0.15, Math.min(2.5, params.stopBufferAtr ?? 0.5));
+            const bufferPart = bufferAtr * 10;
+            const tierPart =
+                params.breakEvenTier === BreakEvenTierTs.PROFIT_LOCK_STOP ? 10
+                : params.breakEvenTier === BreakEvenTierTs.ENTRY_PRICE_ONLY ? 8
+                : params.breakEvenTier === BreakEvenTierTs.FEE_AWARE_NET ? 5
+                : 0;
+            const healthPart = params.trendStrengthScore * 0.20;
+            return clamp(34 + rPart + bufferPart + tierPart + healthPart, 58, 94);
+        }
+        case ProfitExitAction.PROTECT_PROFIT: {
+            const rPart = Math.max(1.0, Math.min(5.0, params.currentRMultiple)) * 7;
+            const volUrgency = params.highVolatility || params.reversalRiskScore >= 35 ? 10 : 4;
+            const mtfPart = alignedRatio * 6;
+            return clamp(56 + rPart + volUrgency + mtfPart, 68, 95);
+        }
+        case ProfitExitAction.CONSIDER_TRAILING_STOP: {
+            const healthPart = params.trendStrengthScore * 0.40;
+            const rPart = Math.max(1.0, Math.min(4.0, params.currentRMultiple)) * 6;
+            const bufPart = Math.max(0.25, Math.min(2.5, params.stopBufferAtr ?? 1.0)) * 4;
+            const adxBonus = params.adx14 >= 26 ? 6 : 2;
+            return clamp(24 + healthPart + rPart + bufPart + adxBonus, 60, 93);
+        }
+        case ProfitExitAction.HOLD: {
+            const healthPart = params.trendStrengthScore * 0.55;
+            const mtfPart = alignedRatio * 16;
+            const emaBonus = params.emaAligned ? 9 : 0;
+            const adxBonus = params.adx14 >= 25 ? 7 : 2;
+            const riskPenalty = params.reversalRiskScore * 0.20;
+            return clamp(14 + healthPart + mtfPart + emaBonus + adxBonus - riskPenalty, 56, 95);
+        }
+        case ProfitExitAction.NO_GUIDANCE_DATA_UNAVAILABLE:
+            return 0;
+        default: {
+            const healthPart = params.trendStrengthScore * 0.55;
+            const mtfPart = alignedRatio * 12;
+            const riskPenalty = params.reversalRiskScore * 0.15;
+            return clamp(22 + healthPart + mtfPart - riskPenalty, 45, 90);
+        }
+    }
 }
 
 export function classifyBreakEvenTierParity(params: {

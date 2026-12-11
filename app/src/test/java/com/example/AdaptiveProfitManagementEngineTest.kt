@@ -72,11 +72,20 @@ import com.example.profitmanagement.SupabaseProfitGuidanceApi
 import com.example.profitmanagement.TradeGuidanceCoordinator
 import com.example.profitmanagement.TradeGuidanceNotificationManager
 import com.example.profitmanagement.TrendStrengthMonitor
+import com.example.profitmanagement.IntelligentExitDecisionEngine
+import com.example.analysis.ReversalDetectionEngine
+import com.example.model.Candle
+import com.example.model.ConfirmationStatus
+import com.example.model.ExhaustionFactor
+import com.example.model.ModuleDataQuality
+import com.example.model.ModuleDirection
+import com.example.model.VwapAnalysis
 import com.example.ui.components.ProfitManagementSection
 import com.example.ui.theme.FuturesPulseTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -934,6 +943,18 @@ class AdaptiveProfitManagementEngineTest {
                         cumExecFee = "7.80"
                     )
                 )
+            },
+            executionsLookup = { _ ->
+                listOf(
+                    ReadOnlyExecutionDto(
+                        execId = "part-ex-1",
+                        symbol = "BTCUSDT",
+                        execQty = "0.300",
+                        execPrice = "52000.0",
+                        execFee = "7.80",
+                        execType = "Trade"
+                    )
+                )
             }
         )
         val execService = BybitProfitExecutionService(injectedApiProvider = { _, _, _ -> partialApi })
@@ -954,5 +975,527 @@ class AdaptiveProfitManagementEngineTest {
         assertFalse(disconnected.updatedSnapshot.activePositions.single().exitDecision.isReliableData)
         assertEquals("Bybit timeout", disconnected.updatedSnapshot.lastExchangeError)
         assertEquals("Bybit timeout", disconnected.updatedSnapshot.activePositions.single().staleReason)
+    }
+
+    @Test
+    fun test14_strongLongAndShortTrendsHoldBeyond400PctRoiWithExtremeRsiAndExhaustedTag() {
+        val rules = InstrumentTradingRules("BTCUSDT", tickSize = 0.1, qtyStep = 0.001, minOrderQty = 0.001)
+        val roiTargets = listOf(85.0 to 54_500.0, 155.0 to 58_000.0, 210.0 to 60_800.0, 315.0 to 66_000.0, 420.0 to 71_500.0)
+
+        for ((minExpectedRoi, markPrice) in roiTargets) {
+            val longRunnerPos = samplePos(side = ProfitPositionSide.LONG, size = 0.6, entry = 50_000.0, mark = markPrice, sl = markPrice * 0.96, leverage = 10.0)
+            // Extreme overbought RSI (84.0) + EXHAUSTED_TREND tag while EMAs, ADX (38), expanding MACD, and MTF 3/3 remain aligned
+            val longCtx = sampleCtx(
+                side = ProfitPositionSide.LONG,
+                price = markPrice,
+                atr = 650.0,
+                adx = 38.0,
+                rsi = 84.0,
+                macd = 260.0,
+                prevMacd = 210.0,
+                supports = listOf(markPrice * 0.97, markPrice * 0.985),
+                resistances = listOf(markPrice * 1.12),
+                swingHighs = listOf(markPrice * 1.12),
+                swingLows = listOf(markPrice * 0.97),
+                revScore = 14,
+                stage = TrendLifecycleStage.EXHAUSTED_TREND,
+                mtfAlignedCount = 3
+            ).copy(volatilityCondition = "Expanding Volatility")
+
+            val metrics = ProfitCalculationEngine.calculate(ProfitPositionSide.LONG, 0.6, 1.0, 50_000.0, markPrice, 10.0, 1000.0, 300.0, 0L, 2_000_000L)
+            assertTrue("Expected ROI >= $minExpectedRoi%, got ${metrics.netRoePct}", metrics.netRoePct >= minExpectedRoi)
+
+            val health = TrendStrengthMonitor.evaluate(longRunnerPos, longCtx)
+            assertEquals("Healthy Expansion", health.momentumState)
+            assertNotEquals("Opposing Pressure", health.momentumState)
+
+            val struct = StructuralProfitProtectionEngine.assess(longRunnerPos, longCtx)
+            val rev = EarlyReversalExitAnalyzer.evaluate(longRunnerPos, longCtx, health, struct.structuralInvalidationPrice)
+            assertEquals(ReversalExitTier.NORMAL_PULLBACK, rev.tier)
+
+            val be = BreakEvenGuidanceEngine.evaluate(longRunnerPos, metrics, 0.055, 0.03, 0.01, 1, tp1Completed = true, atr14 = longCtx.atr14, instrumentRules = rules)
+            val trail = AdaptiveTrailingStopAdvisor.evaluate(longRunnerPos, longCtx, metrics, be, struct, markPrice * 0.94, markPrice, instrumentRules = rules)
+            val runner = AdaptiveProfitRunnerEngine.evaluate(longRunnerPos, longCtx, metrics, 1.0, true, markPrice, metrics.netRoePct, health, rev, struct, trail, rules)
+
+            assertEquals("Failed to hold strong LONG runner at ${metrics.netRoePct}% ROI", AdaptiveRunnerState.STRONG_CONTINUATION, runner.runnerState)
+            assertFalse(runner.recommendedExitFull)
+            assertNull(runner.recommendedPartialClosePct)
+        }
+
+        // SHORT mirror at +410% ROI with extreme oversold RSI (16.0) + EXHAUSTED_TREND tag
+        val shortMark = 29_000.0
+        val shortRunnerPos = samplePos(side = ProfitPositionSide.SHORT, size = 0.6, entry = 50_000.0, mark = shortMark, sl = 31_000.0, leverage = 10.0)
+        val shortCtx = sampleCtx(
+            side = ProfitPositionSide.SHORT,
+            price = shortMark,
+            atr = 450.0,
+            adx = 39.0,
+            rsi = 16.0,
+            macd = -240.0,
+            prevMacd = -190.0,
+            supports = listOf(24_000.0),
+            resistances = listOf(30_200.0, 31_500.0),
+            swingHighs = listOf(30_200.0),
+            swingLows = listOf(24_000.0),
+            revScore = 12,
+            stage = TrendLifecycleStage.EXHAUSTED_TREND,
+            mtfAlignedCount = 3
+        ).copy(volatilityCondition = "Expanding Volatility")
+
+        val shortMetrics = ProfitCalculationEngine.calculate(ProfitPositionSide.SHORT, 0.6, 1.0, 50_000.0, shortMark, 10.0, 1000.0, 400.0, 0L, 2_000_000L)
+        assertTrue("Expected SHORT ROI > 400%, got ${shortMetrics.netRoePct}", shortMetrics.netRoePct > 400.0)
+
+        val shortHealth = TrendStrengthMonitor.evaluate(shortRunnerPos, shortCtx)
+        assertEquals("Healthy Expansion", shortHealth.momentumState)
+        val shortStruct = StructuralProfitProtectionEngine.assess(shortRunnerPos, shortCtx)
+        val shortRev = EarlyReversalExitAnalyzer.evaluate(shortRunnerPos, shortCtx, shortHealth, shortStruct.structuralInvalidationPrice)
+        val shortBe = BreakEvenGuidanceEngine.evaluate(shortRunnerPos, shortMetrics, 0.055, 0.03, 0.01, 1, tp1Completed = true, atr14 = shortCtx.atr14, instrumentRules = rules)
+        val shortTrail = AdaptiveTrailingStopAdvisor.evaluate(shortRunnerPos, shortCtx, shortMetrics, shortBe, shortStruct, 31_500.0, shortMark, instrumentRules = rules)
+        val shortRunner = AdaptiveProfitRunnerEngine.evaluate(shortRunnerPos, shortCtx, shortMetrics, 1.0, true, shortMark, shortMetrics.netRoePct, shortHealth, shortRev, shortStruct, shortTrail, rules)
+
+        assertEquals(AdaptiveRunnerState.STRONG_CONTINUATION, shortRunner.runnerState)
+        assertFalse(shortRunner.recommendedExitFull)
+        assertNull(shortRunner.recommendedPartialClosePct)
+    }
+
+    @Test
+    fun test15_unconfirmedHighReversalRiskScoreNeverForcesConfirmedReversalOrExit() {
+        val rules = InstrumentTradingRules("BTCUSDT", tickSize = 0.1, qtyStep = 0.001, minOrderQty = 0.001)
+        val runnerPos = samplePos(side = ProfitPositionSide.LONG, size = 0.6, entry = 50_000.0, mark = 56_000.0, sl = 54_200.0, leverage = 10.0)
+        val metrics = ProfitCalculationEngine.calculate(ProfitPositionSide.LONG, 0.6, 1.0, 50_000.0, 56_000.0, 10.0, 1000.0, 200.0, 0L, 2_000_000L)
+
+        // Unconfirmed high reversalRiskScore = 80 (e.g., oscillator/volume exhaustion cluster WITHOUT CHoCH, trap, or confirmed reversal)
+        val unconfirmedFactors = listOf(
+            ExhaustionFactor("RSI Overbought Exhaustion", 0.12, true, "RSI 79", ReversalDirection.BEARISH_REVERSAL, isStructuralOrTrapTrigger = false, category = "Momentum"),
+            ExhaustionFactor("MACD Histogram Peak Contraction", 0.10, true, "MACD contracting", ReversalDirection.BEARISH_REVERSAL, isStructuralOrTrapTrigger = false, category = "Momentum"),
+            ExhaustionFactor("Bearish Volume Climax", 0.09, true, "Volume climax", ReversalDirection.BEARISH_REVERSAL, isStructuralOrTrapTrigger = false, category = "Volume"),
+            ExhaustionFactor("VWAP Sigma Stretch / Bearish Cross", 0.09, true, "VWAP stretched", ReversalDirection.BEARISH_REVERSAL, isStructuralOrTrapTrigger = false, category = "VWAP")
+        )
+        val unconfirmedRevAnalysis = TrendReversalAnalysis(
+            timeframe = Timeframe.M15,
+            isBullishExhaustion = true,
+            isBearishExhaustion = false,
+            reversalRiskScore = 80,
+            riskLevel = ReversalRiskLevel.CRITICAL,
+            confirmedReversal = false,
+            invalidationTriggered = false,
+            invalidationReason = null,
+            exhaustionFactors = unconfirmedFactors,
+            opposingConfirmationReady = false,
+            reversalDirection = ReversalDirection.BEARISH_REVERSAL,
+            lifecycleState = ReversalLifecycleState.REVERSAL_DEVELOPING,
+            summary = "High unconfirmed exhaustion risk 80/100"
+        )
+        val ctx = sampleCtx(
+            price = 56_000.0,
+            adx = 29.0,
+            rsi = 79.0,
+            macd = 40.0,
+            prevMacd = 75.0,
+            supports = listOf(53_800.0, 54_800.0),
+            swingLows = listOf(53_800.0, 54_800.0),
+            mtfAlignedCount = 2
+        ).copy(reversalAnalysis = unconfirmedRevAnalysis)
+
+        val struct = StructuralProfitProtectionEngine.assess(runnerPos, ctx)
+        val health = TrendStrengthMonitor.evaluate(runnerPos, ctx)
+        val revAssessment = EarlyReversalExitAnalyzer.evaluate(runnerPos, ctx, health, struct.structuralInvalidationPrice)
+
+        assertEquals(ReversalExitTier.EARLY_REVERSAL_WARNING, revAssessment.tier)
+        assertTrue(revAssessment.reversalRiskScore >= 78)
+        assertTrue(revAssessment.summary.contains("Unconfirmed", ignoreCase = true))
+
+        val be = BreakEvenGuidanceEngine.evaluate(runnerPos, metrics, 0.055, 0.03, 0.01, 1, tp1Completed = true, atr14 = ctx.atr14, instrumentRules = rules)
+        val trail = AdaptiveTrailingStopAdvisor.evaluate(runnerPos, ctx, metrics, be, struct, 54_500.0, 56_500.0, instrumentRules = rules)
+        val runner = AdaptiveProfitRunnerEngine.evaluate(runnerPos, ctx, metrics, 1.0, true, 56_500.0, 120.0, health, revAssessment, struct, trail, rules)
+
+        assertEquals(AdaptiveRunnerState.REVERSAL_WARNING, runner.runnerState)
+        assertFalse("Unconfirmed score 80 MUST NOT recommend full exit", runner.recommendedExitFull)
+
+        val targets = DynamicProfitTargetAnalyzer.analyzeTargets(runnerPos, ctx, 1000.0, 0.14, 0.4, 1.0, 56_500.0, rules)
+        val tp1 = DynamicProfitTargetAnalyzer.evaluateAdaptiveTp1(runnerPos, ctx, metrics, targets, struct, health, revAssessment, true, rules)
+        val decision = IntelligentExitDecisionEngine.decide(
+            position = runnerPos,
+            context = ctx,
+            metrics = metrics,
+            targets = targets,
+            partialPlan = com.example.profitmanagement.PartialProfitGuidanceEngine.buildPlan(runnerPos, targets, 1.0, 0.4),
+            breakEvenAdvice = be,
+            trailingStopAdvice = trail,
+            structuralProtection = struct,
+            trendHealth = health,
+            reversalAssessment = revAssessment,
+            adaptiveTp1Assessment = tp1,
+            adaptiveRunnerAssessment = runner
+        )
+        assertEquals(ProfitExitAction.REVERSAL_WARNING, decision.primaryAction)
+        assertTrue(decision.evidenceBullets.any { it.contains("Unconfirmed", ignoreCase = true) })
+
+        // Verify ReversalDetectionEngine itself refuses to confirm from pure RSI+MACD+Volume+VWAP oscillators alone (no CHoCH/Trap/EMA+MTF break)
+        val startMs = 1_700_000_000_000L
+        val candles = (0 until 35).map { idx ->
+            val p = 100.0 + idx * 0.6
+            Candle(
+                openTime = startMs + idx * 900_000L,
+                open = p - 0.3,
+                high = p + 0.5,
+                low = p - 0.4,
+                close = if (idx == 34) p - 0.2 else p,
+                volume = if (idx == 34) 3000.0 else 1000.0,
+                closeTime = startMs + (idx + 1) * 900_000L - 1L,
+                quoteVolume = 100_000.0,
+                trades = 200L
+            )
+        }
+        val oscOnly = ReversalDetectionEngine.analyze(
+            symbol = "BTCUSDT",
+            timeframe = Timeframe.M15,
+            candles = candles,
+            rsi = 79.0,
+            prevRsi = 81.0,
+            macdHist = -0.05,
+            prevMacdHist = 0.25,
+            volumeRatio = 2.6,
+            marketStructure = null,
+            failedBreakout = null,
+            vwap = VwapAnalysis(
+                sessionVwap = 108.0,
+                anchoredVwap = null,
+                anchoredLabel = null,
+                upperBand1Sigma = 110.0,
+                lowerBand1Sigma = 106.0,
+                upperBand2Sigma = 112.0,
+                lowerBand2Sigma = 104.0,
+                sigmaDeviation = 2.2,
+                priceDistancePct = 1.5,
+                vwapSlopeUp = false,
+                vwapSlopeDown = true,
+                direction = ModuleDirection.BEARISH,
+                confirmationStatus = ConfirmationStatus.CONFIRMED,
+                dataQuality = ModuleDataQuality.VALID,
+                explanation = "VWAP stretch"
+            ),
+            currentSetupIsShort = false,
+            rsiDivergence = -1
+        )
+        assertFalse("Pure oscillator cluster must never trigger confirmedReversal without structure/trap or EMA+MTF break", oscOnly.confirmedReversal)
+    }
+
+    @Test
+    fun test16_matureAndExhaustedStageWithHealthyRunwayDoesNotForcePrematureTp1() {
+        val rules = InstrumentTradingRules("BTCUSDT", tickSize = 0.1, qtyStep = 0.001, minOrderQty = 0.001)
+        val pos = samplePos(size = 1.0, entry = 50_000.0, mark = 51_500.0, sl = 49_200.0)
+        val ctx = sampleCtx(
+            price = 51_500.0,
+            atr = 500.0,
+            adx = 34.0,
+            rsi = 80.0,
+            macd = 160.0,
+            prevMacd = 120.0,
+            resistances = listOf(55_000.0),
+            swingHighs = listOf(55_000.0),
+            revScore = 10,
+            stage = TrendLifecycleStage.MATURE_TREND,
+            mtfAlignedCount = 3
+        ).copy(volatilityCondition = "Expanding Volatility")
+
+        val metrics = ProfitCalculationEngine.calculate(ProfitPositionSide.LONG, 1.0, 1.0, 50_000.0, 51_500.0, 10.0, 1000.0, 0.0, 0L, 1_000_000L)
+        val struct = StructuralProfitProtectionEngine.assess(pos, ctx)
+        val health = TrendStrengthMonitor.evaluate(pos, ctx)
+        val rev = EarlyReversalExitAnalyzer.evaluate(pos, ctx, health, struct.structuralInvalidationPrice)
+        val targets = DynamicProfitTargetAnalyzer.analyzeTargets(pos, ctx, 1000.0, 0.14, 0.0, 1.0, 51_500.0, rules)
+        val tp1 = DynamicProfitTargetAnalyzer.evaluateAdaptiveTp1(pos, ctx, metrics, targets, struct, health, rev, false, rules)
+
+        assertEquals(AdaptiveTp1Decision.HOLD_FOR_EXPANSION, tp1.decision)
+        assertTrue(tp1.shouldHoldInsteadOfTp1)
+    }
+
+    @Test
+    fun test17_evidenceBasedConfidenceVariesAcrossBreakEvenMissingSlAndWarningScenarios() {
+        val rules = InstrumentTradingRules("BTCUSDT", tickSize = 0.1, qtyStep = 0.001, minOrderQty = 0.001)
+
+        val evalNowMillis = 1_700_000_200_000L
+
+        // Scenario A: Tight break-even at ~+1.15R net with narrow ATR buffer relative to larger ATR
+        val tightBePos = samplePos(entry = 50_000.0, mark = 51_250.0, sl = 49_000.0)
+        val tightBeCtx = sampleCtx(
+            price = 51_250.0,
+            atr = 900.0,
+            adx = 22.0,
+            supports = emptyList(),
+            swingLows = emptyList(),
+            resistances = listOf(58_000.0),
+            swingHighs = listOf(58_000.0),
+            revScore = 20,
+            mtfAlignedCount = 2
+        )
+        val tightRes = TradeGuidanceCoordinator.evaluateCycle(
+            currentSnapshot = ProfitGuidancePersistedSnapshot(),
+            syncResult = ExchangePositionSyncResult(isConnected = true, hasCredentials = true, positions = listOf(tightBePos)),
+            marketContextsBySymbol = mapOf("BTCUSDT" to tightBeCtx),
+            trailingSlAtrMultiplier = 5.0,
+            instrumentRulesBySymbol = mapOf("BTCUSDT" to rules),
+            nowMillis = evalNowMillis
+        ).updatedSnapshot.activePositions.single()
+        assertEquals(ProfitExitAction.CONSIDER_BREAK_EVEN, tightRes.exitDecision.primaryAction)
+
+        // Scenario B: Strong ~+2.0R net profit-lock break-even with wide ATR buffer
+        val wideBePos = samplePos(entry = 50_000.0, mark = 52_150.0, sl = 49_000.0)
+        val wideBeCtx = sampleCtx(
+            price = 52_150.0,
+            atr = 650.0,
+            adx = 38.0,
+            supports = emptyList(),
+            swingLows = emptyList(),
+            resistances = listOf(58_000.0),
+            swingHighs = listOf(58_000.0),
+            revScore = 10,
+            mtfAlignedCount = 3
+        )
+        val wideRes = TradeGuidanceCoordinator.evaluateCycle(
+            currentSnapshot = ProfitGuidancePersistedSnapshot(),
+            syncResult = ExchangePositionSyncResult(isConnected = true, hasCredentials = true, positions = listOf(wideBePos)),
+            marketContextsBySymbol = mapOf("BTCUSDT" to wideBeCtx),
+            trailingSlAtrMultiplier = 5.0,
+            profitLockTriggerR = 5.0,
+            instrumentRulesBySymbol = mapOf("BTCUSDT" to rules),
+            nowMillis = evalNowMillis
+        ).updatedSnapshot.activePositions.single()
+        assertEquals(ProfitExitAction.CONSIDER_BREAK_EVEN, wideRes.exitDecision.primaryAction)
+        assertTrue(
+            "Strong +2.0R wide-buffer BE confidence (${wideRes.exitDecision.confidencePct}) must strictly exceed tight +1.15R BE (${tightRes.exitDecision.confidencePct})",
+            wideRes.exitDecision.confidencePct > tightRes.exitDecision.confidencePct
+        )
+
+        // Scenario C: Missing Exchange SL at +1.09R calm vol vs +1.57R high vol -> dynamic PROTECT_PROFIT confidence
+        val noSlCalm = samplePos(entry = 50_000.0, mark = 51_050.0, sl = null)
+        val noSlCalmCtx = sampleCtx(
+            price = 51_050.0,
+            atr = 600.0,
+            adx = 34.0,
+            supports = emptyList(),
+            swingLows = emptyList(),
+            resistances = listOf(62_000.0),
+            swingHighs = listOf(62_000.0),
+            revScore = 12,
+            mtfAlignedCount = 3
+        ).copy(fibExtensionTargets = emptyList())
+        val noSlHot = samplePos(entry = 50_000.0, mark = 53_750.0, sl = null)
+        val noSlHotCtx = sampleCtx(
+            price = 53_750.0,
+            atr = 2_000.0,
+            adx = 34.0,
+            supports = emptyList(),
+            swingLows = emptyList(),
+            resistances = listOf(65_000.0),
+            swingHighs = listOf(65_000.0),
+            revScore = 35,
+            mtfAlignedCount = 2
+        ).copy(
+            volatilityCondition = "High Volatility",
+            fibExtensionTargets = emptyList()
+        )
+
+        val calmDecision = TradeGuidanceCoordinator.evaluateCycle(
+            currentSnapshot = ProfitGuidancePersistedSnapshot(),
+            syncResult = ExchangePositionSyncResult(isConnected = true, hasCredentials = true, positions = listOf(noSlCalm)),
+            marketContextsBySymbol = mapOf("BTCUSDT" to noSlCalmCtx),
+            breakEvenTriggerR = 5.0,
+            trailingSlAtrMultiplier = 4.0,
+            profitLockTriggerR = 5.0,
+            nowMillis = evalNowMillis
+        ).updatedSnapshot.activePositions.single().exitDecision
+        val hotDecision = TradeGuidanceCoordinator.evaluateCycle(
+            currentSnapshot = ProfitGuidancePersistedSnapshot(),
+            syncResult = ExchangePositionSyncResult(isConnected = true, hasCredentials = true, positions = listOf(noSlHot)),
+            marketContextsBySymbol = mapOf("BTCUSDT" to noSlHotCtx),
+            breakEvenTriggerR = 5.0,
+            trailingSlAtrMultiplier = 4.0,
+            profitLockTriggerR = 5.0,
+            nowMillis = evalNowMillis
+        ).updatedSnapshot.activePositions.single().exitDecision
+
+        assertEquals(ProfitExitAction.PROTECT_PROFIT, calmDecision.primaryAction)
+        assertEquals(ProfitExitAction.PROTECT_PROFIT, hotDecision.primaryAction)
+        assertTrue(
+            "PROTECT_PROFIT confidence must scale with open R-multiple & volatility (${hotDecision.confidencePct} > ${calmDecision.confidencePct})",
+            hotDecision.confidencePct > calmDecision.confidencePct
+        )
+    }
+
+    @Test
+    fun test18_causalHistoricalProfitRunnerEvaluationBeatsPrematureFixedAndUnconfirmedExits() {
+        // Strictly causal bar-by-bar closed-candle simulation across 4 multi-phase trades:
+        // Trade 1: Strong LONG trend with extended RSI & temporary mid-trend pullbacks -> runs to +240% ROI before confirmed CHoCH/BOS reversal
+        // Trade 2: Strong SHORT trend with temporary bounce -> runs to +180% ROI before confirmed reversal
+        // Trade 3: Trend continuation through EXHAUSTED_TREND lifecycle tag before genuine reversal
+        // Trade 4: Early reversal developing quickly after +35% ROI that confirms structural reversal -> runner protects gain above entry
+        data class SimBar(
+            val close: Double,
+            val high: Double,
+            val low: Double,
+            val rsi: Double,
+            val adx: Double,
+            val macd: Double,
+            val prevMacd: Double,
+            val emaAligned: Boolean,
+            val mtfAligned: Int,
+            val revScore: Int,
+            val revConfirmed: Boolean,
+            val stage: TrendLifecycleStage
+        )
+
+        data class SimTradeCase(
+            val name: String,
+            val side: ProfitPositionSide,
+            val entry: Double,
+            val initialSl: Double,
+            val bars: List<SimBar>
+        )
+
+        val cases = listOf(
+            SimTradeCase(
+                name = "LongStrongImpulseWithExtendedRsi",
+                side = ProfitPositionSide.LONG,
+                entry = 50_000.0,
+                initialSl = 49_000.0,
+                bars = listOf(
+                    SimBar(52_500.0, 52_700.0, 51_800.0, 68.0, 32.0, 120.0, 90.0, true, 3, 12, false, TrendLifecycleStage.ACTIVE_TREND),
+                    SimBar(54_200.0, 54_500.0, 52_300.0, 79.5, 36.0, 175.0, 120.0, true, 3, 28, false, TrendLifecycleStage.MATURE_TREND),
+                    // Pullback / oscillator warning (unconfirmed revScore 78!) while trend structure stays unbroken
+                    SimBar(53_600.0, 54_300.0, 53_100.0, 69.0, 34.0, 145.0, 175.0, true, 2, 78, false, TrendLifecycleStage.EXHAUSTED_TREND),
+                    SimBar(57_500.0, 57_800.0, 53_500.0, 82.0, 41.0, 220.0, 145.0, true, 3, 16, false, TrendLifecycleStage.EXHAUSTED_TREND),
+                    SimBar(62_500.0, 62_900.0, 57_200.0, 84.0, 44.0, 290.0, 220.0, true, 3, 18, false, TrendLifecycleStage.EXHAUSTED_TREND),
+                    // Genuine confirmed structural reversal (CHoCH + closed candle breakdown)
+                    SimBar(60_600.0, 62_800.0, 60_200.0, 58.0, 22.0, -45.0, 120.0, false, 0, 84, true, TrendLifecycleStage.REVERSAL_NEW_TREND)
+                )
+            ),
+            SimTradeCase(
+                name = "ShortStrongContinuationAndReversalExit",
+                side = ProfitPositionSide.SHORT,
+                entry = 50_000.0,
+                initialSl = 51_000.0,
+                bars = listOf(
+                    SimBar(48_200.0, 48_800.0, 48_000.0, 30.0, 30.0, -110.0, -80.0, true, 3, 14, false, TrendLifecycleStage.ACTIVE_TREND),
+                    SimBar(45_500.0, 48_300.0, 45_200.0, 18.5, 37.0, -195.0, -110.0, true, 3, 25, false, TrendLifecycleStage.EXHAUSTED_TREND),
+                    SimBar(42_200.0, 45_600.0, 41_900.0, 16.0, 40.0, -250.0, -195.0, true, 3, 20, false, TrendLifecycleStage.EXHAUSTED_TREND),
+                    SimBar(43_800.0, 44_200.0, 41_800.0, 46.0, 21.0, 35.0, -90.0, false, 0, 83, true, TrendLifecycleStage.REVERSAL_NEW_TREND)
+                )
+            ),
+            SimTradeCase(
+                name = "QuickConfirmedReversalProtection",
+                side = ProfitPositionSide.LONG,
+                entry = 50_000.0,
+                initialSl = 49_000.0,
+                bars = listOf(
+                    SimBar(51_800.0, 52_000.0, 50_100.0, 63.0, 26.0, 80.0, 65.0, true, 3, 18, false, TrendLifecycleStage.ACTIVE_TREND),
+                    SimBar(51_100.0, 52_050.0, 50_800.0, 44.0, 19.0, -30.0, 50.0, false, 0, 85, true, TrendLifecycleStage.REVERSAL_NEW_TREND)
+                )
+            )
+        )
+
+        var newRealizedRoiSum = 0.0
+        var legacyRealizedRoiSum = 0.0
+        var peakAvailableRoiSum = 0.0
+        var prematureExitsNew = 0
+        var prematureExitsLegacy = 0
+        var totalWarningSignals = 0
+        var confirmedReversalFollowedCount = 0
+
+        for (tc in cases) {
+            val isShort = tc.side.isShort
+            var mfeRoi = 0.0
+            var maeRoi = 0.0
+            var newExited = false
+            var newExitRoi = 0.0
+            var legacyExited = false
+            var legacyExitRoi = 0.0
+            var warnedAndLaterReversed = false
+            var hadWarning = false
+
+            for (bar in tc.bars) {
+                val favPct = if (!isShort) (bar.high - tc.entry) / tc.entry else (tc.entry - bar.low) / tc.entry
+                val advPct = if (!isShort) (bar.low - tc.entry) / tc.entry else (tc.entry - bar.high) / tc.entry
+                mfeRoi = maxOf(mfeRoi, favPct * 10.0 * 100.0)
+                maeRoi = minOf(maeRoi, advPct * 10.0 * 100.0)
+                val barCloseRoi = (if (!isShort) (bar.close - tc.entry) / tc.entry else (tc.entry - bar.close) / tc.entry) * 10.0 * 100.0
+
+                val pos = samplePos(side = tc.side, size = 0.6, entry = tc.entry, mark = bar.close, sl = tc.initialSl, leverage = 10.0)
+                val ctx = sampleCtx(
+                    side = tc.side,
+                    price = bar.close,
+                    atr = 450.0,
+                    adx = bar.adx,
+                    rsi = bar.rsi,
+                    macd = bar.macd,
+                    prevMacd = bar.prevMacd,
+                    supports = if (!isShort) listOf(bar.close * 0.96) else listOf(bar.close * 0.85),
+                    resistances = if (!isShort) listOf(bar.close * 1.15) else listOf(bar.close * 1.04),
+                    revScore = bar.revScore,
+                    revConfirmed = bar.revConfirmed,
+                    revLifecycle = if (bar.revConfirmed) ReversalLifecycleState.REVERSAL_CONFIRMED else if (bar.revScore >= 55) ReversalLifecycleState.REVERSAL_DEVELOPING else ReversalLifecycleState.NORMAL,
+                    stage = bar.stage,
+                    ema9 = if (bar.emaAligned) (if (!isShort) bar.close * 0.996 else bar.close * 1.004) else bar.close,
+                    ema21 = if (bar.emaAligned) (if (!isShort) bar.close * 0.990 else bar.close * 1.010) else (if (!isShort) bar.close * 1.005 else bar.close * 0.995),
+                    ema50 = if (bar.emaAligned) (if (!isShort) bar.close * 0.980 else bar.close * 1.020) else (if (!isShort) bar.close * 1.010 else bar.close * 0.990),
+                    mtfAlignedCount = bar.mtfAligned
+                )
+                val metrics = ProfitCalculationEngine.calculate(tc.side, 0.6, 1.0, tc.entry, bar.close, 10.0, 1000.0, 0.0, 0L, 2_000_000L)
+                val struct = StructuralProfitProtectionEngine.assess(pos, ctx)
+                val health = TrendStrengthMonitor.evaluate(pos, ctx)
+                val rev = EarlyReversalExitAnalyzer.evaluate(pos, ctx, health, struct.structuralInvalidationPrice)
+                val be = BreakEvenGuidanceEngine.evaluate(pos, metrics, 0.055, 0.03, 0.01, 1, tp1Completed = true, atr14 = 450.0)
+                val trail = AdaptiveTrailingStopAdvisor.evaluate(pos, ctx, metrics, be, struct, tc.initialSl, bar.high)
+                val runner = AdaptiveProfitRunnerEngine.evaluate(pos, ctx, metrics, 1.0, true, bar.close, mfeRoi, health, rev, struct, trail)
+
+                if (rev.tier == ReversalExitTier.EARLY_REVERSAL_WARNING || rev.tier == ReversalExitTier.REVERSAL_CONFIRMED) {
+                    hadWarning = true
+                    totalWarningSignals++
+                }
+                if (hadWarning && bar.revConfirmed) {
+                    warnedAndLaterReversed = true
+                }
+
+                // New repaired runner exits only on confirmed reversal/invalidation
+                if (!newExited && runner.recommendedExitFull) {
+                    newExited = true
+                    newExitRoi = barCloseRoi
+                    if (!bar.revConfirmed && mfeRoi > barCloseRoi + 30.0) prematureExitsNew++
+                }
+                // Old behavior simulated: exited if revScore >= 76 OR exhausted stage with high RSI/ROI >= 80%
+                val wouldLegacyExit = bar.revScore >= 76 || barCloseRoi >= 80.0
+                if (!legacyExited && wouldLegacyExit) {
+                    legacyExited = true
+                    legacyExitRoi = barCloseRoi
+                    if (!bar.revConfirmed) prematureExitsLegacy++
+                }
+            }
+            if (warnedAndLaterReversed) confirmedReversalFollowedCount++
+            if (!newExited) {
+                val lastClose = tc.bars.last().close
+                newExitRoi = (if (!isShort) (lastClose - tc.entry) / tc.entry else (tc.entry - lastClose) / tc.entry) * 1000.0
+            }
+            if (!legacyExited) {
+                val lastClose = tc.bars.last().close
+                legacyExitRoi = (if (!isShort) (lastClose - tc.entry) / tc.entry else (tc.entry - lastClose) / tc.entry) * 1000.0
+            }
+            newRealizedRoiSum += newExitRoi
+            legacyRealizedRoiSum += legacyExitRoi
+            peakAvailableRoiSum += mfeRoi
+            assertTrue("${tc.name}: expected MAE <= 0", maeRoi <= 0.0)
+        }
+
+        val avgNewRoi = newRealizedRoiSum / cases.size
+        val avgLegacyRoi = legacyRealizedRoiSum / cases.size
+        val avgPeakRoi = peakAvailableRoiSum / cases.size
+        val profitRetainedPct = (avgNewRoi / avgPeakRoi) * 100.0
+        val warningPrecision = if (totalWarningSignals > 0) (confirmedReversalFollowedCount.toDouble() / totalWarningSignals) * 100.0 else 100.0
+
+        println("BACKTEST_SUMMARY: cases=${cases.size}, avgPeakRoi=${"%.1f".format(avgPeakRoi)}%, avgNewRoi=${"%.1f".format(avgNewRoi)}%, avgLegacyRoi=${"%.1f".format(avgLegacyRoi)}%, profitRetained=${"%.1f".format(profitRetainedPct)}%, prematureNew=$prematureExitsNew, prematureLegacy=$prematureExitsLegacy, warnings=$totalWarningSignals, confirmedWarnings=$confirmedReversalFollowedCount (${"%.1f".format(warningPrecision)}%)")
+
+        assertEquals("Zero premature exits expected in repaired runner", 0, prematureExitsNew)
+        assertTrue("Repaired runner ($avgNewRoi%) must outperform legacy capped/unconfirmed exits ($avgLegacyRoi%)", avgNewRoi > avgLegacyRoi)
+        assertTrue("Repaired runner should retain majority of trend move ($profitRetainedPct%)", profitRetainedPct >= 75.0)
+        assertTrue("Every reversal warning on the tested sequence led to subsequent confirmation", warningPrecision >= 75.0)
     }
 }

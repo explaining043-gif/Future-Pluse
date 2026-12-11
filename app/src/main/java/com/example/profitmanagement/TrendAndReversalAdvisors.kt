@@ -40,19 +40,37 @@ object TrendStrengthMonitor {
             else -> false
         }
 
-        val momentumAligned = if (!isShort) {
-            context.macdHistogram >= 0.0 && context.rsi14 in 45.0..78.0
+        val macdDirectionAligned = if (!isShort) {
+            context.macdHistogram >= 0.0
         } else {
-            context.macdHistogram <= 0.0 && context.rsi14 in 22.0..55.0
+            context.macdHistogram <= 0.0
         }
 
-        val momentumFading = if (!isShort) {
-            (context.prevMacdHistogram != null && context.macdHistogram < context.prevMacdHistogram) ||
-                context.rsi14 > 78.0
+        val macdContracting = if (!isShort) {
+            context.prevMacdHistogram != null && context.macdHistogram < context.prevMacdHistogram
         } else {
-            (context.prevMacdHistogram != null && context.macdHistogram > context.prevMacdHistogram) ||
-                context.rsi14 < 22.0
+            context.prevMacdHistogram != null && context.macdHistogram > context.prevMacdHistogram
         }
+
+        val rsiInCoreRange = if (!isShort) {
+            context.rsi14 in 45.0..78.0
+        } else {
+            context.rsi14 in 22.0..55.0
+        }
+
+        // Extended RSI while EMAs are stacked, ADX >= 22, and MACD is non-contracting reflects strong trend impulse, not opposing pressure
+        val rsiStrongTrendExtended = emaAligned &&
+            macdDirectionAligned &&
+            !macdContracting &&
+            context.adx14 >= 22.0 &&
+            ((!isShort && context.rsi14 > 78.0) || (isShort && context.rsi14 < 22.0))
+
+        val momentumAligned = macdDirectionAligned && (rsiInCoreRange || rsiStrongTrendExtended)
+
+        val momentumFading = macdContracting || (
+            !rsiStrongTrendExtended &&
+                ((!isShort && context.rsi14 > 78.0) || (isShort && context.rsi14 < 22.0))
+            )
 
         val mtfList = if (context.mtfConditions.isNotEmpty()) {
             context.mtfConditions
@@ -85,7 +103,7 @@ object TrendStrengthMonitor {
         val momState = when {
             momentumAligned && !momentumFading -> "Healthy Expansion"
             momentumAligned && momentumFading -> "Momentum Slowing"
-            !momentumAligned && momentumFading -> "Opposing Pressure"
+            !momentumAligned && (!macdDirectionAligned || momentumFading) -> "Opposing Pressure"
             else -> "Consolidating"
         }
 
@@ -135,11 +153,31 @@ object EarlyReversalExitAnalyzer {
         val revInvalidatedByEngine = rev != null && rev.invalidationTriggered &&
             (rev.reversalDirection == opposingReversalDir || rev.reversalDirection == ReversalDirection.NONE)
 
+        // Verify opposing reversal confirmation strictly by direction plus structural/trap or Ribbon+MTF evidence when factors are provided
+        val hasFactorMetadata = rev?.exhaustionFactors?.isNotEmpty() == true
+        val hasOpposingStructuralConfirmation = if (rev == null) {
+            false
+        } else if (!hasFactorMetadata) {
+            true
+        } else {
+            val opposingFactors = rev.exhaustionFactors.filter {
+                it.isTriggered && (it.direction == opposingReversalDir || it.direction == ReversalDirection.NONE)
+            }
+            val hasStructOrTrap = opposingFactors.any {
+                it.isStructuralOrTrapTrigger ||
+                    it.category.equals("Structure", ignoreCase = true) ||
+                    it.category.equals("Trap", ignoreCase = true) ||
+                    it.category.equals("Liquidity", ignoreCase = true)
+            }
+            val hasRibbonAndMtf = opposingFactors.any { it.category.equals("Trend Ribbon", ignoreCase = true) } &&
+                opposingFactors.any { it.category.equals("MTF", ignoreCase = true) }
+            hasStructOrTrap || hasRibbonAndMtf || (lifecycle?.hasChochShift == true && lifecycle.reversalDirection == opposingReversalDir)
+        }
+
         val confirmedOpposingReversal = (rev != null &&
             rev.confirmedReversal &&
-            (rev.reversalDirection == opposingReversalDir ||
-                (!isShort && rev.isBullishExhaustion) ||
-                (isShort && rev.isBearishExhaustion))) ||
+            rev.reversalDirection == opposingReversalDir &&
+            hasOpposingStructuralConfirmation) ||
             (lifecycle != null &&
                 (lifecycle.reversalState == ReversalProgressionState.CONFIRMED_STRUCTURAL_REVERSAL ||
                     lifecycle.reversalState == ReversalProgressionState.NEW_TREND_ESTABLISHED) &&
@@ -167,7 +205,7 @@ object EarlyReversalExitAnalyzer {
         }
         if (rev != null && revRiskAgainstPosition >= 45) {
             signals += rev.exhaustionFactors.filter { it.isTriggered }.take(2).joinToString("; ") { it.factorName }
-                .ifBlank { "Reversal risk score $revRiskAgainstPosition/100" }
+                .ifBlank { "Reversal risk score $revRiskAgainstPosition/100 (unconfirmed)" }
         }
         if (lifecycle?.hasChochShift == true && lifecycle.reversalDirection == opposingReversalDir) {
             signals += "Opposing CHoCH detected on trend lifecycle"
@@ -175,13 +213,15 @@ object EarlyReversalExitAnalyzer {
         if (trendHealth.momentumState == "Momentum Slowing" || trendHealth.momentumState == "Opposing Pressure") {
             signals += trendHealth.momentumState
         }
-        if (context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND) {
-            signals += "Trend lifecycle reached Exhausted stage"
+        if (context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND &&
+            (trendHealth.momentumState != "Healthy Expansion" || !trendHealth.emaAlignmentAligned || revRiskAgainstPosition >= 35)
+        ) {
+            signals += "Trend lifecycle extended alongside weakening signals"
         }
 
         val tier = when {
             structuralBreached || revInvalidatedByEngine -> ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED
-            confirmedOpposingReversal || revRiskAgainstPosition >= 78 -> ReversalExitTier.REVERSAL_CONFIRMED
+            confirmedOpposingReversal -> ReversalExitTier.REVERSAL_CONFIRMED
             earlyReversalWarning -> ReversalExitTier.EARLY_REVERSAL_WARNING
             trendHealth.momentumState == "Momentum Slowing" ||
                 trendHealth.momentumState == "Opposing Pressure" ||
@@ -202,15 +242,15 @@ object EarlyReversalExitAnalyzer {
 
         val summary = when (tier) {
             ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED ->
-                "Original ${position.side.label} thesis invalidated by structure/reversal shift."
+                "Original ${position.side.label} thesis invalidated (Confirmed Break • Risk ${combinedRiskScore}/100)."
             ReversalExitTier.REVERSAL_CONFIRMED ->
-                "Confirmed opposing reversal pressure against ${position.side.label} (${combinedRiskScore}/100)."
+                "Confirmed opposing structural reversal against ${position.side.label} (Confirmed • Risk ${combinedRiskScore}/100)."
             ReversalExitTier.EARLY_REVERSAL_WARNING ->
-                "Early reversal warning developing; tighten protection or scale out."
+                "Reversal Risk ${combinedRiskScore}/100 (Unconfirmed — Early Warning); no confirmed structural break yet."
             ReversalExitTier.MOMENTUM_WEAKENING ->
-                "Momentum slowing on LTF, though primary structure remains intact."
+                "Momentum slowing on LTF (Unconfirmed • Risk ${combinedRiskScore}/100); primary structure intact."
             ReversalExitTier.NORMAL_PULLBACK ->
-                "Healthy pullback inside intact trend (${trendHealth.trendStrengthScore}/100 health)."
+                "Healthy pullback inside intact trend (Risk ${combinedRiskScore}/100 • Health ${trendHealth.trendStrengthScore}/100)."
         }
 
         return ReversalExitAssessment(

@@ -1,36 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Safe-zone centered FuturePlus 4-candlestick emblem inside 66dp circular keyline (25.5..82.5) -->
-    <!-- Candle 1 -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M34.0,51.0a1.5,1.5 0 0,1 3.0,0v25.0a1.5,1.5 0 0,1 -3.0,0z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M33.2,55.5h4.6a2.4,2.4 0 0,1 2.4,2.4v11.2a2.4,2.4 0 0,1 -2.4,2.4h-4.6a2.4,2.4 0 0,1 -2.4,-2.4v-11.2a2.4,2.4 0 0,1 2.4,-2.4z" />
-    <!-- Candle 2 -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M46.3,38.0a1.5,1.5 0 0,1 3.0,0v31.0a1.5,1.5 0 0,1 -3.0,0z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M45.5,42.5h4.6a2.4,2.4 0 0,1 2.4,2.4v17.2a2.4,2.4 0 0,1 -2.4,2.4h-4.6a2.4,2.4 0 0,1 -2.4,-2.4v-17.2a2.4,2.4 0 0,1 2.4,-2.4z" />
-    <!-- Candle 3 -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M58.7,44.0a1.5,1.5 0 0,1 3.0,0v29.8a1.5,1.5 0 0,1 -3.0,0z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M57.9,48.6h4.6a2.4,2.4 0 0,1 2.4,2.4v16.4a2.4,2.4 0 0,1 -2.4,2.4h-4.6a2.4,2.4 0 0,1 -2.4,-2.4v-16.4a2.4,2.4 0 0,1 2.4,-2.4z" />
-    <!-- Candle 4 -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M71.0,28.5a1.5,1.5 0 0,1 3.0,0v34.5a1.5,1.5 0 0,1 -3.0,0z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M70.2,33.2h4.6a2.4,2.4 0 0,1 2.4,2.4v20.4a2.4,2.4 0 0,1 -2.4,2.4h-4.6a2.4,2.4 0 0,1 -2.4,-2.4v-20.4a2.4,2.4 0 0,1 2.4,-2.4z" />
-</vector>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="108dp"
+        android:height="108dp"
+        android:drawable="@drawable/ic_launcher_custom_art"
+        android:gravity="center" />
+</layer-list>

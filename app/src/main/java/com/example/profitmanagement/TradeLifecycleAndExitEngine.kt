@@ -5,6 +5,8 @@ import com.example.model.AdaptiveRunnerState
 import com.example.model.AdaptiveTp1Assessment
 import com.example.model.AdaptiveTp1Decision
 import com.example.model.BreakEvenAdvice
+import com.example.model.BreakEvenTier
+import kotlin.math.roundToInt
 import com.example.model.ChartAnalysis
 import com.example.model.DynamicProfitTarget
 import com.example.model.ExchangePositionSnapshot
@@ -182,9 +184,14 @@ object IntelligentExitDecisionEngine {
         } else null
 
         val evidence = mutableListOf<String>()
+        val reversalStatusLabel = when (reversalAssessment.tier) {
+            ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED,
+            ReversalExitTier.REVERSAL_CONFIRMED -> "Confirmed"
+            else -> "Unconfirmed (${reversalAssessment.tier.label})"
+        }
         evidence += "Net Unrealized: ${formatSignedUsd(metrics.estimatedNetUnrealizedPnlUsd)} (${String.format(Locale.US, "%+.2f", metrics.currentRMultiple)}R after fees & funding)"
         evidence += trendHealth.summary
-        evidence += reversalAssessment.summary
+        evidence += "Reversal Risk ${reversalAssessment.reversalRiskScore}/100 • Status: $reversalStatusLabel"
         trailingStopAdvice.slRiskWarning?.let { evidence += it }
 
         // 1. Thesis Invalidated or Strong Confirmed Reversal -> EXIT_RECOMMENDED
@@ -193,9 +200,21 @@ object IntelligentExitDecisionEngine {
             adaptiveRunnerAssessment?.runnerState == AdaptiveRunnerState.TRADE_THESIS_INVALIDATED ||
             adaptiveRunnerAssessment?.runnerState == AdaptiveRunnerState.CONFIRMED_STRUCTURAL_REVERSAL
         ) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.EXIT_RECOMMENDED,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.EXIT_RECOMMENDED,
-                confidencePct = reversalAssessment.reversalRiskScore.coerceIn(72, 95),
+                confidencePct = conf,
                 headline = "Exit Recommended — Thesis Broken",
                 explanation = "Opposing market structure and reversal confirmation indicate the original ${position.side.label} setup is no longer supported. Confirm exit in the User Confirmation Center to close on Bybit.",
                 evidenceBullets = (reversalAssessment.signalsDetected + evidence).distinct().take(5),
@@ -206,9 +225,21 @@ object IntelligentExitDecisionEngine {
 
         // 2. Confirmed Reversal at moderate confidence -> CONSIDER_EXIT
         if (reversalAssessment.tier == ReversalExitTier.REVERSAL_CONFIRMED) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.CONSIDER_EXIT,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.CONSIDER_EXIT,
-                confidencePct = reversalAssessment.reversalRiskScore.coerceIn(65, 90),
+                confidencePct = conf,
                 headline = "Consider Closing Position",
                 explanation = "Multiple reversal signals developed against your ${position.side.label} trade. Confirm exit or scale-out to protect accumulated net profit.",
                 evidenceBullets = (reversalAssessment.signalsDetected + evidence).distinct().take(5),
@@ -222,9 +253,22 @@ object IntelligentExitDecisionEngine {
             !adaptiveTp1Assessment.tp1Completed &&
             adaptiveTp1Assessment.decision == AdaptiveTp1Decision.TAKE_PARTIAL_TP1
         ) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.BOOK_PARTIAL_PROFIT,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                target = tp1,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.BOOK_PARTIAL_PROFIT,
-                confidencePct = (tp1?.confidencePct ?: 75).coerceIn(65, 94),
+                confidencePct = conf,
                 headline = "Adaptive TP1 Ready (${adaptiveTp1Assessment.recommendedClosePct.toInt()}%)",
                 explanation = adaptiveTp1Assessment.rationale,
                 evidenceBullets = (adaptiveTp1Assessment.supportingSignals + evidence).distinct().take(5),
@@ -235,13 +279,26 @@ object IntelligentExitDecisionEngine {
 
         // 4. Adaptive Profit Runner partial scale-out or Reached TP2/TP3 unconfirmed
         if (adaptiveRunnerAssessment?.isActive == true && adaptiveRunnerAssessment.recommendedPartialClosePct != null) {
+            val runnerAction = if (adaptiveRunnerAssessment.runnerState == AdaptiveRunnerState.REVERSAL_WARNING) {
+                ProfitExitAction.REVERSAL_WARNING
+            } else {
+                ProfitExitAction.BOOK_PARTIAL_PROFIT
+            }
+            val conf = computeDecisionConfidence(
+                action = runnerAction,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
-                primaryAction = if (adaptiveRunnerAssessment.runnerState == AdaptiveRunnerState.REVERSAL_WARNING) {
-                    ProfitExitAction.REVERSAL_WARNING
-                } else {
-                    ProfitExitAction.BOOK_PARTIAL_PROFIT
-                },
-                confidencePct = 76,
+                primaryAction = runnerAction,
+                confidencePct = conf,
                 headline = adaptiveRunnerAssessment.uiStatusHeadline,
                 explanation = adaptiveRunnerAssessment.rationale,
                 evidenceBullets = (adaptiveRunnerAssessment.riskSignals + evidence).distinct().take(5),
@@ -255,9 +312,22 @@ object IntelligentExitDecisionEngine {
                 !(it.tpIndex == 1 && (adaptiveTp1Assessment?.tp1Completed == true || adaptiveTp1Assessment?.shouldHoldInsteadOfTp1 == true))
         }
         if (reachedTarget != null) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.BOOK_PARTIAL_PROFIT,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                target = reachedTarget,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.BOOK_PARTIAL_PROFIT,
-                confidencePct = reachedTarget.confidencePct.coerceIn(65, 92),
+                confidencePct = conf,
                 headline = "Book Partial Profit at TP${reachedTarget.tpIndex}",
                 explanation = "Price reached TP${reachedTarget.tpIndex} (${formatNum(reachedTarget.targetPrice)}). Review booking ~${reachedTarget.suggestedBookPct.toInt()}% via User Confirmation Center.",
                 evidenceBullets = (listOf(
@@ -271,11 +341,23 @@ object IntelligentExitDecisionEngine {
 
         // 5. Early Reversal Warning -> REVERSAL_WARNING
         if (reversalAssessment.tier == ReversalExitTier.EARLY_REVERSAL_WARNING) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.REVERSAL_WARNING,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.REVERSAL_WARNING,
-                confidencePct = reversalAssessment.reversalRiskScore.coerceIn(60, 88),
-                headline = "Early Reversal Warning",
-                explanation = "Early exhaustion or opposing pressure appeared against ${position.side.label}. Review tightening SL or scaling out via confirmation.",
+                confidencePct = conf,
+                headline = "Early Reversal Warning (Unconfirmed)",
+                explanation = "Early exhaustion or opposing pressure appeared against ${position.side.label}, without a confirmed structural break yet. Review tightening SL or scaling out via confirmation.",
                 evidenceBullets = (reversalAssessment.signalsDetected + evidence).distinct().take(5),
                 nextTriggerCondition = "Watch ${structuralProtection.structuralInvalidationPrice?.let { formatNum(it) } ?: "support/resistance"}; exit if confirmed structural shift occurs.",
                 isReliableData = true
@@ -288,9 +370,21 @@ object IntelligentExitDecisionEngine {
             metrics.currentRMultiple >= 1.25 &&
             (!breakEvenAdvice.isTriggered || trailingStopAdvice.newSuggestedSl != breakEvenAdvice.proposedSlPrice)
         ) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.CONSIDER_TRAILING_STOP,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.CONSIDER_TRAILING_STOP,
-                confidencePct = (65 + (trendHealth.trendStrengthScore / 5)).coerceIn(65, 90),
+                confidencePct = conf,
                 headline = "Trailing Stop Upgrade Ready (${trailingStopAdvice.selectedMethod.name})",
                 explanation = "Trend expanded cleanly (+${String.format(Locale.US, "%.2f", metrics.currentRMultiple)}R). Confirm moving exchange SL to ${formatNum(trailingStopAdvice.newSuggestedSl)} (${trailingStopAdvice.structuralAnchorLabel}).",
                 evidenceBullets = (listOf(trailingStopAdvice.rationale) + evidence).distinct().take(5),
@@ -301,9 +395,21 @@ object IntelligentExitDecisionEngine {
 
         // 7. Fee-Aware Break-Even Triggered -> CONSIDER_BREAK_EVEN
         if (breakEvenAdvice.isTriggered) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.CONSIDER_BREAK_EVEN,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.CONSIDER_BREAK_EVEN,
-                confidencePct = 76,
+                confidencePct = conf,
                 headline = "Confirm Move SL to ${breakEvenAdvice.tier.label}",
                 explanation = breakEvenAdvice.rationale,
                 evidenceBullets = (listOf(
@@ -320,9 +426,22 @@ object IntelligentExitDecisionEngine {
                 !(it.tpIndex == 1 && adaptiveTp1Assessment?.tp1Completed == true)
         }
         if (approachingTarget != null) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.PREPARE_PARTIAL_PROFIT,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                target = approachingTarget,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.PREPARE_PARTIAL_PROFIT,
-                confidencePct = approachingTarget.confidencePct.coerceIn(60, 88),
+                confidencePct = conf,
                 headline = "Approaching TP${approachingTarget.tpIndex} (${String.format(Locale.US, "%.2f", abs(approachingTarget.distancePct))}% away)",
                 explanation = "Price is approaching TP${approachingTarget.tpIndex} (${formatNum(approachingTarget.targetPrice)}). Adaptive TP1 evaluates obstacle strength vs continuation before requesting confirmation.",
                 evidenceBullets = (listOf(partialPlan.note) + evidence).distinct().take(5),
@@ -331,11 +450,23 @@ object IntelligentExitDecisionEngine {
             )
         }
 
-        // 8. Near Stop Loss or Missing SL -> HOLD_WITH_CAUTION / PROTECT_PROFIT
+        // 8b. Near Stop Loss or Missing SL -> HOLD_WITH_CAUTION / PROTECT_PROFIT
         if (slDistPct != null && slDistPct in 0.0..0.45 && metrics.estimatedNetUnrealizedPnlUsd <= 0.0) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.HOLD_WITH_CAUTION,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.HOLD_WITH_CAUTION,
-                confidencePct = 68,
+                confidencePct = conf,
                 headline = "Approaching Stop Loss — Hold With Caution",
                 explanation = "Price sits within ${String.format(Locale.US, "%.2f", slDistPct)}% of your exchange stop loss. Let your predefined stop manage risk; do not average down blindly.",
                 evidenceBullets = evidence.distinct().take(5),
@@ -345,9 +476,21 @@ object IntelligentExitDecisionEngine {
         }
 
         if (metrics.currentRMultiple >= 1.0 && trailingStopAdvice.currentExchangeSl == null) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.PROTECT_PROFIT,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.PROTECT_PROFIT,
-                confidencePct = 80,
+                confidencePct = conf,
                 headline = "Protect Open Profit — No Exchange SL",
                 explanation = "Your trade is in net profit (+${String.format(Locale.US, "%.2f", metrics.currentRMultiple)}R) without a protective Stop Loss on Bybit. Place a protective SL around ${trailingStopAdvice.newSuggestedSl?.let { formatNum(it) } ?: formatNum(breakEvenAdvice.netBreakEvenPrice)}.",
                 evidenceBullets = evidence.distinct().take(5),
@@ -361,9 +504,21 @@ object IntelligentExitDecisionEngine {
             trendHealth.trendStrengthScore < 50 ||
             trailingStopAdvice.slRiskWarning != null
         ) {
+            val conf = computeDecisionConfidence(
+                action = ProfitExitAction.HOLD_WITH_CAUTION,
+                position = position,
+                context = context,
+                metrics = metrics,
+                trendHealth = trendHealth,
+                reversalAssessment = reversalAssessment,
+                breakEvenAdvice = breakEvenAdvice,
+                trailingStopAdvice = trailingStopAdvice,
+                structuralProtection = structuralProtection,
+                slDistPct = slDistPct
+            )
             return IntelligentExitDecision(
                 primaryAction = ProfitExitAction.HOLD_WITH_CAUTION,
-                confidencePct = trendHealth.trendStrengthScore.coerceIn(45, 78),
+                confidencePct = conf,
                 headline = "Hold With Caution",
                 explanation = "Primary direction remains valid, but momentum or protective stop placement warrants close attention.",
                 evidenceBullets = evidence.distinct().take(5),
@@ -373,9 +528,21 @@ object IntelligentExitDecisionEngine {
             )
         }
 
+        val holdConf = computeDecisionConfidence(
+            action = ProfitExitAction.HOLD,
+            position = position,
+            context = context,
+            metrics = metrics,
+            trendHealth = trendHealth,
+            reversalAssessment = reversalAssessment,
+            breakEvenAdvice = breakEvenAdvice,
+            trailingStopAdvice = trailingStopAdvice,
+            structuralProtection = structuralProtection,
+            slDistPct = slDistPct
+        )
         return IntelligentExitDecision(
             primaryAction = ProfitExitAction.HOLD,
-            confidencePct = trendHealth.trendStrengthScore.coerceIn(60, 92),
+            confidencePct = holdConf,
             headline = "Hold Position — Trend Intact",
             explanation = "Multi-timeframe structure and momentum continue supporting your ${position.side.label} position. Pullback noise remains within normal volatility.",
             evidenceBullets = evidence.distinct().take(5),
@@ -383,6 +550,157 @@ object IntelligentExitDecisionEngine {
                 ?: "Continue monitoring trend strength.",
             isReliableData = true
         )
+    }
+
+    /**
+     * Evidence-based decision confidence model combining non-redundant dimensions:
+     * - Structural confirmation / invalidation proximity
+     * - MTF agreement ratio
+     * - Closed-candle momentum & ADX trend quality
+     * - Liquidity/S&R obstacle distance in ATR
+     * - Break-Even R-multiple margin, ATR buffer, and cost-coverage tier
+     */
+    fun computeDecisionConfidence(
+        action: ProfitExitAction,
+        position: ExchangePositionSnapshot,
+        context: PositionMarketContext,
+        metrics: ProfitMetricsBreakdown,
+        trendHealth: TrendHealthSnapshot,
+        reversalAssessment: ReversalExitAssessment,
+        breakEvenAdvice: BreakEvenAdvice,
+        trailingStopAdvice: TrailingStopAdvice,
+        structuralProtection: StructuralProtectionAssessment,
+        target: DynamicProfitTarget? = null,
+        slDistPct: Double? = null
+    ): Int {
+        val price = position.effectiveMarketPrice.coerceAtLeast(1e-9)
+        val atr = context.atr14.takeIf { it.isFinite() && it > 0.0 } ?: (price * 0.01)
+        val isShort = position.side.isShort
+
+        val totalMtf = trendHealth.timeframeConditions.size.coerceAtLeast(1)
+        val alignedMtf = trendHealth.timeframeConditions.count { it.isAlignedWithPosition }
+        val alignedMtfRatio = alignedMtf.toDouble() / totalMtf.toDouble()
+        val opposingMtfRatio = 1.0 - alignedMtfRatio
+
+        val wallDistAtr = structuralProtection.nearestOpposingLiquidityWall?.let { wall ->
+            val signed = if (!isShort) wall - price else price - wall
+            if (signed >= -atr * 0.15) abs(signed) / atr else Double.POSITIVE_INFINITY
+        } ?: Double.POSITIVE_INFINITY
+
+        val distinctRevCategories = context.reversalAnalysis
+            ?.exhaustionFactors
+            ?.filter { it.isTriggered }
+            ?.map { it.category.ifBlank { it.factorName }.lowercase(Locale.US) }
+            ?.distinct()
+            ?.size ?: 0
+
+        return when (action) {
+            ProfitExitAction.EXIT_RECOMMENDED -> {
+                val tierBonus = if (reversalAssessment.tier == ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED) 14 else 8
+                val scorePart = (reversalAssessment.reversalRiskScore * 0.42).roundToInt()
+                val mtfPart = (opposingMtfRatio * 14.0).roundToInt()
+                val breadthPart = (distinctRevCategories * 4).coerceAtMost(16)
+                val emaBonus = if (!trendHealth.emaAlignmentAligned) 6 else 0
+                (26 + tierBonus + scorePart + mtfPart + breadthPart + emaBonus).coerceIn(62, 96)
+            }
+
+            ProfitExitAction.CONSIDER_EXIT -> {
+                val scorePart = (reversalAssessment.reversalRiskScore * 0.35).roundToInt()
+                val mtfPart = (opposingMtfRatio * 12.0).roundToInt()
+                val breadthPart = (distinctRevCategories * 3).coerceAtMost(12)
+                val emaBonus = if (!trendHealth.emaAlignmentAligned) 6 else 0
+                (38 + scorePart + mtfPart + breadthPart + emaBonus).coerceIn(58, 91)
+            }
+
+            ProfitExitAction.REVERSAL_WARNING -> {
+                val scorePart = (reversalAssessment.reversalRiskScore * 0.42).roundToInt()
+                val mtfPart = (opposingMtfRatio * 14.0).roundToInt()
+                val breadthPart = (distinctRevCategories * 4).coerceAtMost(14)
+                val wallBonus = if (wallDistAtr <= 0.8) 7 else 0
+                val momBonus = if (trendHealth.momentumState != "Healthy Expansion") 6 else 0
+                (22 + scorePart + mtfPart + breadthPart + wallBonus + momBonus).coerceIn(52, 89)
+            }
+
+            ProfitExitAction.BOOK_PARTIAL_PROFIT -> {
+                val baseTarget = target?.confidencePct ?: ((trendHealth.trendStrengthScore * 0.55).roundToInt() + 26)
+                val wallAdj = when {
+                    wallDistAtr <= 0.55 -> 10
+                    wallDistAtr <= 1.1 -> 5
+                    else -> 0
+                }
+                val riskAdj = if (reversalAssessment.reversalRiskScore >= 40) 6 else 0
+                val rMarginAdj = (metrics.currentRMultiple.coerceIn(0.0, 2.5) * 3.0).roundToInt()
+                (baseTarget + wallAdj + riskAdj + rMarginAdj - 4).coerceIn(55, 94)
+            }
+
+            ProfitExitAction.PREPARE_PARTIAL_PROFIT -> {
+                val baseTarget = target?.confidencePct ?: 64
+                val proximityBonus = target?.let {
+                    if (abs(it.distancePct) <= 0.35) 6 else 2
+                } ?: 0
+                val adxBonus = if (context.adx14 >= 24.0) 4 else -2
+                (baseTarget + proximityBonus + adxBonus).coerceIn(56, 90)
+            }
+
+            ProfitExitAction.CONSIDER_TRAILING_STOP -> {
+                val healthPart = (trendHealth.trendStrengthScore * 0.40).roundToInt()
+                val rPart = (metrics.currentRMultiple.coerceIn(1.0, 4.0) * 6.0).roundToInt()
+                val stopBufferAtr = trailingStopAdvice.newSuggestedSl?.let { abs(price - it) / atr } ?: 1.0
+                val bufferPart = (stopBufferAtr.coerceIn(0.25, 2.5) * 4.0).roundToInt()
+                val adxBonus = if (context.adx14 >= 26.0) 6 else 2
+                (24 + healthPart + rPart + bufferPart + adxBonus).coerceIn(60, 93)
+            }
+
+            ProfitExitAction.CONSIDER_BREAK_EVEN -> {
+                val rPart = (metrics.currentRMultiple.coerceIn(0.75, 3.0) * 14.0).roundToInt()
+                val bufferAtr = (abs(price - breakEvenAdvice.proposedSlPrice) / atr).coerceIn(0.15, 2.5)
+                val bufferPart = (bufferAtr * 10.0).roundToInt()
+                val tierPart = when (breakEvenAdvice.tier) {
+                    BreakEvenTier.PROFIT_LOCK_STOP -> 10
+                    BreakEvenTier.ENTRY_PRICE_ONLY -> 8
+                    BreakEvenTier.FEE_AWARE_NET -> 5
+                    BreakEvenTier.NONE -> 0
+                }
+                val healthPart = (trendHealth.trendStrengthScore * 0.20).roundToInt()
+                (34 + rPart + bufferPart + tierPart + healthPart).coerceIn(58, 94)
+            }
+
+            ProfitExitAction.PROTECT_PROFIT -> {
+                val rPart = (metrics.currentRMultiple.coerceIn(1.0, 5.0) * 7.0).roundToInt()
+                val volUrgency = if (
+                    context.volatilityCondition.contains("High", ignoreCase = true) ||
+                    reversalAssessment.reversalRiskScore >= 35
+                ) 10 else 4
+                val mtfPart = (alignedMtfRatio * 6.0).roundToInt()
+                (56 + rPart + volUrgency + mtfPart).coerceIn(68, 95)
+            }
+
+            ProfitExitAction.HOLD_WITH_CAUTION -> {
+                if (slDistPct != null && slDistPct in 0.0..0.45 && metrics.estimatedNetUnrealizedPnlUsd <= 0.0) {
+                    val healthPart = (trendHealth.trendStrengthScore * 0.35).roundToInt()
+                    val distPart = ((slDistPct / 0.45) * 12.0).roundToInt()
+                    val mtfPart = (alignedMtfRatio * 14.0).roundToInt()
+                    val riskPenalty = (reversalAssessment.reversalRiskScore * 0.15).roundToInt()
+                    (34 + healthPart + distPart + mtfPart - riskPenalty).coerceIn(45, 82)
+                } else {
+                    val healthPart = (trendHealth.trendStrengthScore * 0.55).roundToInt()
+                    val mtfPart = (alignedMtfRatio * 12.0).roundToInt()
+                    val riskPenalty = (reversalAssessment.reversalRiskScore * 0.15).roundToInt()
+                    (22 + healthPart + mtfPart - riskPenalty).coerceIn(45, 84)
+                }
+            }
+
+            ProfitExitAction.HOLD -> {
+                val healthPart = (trendHealth.trendStrengthScore * 0.55).roundToInt()
+                val mtfPart = (alignedMtfRatio * 16.0).roundToInt()
+                val emaBonus = if (trendHealth.emaAlignmentAligned) 9 else 0
+                val adxBonus = if (context.adx14 >= 25.0) 7 else 2
+                val riskPenalty = (reversalAssessment.reversalRiskScore * 0.20).roundToInt()
+                (14 + healthPart + mtfPart + emaBonus + adxBonus - riskPenalty).coerceIn(56, 95)
+            }
+
+            ProfitExitAction.NO_GUIDANCE_DATA_UNAVAILABLE -> 0
+        }
     }
 
     private fun formatSignedUsd(v: Double): String {

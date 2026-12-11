@@ -382,6 +382,11 @@ object DynamicProfitTargetAnalyzer {
             if (signed >= -atr * 0.15) abs(signed) / atr else Double.POSITIVE_INFINITY
         } else Double.POSITIVE_INFINITY
 
+        val healthyMatureStageRunway = context.trendLifecycleStage == TrendLifecycleStage.MATURE_TREND ||
+            (context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND &&
+                trendHealth.momentumState == "Healthy Expansion" &&
+                reversalAssessment.reversalRiskScore < 30)
+
         val strongRunwayNoObstacle = trendHealth.trendStrengthScore >= 74 &&
             trendHealth.emaAlignmentAligned &&
             context.adx14 >= 26.0 &&
@@ -389,16 +394,22 @@ object DynamicProfitTargetAnalyzer {
             wallDistanceAtr > 1.0 &&
             (context.trendLifecycleStage == TrendLifecycleStage.EARLY_TREND ||
                 context.trendLifecycleStage == TrendLifecycleStage.ACTIVE_TREND ||
+                healthyMatureStageRunway ||
                 context.trendLifecycleStage == null)
 
         val inNetProfit = metrics.estimatedNetUnrealizedPnlUsd > 0.0
         val tp1Reached = tp1Target?.status == TargetExecutionStatus.REACHED_UNCONFIRMED
         val tp1Approaching = tp1Target?.status == TargetExecutionStatus.APPROACHING
         val obstacleVeryClose = wallDistanceAtr <= 0.55 && inNetProfit && metrics.currentRMultiple >= 0.75
+        val lateStageWithWeakness = (context.trendLifecycleStage == TrendLifecycleStage.MATURE_TREND ||
+            context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND) &&
+            (!trendHealth.emaAlignmentAligned ||
+                trendHealth.momentumState != "Healthy Expansion" ||
+                context.adx14 < 22.0 ||
+                wallDistanceAtr <= 1.0)
         val weakeningInProfit = (reversalAssessment.tier == ReversalExitTier.MOMENTUM_WEAKENING ||
             reversalAssessment.tier == ReversalExitTier.EARLY_REVERSAL_WARNING ||
-            context.trendLifecycleStage == TrendLifecycleStage.MATURE_TREND ||
-            context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND) &&
+            lateStageWithWeakness) &&
             inNetProfit && metrics.currentRMultiple >= 0.65
 
         val dynamicClosePct = computeDynamicTp1ClosePct(

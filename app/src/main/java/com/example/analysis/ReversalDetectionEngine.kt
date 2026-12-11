@@ -136,6 +136,10 @@ object ReversalDetectionEngine {
         var bullishCount = 0
         var bearishHasStructuralOrTrap = false
         var bullishHasStructuralOrTrap = false
+        var bearishHasEmaRibbonBreak = false
+        var bullishHasEmaRibbonBreak = false
+        var bearishHasHtfDisagreement = false
+        var bullishHasHtfDisagreement = false
 
         // 1. Market Structure CHoCH / BOS
         if (marketStructure == null) {
@@ -475,6 +479,7 @@ object ReversalDetectionEngine {
                 val pts = if (broke50 && ema9 < ema21) 11 else 8
                 bearishRevRaw += pts
                 bearishCount++
+                bearishHasEmaRibbonBreak = true
                 factors += ExhaustionFactor(
                     factorName = "Bearish EMA Ribbon Breakdown",
                     weightPct = pts / 100.0,
@@ -492,6 +497,7 @@ object ReversalDetectionEngine {
                 val pts = if (broke50 && ema9 > ema21) 11 else 8
                 bullishRevRaw += pts
                 bullishCount++
+                bullishHasEmaRibbonBreak = true
                 factors += ExhaustionFactor(
                     factorName = "Bullish EMA Ribbon Reclaim",
                     weightPct = pts / 100.0,
@@ -625,6 +631,7 @@ object ReversalDetectionEngine {
                 val pts = if (bearishHtfCount >= 2) 10 else 7
                 bearishRevRaw += pts
                 bearishCount++
+                bearishHasHtfDisagreement = true
                 factors += ExhaustionFactor(
                     factorName = "Higher-TF Bearish Disagreement",
                     weightPct = pts / 100.0,
@@ -641,6 +648,7 @@ object ReversalDetectionEngine {
                 val pts = if (bullishHtfCount >= 2) 10 else 7
                 bullishRevRaw += pts
                 bullishCount++
+                bullishHasHtfDisagreement = true
                 factors += ExhaustionFactor(
                     factorName = "Higher-TF Bullish Disagreement",
                     weightPct = pts / 100.0,
@@ -666,17 +674,20 @@ object ReversalDetectionEngine {
         val activeScore: Int
         val activeCount: Int
         val activeHasStructOrTrap: Boolean
+        val activeHasTrendRibbonAndMtf: Boolean
         when (currentSetupIsShort) {
             false -> {
                 activeScore = cappedBearishScore
                 activeCount = bearishCount
                 activeHasStructOrTrap = bearishHasStructuralOrTrap
+                activeHasTrendRibbonAndMtf = bearishHasEmaRibbonBreak && bearishHasHtfDisagreement
                 activeDirection = if (activeScore >= 25) ReversalDirection.BEARISH_REVERSAL else ReversalDirection.NONE
             }
             true -> {
                 activeScore = cappedBullishScore
                 activeCount = bullishCount
                 activeHasStructOrTrap = bullishHasStructuralOrTrap
+                activeHasTrendRibbonAndMtf = bullishHasEmaRibbonBreak && bullishHasHtfDisagreement
                 activeDirection = if (activeScore >= 25) ReversalDirection.BULLISH_REVERSAL else ReversalDirection.NONE
             }
             null -> {
@@ -684,20 +695,23 @@ object ReversalDetectionEngine {
                     activeScore = cappedBearishScore
                     activeCount = bearishCount
                     activeHasStructOrTrap = bearishHasStructuralOrTrap
+                    activeHasTrendRibbonAndMtf = bearishHasEmaRibbonBreak && bearishHasHtfDisagreement
                     activeDirection = if (activeScore >= 25) ReversalDirection.BEARISH_REVERSAL else ReversalDirection.NONE
                 } else {
                     activeScore = cappedBullishScore
                     activeCount = bullishCount
                     activeHasStructOrTrap = bullishHasStructuralOrTrap
+                    activeHasTrendRibbonAndMtf = bullishHasEmaRibbonBreak && bullishHasHtfDisagreement
                     activeDirection = if (activeScore >= 25) ReversalDirection.BULLISH_REVERSAL else ReversalDirection.NONE
                 }
             }
         }
 
         val riskLevel = ReversalRiskLevel.fromScore(activeScore)
+        // Pure oscillator/volume/VWAP clusters alone cannot confirm reversal without structure/trap or closed-candle EMA+MTF break
         val confirmedByMultiFactor = activeScore >= 70 && (
             (activeCount >= 3 && activeHasStructOrTrap) ||
-                (activeCount >= 4 && activeScore >= 75)
+                (activeCount >= 4 && activeScore >= 78 && activeHasTrendRibbonAndMtf)
             )
 
         // Check causal invalidation against prior persisted reversal state if provided

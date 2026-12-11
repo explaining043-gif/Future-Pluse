@@ -183,6 +183,10 @@ export function analyzeReversalDetection(params: {
     let bullishCount = 0;
     let bearishHasStructOrTrap = false;
     let bullishHasStructOrTrap = false;
+    let bearishHasEmaRibbonBreak = false;
+    let bullishHasEmaRibbonBreak = false;
+    let bearishHasHtfDisagreement = false;
+    let bullishHasHtfDisagreement = false;
 
     // 1. Market Structure CHoCH / BOS
     if (marketStructure !== null) {
@@ -498,6 +502,7 @@ export function analyzeReversalDetection(params: {
             const pts = broke50 && ema9 < ema21 ? 11 : 8;
             bearishRevRaw += pts;
             bearishCount++;
+            bearishHasEmaRibbonBreak = true;
             factors.push({
                 factorName: "Bearish EMA Ribbon Breakdown",
                 weightPct: pts / 100.0,
@@ -516,6 +521,7 @@ export function analyzeReversalDetection(params: {
             const pts = broke50 && ema9 > ema21 ? 11 : 8;
             bullishRevRaw += pts;
             bullishCount++;
+            bullishHasEmaRibbonBreak = true;
             factors.push({
                 factorName: "Bullish EMA Ribbon Reclaim",
                 weightPct: pts / 100.0,
@@ -649,6 +655,7 @@ export function analyzeReversalDetection(params: {
             const pts = bearishHtfCount >= 2 ? 10 : 7;
             bearishRevRaw += pts;
             bearishCount++;
+            bearishHasHtfDisagreement = true;
             factors.push({
                 factorName: "Higher-TF Bearish Disagreement",
                 weightPct: pts / 100.0,
@@ -666,6 +673,7 @@ export function analyzeReversalDetection(params: {
             const pts = bullishHtfCount >= 2 ? 10 : 7;
             bullishRevRaw += pts;
             bullishCount++;
+            bullishHasHtfDisagreement = true;
             factors.push({
                 factorName: "Higher-TF Bullish Disagreement",
                 weightPct: pts / 100.0,
@@ -687,33 +695,39 @@ export function analyzeReversalDetection(params: {
     let activeScore: number;
     let activeCount: number;
     let activeHasStructOrTrap: boolean;
+    let activeHasTrendRibbonAndMtf: boolean;
 
     if (currentSetupIsShort === false) {
         activeScore = cappedBearishScore;
         activeCount = bearishCount;
         activeHasStructOrTrap = bearishHasStructOrTrap;
+        activeHasTrendRibbonAndMtf = bearishHasEmaRibbonBreak && bearishHasHtfDisagreement;
         activeDirection = activeScore >= 25 ? ReversalDirection.BEARISH_REVERSAL : ReversalDirection.NONE;
     } else if (currentSetupIsShort === true) {
         activeScore = cappedBullishScore;
         activeCount = bullishCount;
         activeHasStructOrTrap = bullishHasStructOrTrap;
+        activeHasTrendRibbonAndMtf = bullishHasEmaRibbonBreak && bullishHasHtfDisagreement;
         activeDirection = activeScore >= 25 ? ReversalDirection.BULLISH_REVERSAL : ReversalDirection.NONE;
     } else if (cappedBearishScore >= cappedBullishScore) {
         activeScore = cappedBearishScore;
         activeCount = bearishCount;
         activeHasStructOrTrap = bearishHasStructOrTrap;
+        activeHasTrendRibbonAndMtf = bearishHasEmaRibbonBreak && bearishHasHtfDisagreement;
         activeDirection = activeScore >= 25 ? ReversalDirection.BEARISH_REVERSAL : ReversalDirection.NONE;
     } else {
         activeScore = cappedBullishScore;
         activeCount = bullishCount;
         activeHasStructOrTrap = bullishHasStructOrTrap;
+        activeHasTrendRibbonAndMtf = bullishHasEmaRibbonBreak && bullishHasHtfDisagreement;
         activeDirection = activeScore >= 25 ? ReversalDirection.BULLISH_REVERSAL : ReversalDirection.NONE;
     }
 
     const riskLevel = riskFromScore(activeScore);
     const confirmedByMultiFactor =
         activeScore >= 70 &&
-        ((activeCount >= 3 && activeHasStructOrTrap) || (activeCount >= 4 && activeScore >= 75));
+        ((activeCount >= 3 && activeHasStructOrTrap) ||
+            (activeCount >= 4 && activeScore >= 78 && activeHasTrendRibbonAndMtf));
 
     const lifecycleState: ReversalLifecycleState =
         confirmedByMultiFactor ? ReversalLifecycleState.REVERSAL_CONFIRMED

@@ -66,7 +66,8 @@ import {
     floorToQtyStep,
     evaluateAdaptiveTp1Parity,
     evaluateAdaptiveRunnerParity,
-    classifyBreakEvenTierParity
+    classifyBreakEvenTierParity,
+    computeExitDecisionConfidenceParity
 } from "../supabase/functions/_shared/profitManagement.ts";
 
 
@@ -1601,6 +1602,155 @@ assert(
         sameSideCooldownWait.lifecycleDecision === SignalLifecycleDecision.WAIT &&
         pullbackRetained.lifecycleDecision === SignalLifecycleDecision.CONFIRMED,
     "Repair 17.5: Lifecycle blocks random flip, bypasses cooldown & supersedes opposing on confirmed structural reversal, and retains active signal on pullback"
+);
+
+// ==========================================
+// 18. ADAPTIVE PROFIT RUNNER & REVERSAL INTELLIGENCE REPAIR PARITY TESTS
+// ==========================================
+console.log("\n--- 18. Profit Runner & Reversal Intelligence Parity Tests ---");
+
+// 18.1 Raw high reversalRiskScore (>= 76 / 78 / 80) WITHOUT confirmation NEVER promotes to REVERSAL_CONFIRMED or CONFIRMED_STRUCTURAL_REVERSAL
+const unconfirmedHighTier = classifyReversalExitTier({
+    side: PmSide.LONG,
+    currentPrice: 56000,
+    structuralInvalidationPrice: 53800,
+    invalidationTriggeredByEngine: false,
+    confirmedReversalAgainstPosition: false,
+    earlyReversalWarningAgainstPosition: true,
+    reversalRiskScore: 80,
+    momentumWeakening: true
+});
+const unconfirmedHighRunner = evaluateAdaptiveRunnerParity({
+    tp1Completed: true,
+    currentRoiPct: 140.0,
+    trendStrengthScore: 68,
+    adx14: 26,
+    emaAligned: true,
+    mtfAlignedCount: 2,
+    reversalTier: unconfirmedHighTier,
+    reversalRiskScore: 80,
+    hasStrongObstacleAhead: false
+});
+assert(
+    unconfirmedHighTier === PmRevTier.EARLY_REVERSAL_WARNING &&
+        unconfirmedHighRunner.runnerState === AdaptiveRunnerStateTs.REVERSAL_WARNING &&
+        unconfirmedHighRunner.recommendedExitFull === false,
+    "RunnerRepair 18.1: High reversalRiskScore (80) without confirmation stays REVERSAL_WARNING and never triggers full exit"
+);
+
+// 18.2 Strong aligned runner with EXHAUSTED_TREND lifecycle tag holds cleanly at +420% ROI
+const exhaustedAlignedRunner = evaluateAdaptiveRunnerParity({
+    tp1Completed: true,
+    currentRoiPct: 420.0,
+    trendStrengthScore: 88,
+    adx14: 40,
+    emaAligned: true,
+    mtfAlignedCount: 3,
+    totalMtfCount: 3,
+    reversalTier: PmRevTier.NORMAL_PULLBACK,
+    reversalRiskScore: 14,
+    hasStrongObstacleAhead: false,
+    exhaustedTrendStage: true,
+    momentumSlowing: false
+});
+assert(
+    exhaustedAlignedRunner.runnerState === AdaptiveRunnerStateTs.STRONG_CONTINUATION &&
+        !exhaustedAlignedRunner.recommendedExitFull &&
+        exhaustedAlignedRunner.recommendedPartialClosePct === null,
+    "RunnerRepair 18.2: Aligned strong trend with EXHAUSTED_TREND tag holds +420% ROI runner without premature scale-out"
+);
+
+// 18.3 Mature/Exhausted TP1 with strong momentum & open runway holds for expansion
+const matureRunwayTp1 = evaluateAdaptiveTp1Parity({
+    positionQty: 1.0,
+    minOrderQty: 0.001,
+    qtyStep: 0.001,
+    tp1Completed: false,
+    tp1Reached: true,
+    trendStrengthScore: 82,
+    reversalRiskScore: 12,
+    hasStrongStructuralObstacleAhead: false,
+    volatilityExpanding: true,
+    momentumStrong: true,
+    matureOrExhaustedStage: true,
+    momentumFading: false
+});
+assert(
+    matureRunwayTp1.decision === AdaptiveTp1DecisionTs.HOLD_FOR_EXPANSION,
+    "RunnerRepair 18.3: Mature strong runway without weakening does not prematurely force partial TP1"
+);
+
+// 18.4 Evidence-based decision confidence varies dynamically by R-multiple, buffer & volatility
+const beTightConf = computeExitDecisionConfidenceParity({
+    action: PmExitAction.CONSIDER_BREAK_EVEN,
+    reversalTier: PmRevTier.NORMAL_PULLBACK,
+    reversalRiskScore: 20,
+    trendStrengthScore: 64,
+    adx14: 22,
+    emaAligned: true,
+    mtfAlignedCount: 2,
+    totalMtfCount: 3,
+    currentRMultiple: 1.05,
+    distinctReversalCategories: 0,
+    breakEvenTier: BreakEvenTierTs.FEE_AWARE_NET,
+    stopBufferAtr: 0.25
+});
+const beWideConf = computeExitDecisionConfidenceParity({
+    action: PmExitAction.CONSIDER_BREAK_EVEN,
+    reversalTier: PmRevTier.NORMAL_PULLBACK,
+    reversalRiskScore: 10,
+    trendStrengthScore: 88,
+    adx14: 38,
+    emaAligned: true,
+    mtfAlignedCount: 3,
+    totalMtfCount: 3,
+    currentRMultiple: 2.5,
+    distinctReversalCategories: 0,
+    breakEvenTier: BreakEvenTierTs.PROFIT_LOCK_STOP,
+    stopBufferAtr: 1.8
+});
+assert(
+    beWideConf > beTightConf && beTightConf !== 76 && beWideConf !== 76,
+    `RunnerRepair 18.4: Evidence-based BE confidence scales smoothly (${beTightConf}% vs ${beWideConf}%) with zero static 76%`
+);
+
+// 18.5 Pure oscillator cluster in reversal.ts (no structure/trap or EMA+MTF break) never confirms reversal
+const oscCandles = generateSyntheticCandles(35, 100.0, 0.004, 15 * 60 * 1000);
+const oscOnlyTs = analyzeReversalDetection({
+    symbol: "BTCUSDT",
+    timeframe: "15m",
+    candles: oscCandles,
+    atr: 1.5,
+    rsi: 79.0,
+    prevRsi: 81.0,
+    macdHist: -0.05,
+    prevMacdHist: 0.25,
+    volumeRatio: 2.6,
+    marketStructure: null,
+    failedBreakout: null,
+    vwap: {
+        sessionVwap: 108.0,
+        anchoredVwap: null,
+        anchoredLabel: null,
+        upperBand1Sigma: 110.0,
+        lowerBand1Sigma: 106.0,
+        upperBand2Sigma: 112.0,
+        lowerBand2Sigma: 104.0,
+        sigmaDeviation: 2.2,
+        priceDistancePct: 1.5,
+        vwapSlopeUp: false,
+        vwapSlopeDown: true,
+        direction: "BEARISH",
+        confirmationStatus: "CONFIRMED",
+        dataQuality: "VALID",
+        explanation: "VWAP stretch"
+    },
+    currentSetupIsShort: false,
+    rsiDivergence: -1
+});
+assert(
+    oscOnlyTs.confirmedReversal === false,
+    "RunnerRepair 18.5: Supabase reversal engine refuses confirmedReversal from pure oscillator/VWAP/volume cluster"
 );
 
 console.log(`\n=== FINAL PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);

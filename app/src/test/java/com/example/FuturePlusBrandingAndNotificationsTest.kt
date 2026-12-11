@@ -96,6 +96,8 @@ class FuturePlusBrandingAndNotificationsTest {
 
         assertNotNull("Custom FuturePlus adaptive launcher icon must load", ContextCompat.getDrawable(context, R.mipmap.ic_launcher))
         assertNotNull("Custom FuturePlus round launcher icon must load", ContextCompat.getDrawable(context, R.mipmap.ic_launcher_round))
+        val customArtBmp = BitmapFactory.decodeResource(context.resources, R.drawable.ic_launcher_custom_art)
+        assertNotNull("Custom uploaded launcher artwork PNG should decode cleanly", customArtBmp)
         val fgBmp = BitmapFactory.decodeResource(context.resources, R.drawable.ic_launcher_logo_foreground)
         assertNotNull("Custom FuturePlus foreground PNG bitmap should decode", fgBmp)
     }

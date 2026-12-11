@@ -84,6 +84,16 @@ object AdaptiveProfitRunnerEngine {
             if (signed >= -atr * 0.15) abs(signed) / atr else Double.POSITIVE_INFINITY
         } else Double.POSITIVE_INFINITY
 
+        val exhaustedWithRealWeakness = context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND && (
+            !trendHealth.emaAlignmentAligned ||
+                trendHealth.momentumState == "Momentum Slowing" ||
+                trendHealth.momentumState == "Opposing Pressure" ||
+                context.adx14 < 20.0 ||
+                alignedMtfCount <= (totalMtfCount / 2) ||
+                wallDistAtr <= 0.50 ||
+                reversalAssessment.reversalRiskScore >= 35
+            )
+
         val runnerState = when {
             reversalAssessment.tier == ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED ->
                 AdaptiveRunnerState.TRADE_THESIS_INVALIDATED
@@ -92,8 +102,9 @@ object AdaptiveProfitRunnerEngine {
             reversalAssessment.tier == ReversalExitTier.EARLY_REVERSAL_WARNING ->
                 AdaptiveRunnerState.REVERSAL_WARNING
             reversalAssessment.tier == ReversalExitTier.MOMENTUM_WEAKENING ||
+                trendHealth.momentumState == "Opposing Pressure" ||
                 (wallDistAtr <= 0.45 && trendHealth.momentumState == "Momentum Slowing") ||
-                context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND ->
+                exhaustedWithRealWeakness ->
                 AdaptiveRunnerState.MOMENTUM_WEAKENING
             trendHealth.trendStrengthScore >= 72 &&
                 trendHealth.emaAlignmentAligned &&
@@ -112,7 +123,12 @@ object AdaptiveProfitRunnerEngine {
             if (reversalAssessment.tier == ReversalExitTier.NORMAL_PULLBACK) {
                 add("Minor retracements remain within normal pullback noise (no structural break)")
             }
-            if (metrics.netRoePct >= 100.0 &&
+            if (context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND &&
+                (runnerState == AdaptiveRunnerState.STRONG_CONTINUATION || runnerState == AdaptiveRunnerState.HEALTHY_CONTINUATION)
+            ) {
+                add("Extended trend lifecycle remains structurally aligned — trailing SL protects profit instead of premature exit")
+            }
+            if (metrics.netRoePct >= 80.0 &&
                 (runnerState == AdaptiveRunnerState.STRONG_CONTINUATION || runnerState == AdaptiveRunnerState.HEALTHY_CONTINUATION)
             ) {
                 add("Runner at ${String.format(Locale.US, "%+.1f", metrics.netRoePct)}% ROI — no artificial ROI cap applied while trend holds")

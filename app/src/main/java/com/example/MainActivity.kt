@@ -132,39 +132,90 @@ data class NotificationTapPayload(
     val destinationTab: String? = null,
     val tradeId: String? = null,
     val signalId: String? = null,
-    val outboxEventId: String? = null
+    val outboxEventId: String? = null,
+    val side: String? = null,
+    val entryPrice: Double? = null,
+    val stopLoss: Double? = null,
+    val tp1: Double? = null,
+    val tp2: Double? = null,
+    val tp3: Double? = null,
+    val expiresAtMs: Long? = null,
+    val candleConfirmationMs: Long? = null,
+    val confidencePct: Int? = null,
+    val lifecycleStatus: String? = null,
+    val eventType: String? = null,
+    val eventVersion: Int? = null
 ) {
     val hasNavigationTarget: Boolean
         get() = !symbol.isNullOrBlank() || !destinationTab.isNullOrBlank() || !tradeId.isNullOrBlank() || !signalId.isNullOrBlank()
 }
 
+private fun Intent.readStringOrNull(vararg keys: String): String? =
+    keys.asSequence()
+        .mapNotNull { key -> runCatching { getStringExtra(key) }.getOrNull() }
+        .map { it.trim() }
+        .firstOrNull { it.isNotBlank() }
+
+private fun Intent.readDoubleOrNull(primaryKey: String, vararg stringFallbackKeys: String): Double? {
+    if (hasExtra(primaryKey)) {
+        val raw = runCatching { getDoubleExtra(primaryKey, Double.NaN) }.getOrDefault(Double.NaN)
+        if (raw.isFinite() && raw > 0.0) return raw
+        runCatching { getStringExtra(primaryKey) }.getOrNull()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
+    }
+    return readStringOrNull(*stringFallbackKeys)?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+}
+
+private fun Intent.readLongOrNull(primaryKey: String, vararg stringFallbackKeys: String): Long? {
+    if (hasExtra(primaryKey)) {
+        val raw = runCatching { getLongExtra(primaryKey, -1L) }.getOrDefault(-1L)
+        if (raw > 0L) return raw
+        runCatching { getStringExtra(primaryKey) }.getOrNull()?.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+    }
+    return readStringOrNull(*stringFallbackKeys)?.toLongOrNull()?.takeIf { it > 0L }
+}
+
+private fun Intent.readIntOrNull(primaryKey: String, vararg stringFallbackKeys: String): Int? {
+    if (hasExtra(primaryKey)) {
+        val raw = runCatching { getIntExtra(primaryKey, Int.MIN_VALUE) }.getOrDefault(Int.MIN_VALUE)
+        if (raw != Int.MIN_VALUE) return raw
+        runCatching { getStringExtra(primaryKey) }.getOrNull()?.toIntOrNull()?.let { return it }
+    }
+    return readStringOrNull(*stringFallbackKeys)?.toIntOrNull()
+}
+
 private fun extractNotificationTapPayload(intent: Intent?): NotificationTapPayload {
     if (intent == null) return NotificationTapPayload()
-    val symbol = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_SYMBOL)
-        ?: intent.getStringExtra("symbol")
-        ?: intent.getStringExtra("pair")
-    val timeframe = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_TIMEFRAME)
-        ?: intent.getStringExtra("timeframe")
-        ?: intent.getStringExtra("timeframeCode")
-    val tab = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_TAB)
-        ?: intent.getStringExtra("tab")
-        ?: intent.getStringExtra("destination")
-    val tradeId = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_TRADE_ID)
-        ?: intent.getStringExtra("trade_id")
-        ?: intent.getStringExtra("tradeId")
-    val signalId = intent.getStringExtra(SignalNotificationHelper.EXTRA_NAVIGATE_SIGNAL_ID)
-        ?: intent.getStringExtra("signal_id")
-        ?: intent.getStringExtra("signalId")
-    val outboxEventId = intent.getStringExtra(SignalNotificationHelper.EXTRA_OUTBOX_EVENT_ID)
-        ?: intent.getStringExtra("event_id")
-        ?: intent.getStringExtra("eventId")
+    val symbol = intent.readStringOrNull(SignalNotificationHelper.EXTRA_NAVIGATE_SYMBOL, "symbol", "pair")
+    val timeframe = intent.readStringOrNull(SignalNotificationHelper.EXTRA_NAVIGATE_TIMEFRAME, "timeframe", "timeframeCode")
+    val tab = intent.readStringOrNull(SignalNotificationHelper.EXTRA_NAVIGATE_TAB, "tab", "destination")
+    val tradeId = intent.readStringOrNull(
+        SignalNotificationHelper.EXTRA_NAVIGATE_TRADE_ID,
+        SignalNotificationHelper.EXTRA_POSITION_ID,
+        "trade_id",
+        "tradeId",
+        "position_id"
+    )
+    val signalId = intent.readStringOrNull(SignalNotificationHelper.EXTRA_NAVIGATE_SIGNAL_ID, "signal_id", "signalId")
+    val outboxEventId = intent.readStringOrNull(SignalNotificationHelper.EXTRA_OUTBOX_EVENT_ID, "event_id", "eventId")
     return NotificationTapPayload(
-        symbol = symbol?.trim()?.takeIf { it.isNotBlank() },
-        timeframeCode = timeframe?.trim()?.takeIf { it.isNotBlank() },
-        destinationTab = tab?.trim()?.takeIf { it.isNotBlank() },
-        tradeId = tradeId?.trim()?.takeIf { it.isNotBlank() },
-        signalId = signalId?.trim()?.takeIf { it.isNotBlank() },
-        outboxEventId = outboxEventId?.trim()?.takeIf { it.isNotBlank() }
+        symbol = symbol,
+        timeframeCode = timeframe,
+        destinationTab = tab,
+        tradeId = tradeId,
+        signalId = signalId,
+        outboxEventId = outboxEventId,
+        side = intent.readStringOrNull(SignalNotificationHelper.EXTRA_SIDE, "direction", "side", "signal_direction"),
+        entryPrice = intent.readDoubleOrNull(SignalNotificationHelper.EXTRA_ENTRY_PRICE, "entry_price", "price"),
+        stopLoss = intent.readDoubleOrNull(SignalNotificationHelper.EXTRA_STOP_LOSS, "stop_loss", "sl"),
+        tp1 = intent.readDoubleOrNull(SignalNotificationHelper.EXTRA_TP1, "tp1", "takeProfit1"),
+        tp2 = intent.readDoubleOrNull(SignalNotificationHelper.EXTRA_TP2, "tp2", "takeProfit2"),
+        tp3 = intent.readDoubleOrNull(SignalNotificationHelper.EXTRA_TP3, "tp3", "takeProfit3"),
+        expiresAtMs = intent.readLongOrNull(SignalNotificationHelper.EXTRA_EXPIRES_AT_MS, "expires_at_ms", "expiresAtMs"),
+        candleConfirmationMs = intent.readLongOrNull(SignalNotificationHelper.EXTRA_CANDLE_CONFIRMATION_MS, "candle_confirmation_time_ms"),
+        confidencePct = intent.readIntOrNull(SignalNotificationHelper.EXTRA_CONFIDENCE_PCT, "confidence", "confidence_score"),
+        lifecycleStatus = intent.readStringOrNull(SignalNotificationHelper.EXTRA_LIFECYCLE_STATUS, "lifecycle_status"),
+        eventType = intent.readStringOrNull(SignalNotificationHelper.EXTRA_EVENT_TYPE, "event_type", "type"),
+        eventVersion = intent.readIntOrNull(SignalNotificationHelper.EXTRA_EVENT_VERSION, "event_version")
     )
 }
 
@@ -226,7 +277,19 @@ class MainActivity : ComponentActivity() {
                 destinationTab = tap.destinationTab,
                 tradeId = tap.tradeId,
                 signalId = tap.signalId,
-                outboxEventId = tap.outboxEventId
+                outboxEventId = tap.outboxEventId,
+                direction = tap.side,
+                entryPrice = tap.entryPrice,
+                stopLoss = tap.stopLoss,
+                tp1 = tap.tp1,
+                tp2 = tap.tp2,
+                tp3 = tap.tp3,
+                expiresAtMs = tap.expiresAtMs,
+                candleConfirmationMs = tap.candleConfirmationMs,
+                confidencePct = tap.confidencePct,
+                lifecycleStatus = tap.lifecycleStatus,
+                eventType = tap.eventType,
+                eventVersion = tap.eventVersion
             )
         }
     }
@@ -338,7 +401,19 @@ fun FuturesPulseApp(
                 destinationTab = initialTapPayload.destinationTab,
                 tradeId = initialTapPayload.tradeId,
                 signalId = initialTapPayload.signalId,
-                outboxEventId = initialTapPayload.outboxEventId
+                outboxEventId = initialTapPayload.outboxEventId,
+                direction = initialTapPayload.side,
+                entryPrice = initialTapPayload.entryPrice,
+                stopLoss = initialTapPayload.stopLoss,
+                tp1 = initialTapPayload.tp1,
+                tp2 = initialTapPayload.tp2,
+                tp3 = initialTapPayload.tp3,
+                expiresAtMs = initialTapPayload.expiresAtMs,
+                candleConfirmationMs = initialTapPayload.candleConfirmationMs,
+                confidencePct = initialTapPayload.confidencePct,
+                lifecycleStatus = initialTapPayload.lifecycleStatus,
+                eventType = initialTapPayload.eventType,
+                eventVersion = initialTapPayload.eventVersion
             )
         }
     }

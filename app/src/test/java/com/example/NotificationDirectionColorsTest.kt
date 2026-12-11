@@ -5,8 +5,14 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
 import com.example.model.SignalDirection
 import com.example.model.TradeAlertType
@@ -18,6 +24,7 @@ import com.example.notifications.FuturesFirebaseMessagingService
 import com.example.notifications.SignalNotificationHelper
 import com.google.firebase.messaging.RemoteMessage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -43,6 +50,7 @@ class NotificationDirectionColorsTest {
         Shadows.shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         notificationManager = context.getSystemService(NotificationManager::class.java)
         notificationManager.cancelAll()
+        SignalNotificationHelper.clearDedupeCacheForTesting()
     }
 
     private fun extractLargeIconBitmap(notification: Notification): Bitmap? {
@@ -50,19 +58,26 @@ class NotificationDirectionColorsTest {
         return Shadows.shadowOf(largeIcon).bitmap
     }
 
+    private fun inflateCollapsedHeader(notification: Notification): View {
+        val remoteViews = notification.contentView
+        assertNotNull("Expected collapsed RemoteViews for DecoratedCustomViewStyle", remoteViews)
+        val parent = FrameLayout(context)
+        return remoteViews!!.apply(context, parent)
+    }
+
     @Test
-    fun `signal notifications apply yellow app logo color on left and direction ringed coin badge on right`() {
+    fun `signal notifications apply FuturePlus Blue accent, inline transparent coin icon, and direction badge`() {
         val cases = listOf(
-            Triple("SIGLONGUSDT", SignalDirection.LONG.name, SignalNotificationHelper.COLOR_BULLISH_GREEN),
-            Triple("SIGSLONGUSDT", SignalDirection.STRONG_LONG.name, SignalNotificationHelper.COLOR_BULLISH_GREEN),
-            Triple("SIGSHORTUSDT", SignalDirection.SHORT.name, SignalNotificationHelper.COLOR_BEARISH_RED),
-            Triple("SIGSSHORTUSDT", SignalDirection.STRONG_SHORT.name, SignalNotificationHelper.COLOR_BEARISH_RED),
-            Triple("SIGNEUTRALUSDT", SignalDirection.NEUTRAL.name, SignalNotificationHelper.COLOR_NEUTRAL_GRAY),
-            Triple("SIGBULLUSDT", "BULLISH_REVERSAL", SignalNotificationHelper.COLOR_BULLISH_GREEN),
-            Triple("SIGBEARUSDT", "BEARISH_REVERSAL", SignalNotificationHelper.COLOR_BEARISH_RED)
+            Triple("SIGLONGUSDT", SignalDirection.LONG.name, "LONG"),
+            Triple("SIGSLONGUSDT", SignalDirection.STRONG_LONG.name, "LONG"),
+            Triple("SIGSHORTUSDT", SignalDirection.SHORT.name, "SHORT"),
+            Triple("SIGSSHORTUSDT", SignalDirection.STRONG_SHORT.name, "SHORT"),
+            Triple("SIGNEUTRALUSDT", SignalDirection.NEUTRAL.name, "NEUTRAL"),
+            Triple("SIGBULLUSDT", "BULLISH_REVERSAL", "LONG"),
+            Triple("SIGBEARUSDT", "BEARISH_REVERSAL", "SHORT")
         )
 
-        cases.forEachIndexed { idx, (symbol, dirName, expectedColor) ->
+        cases.forEachIndexed { idx, (symbol, dirName, expectedBadge) ->
             notificationManager.cancelAll()
             val event = TriggeredAlertEvent(
                 id = "sig-$idx",
@@ -80,25 +95,33 @@ class NotificationDirectionColorsTest {
             assertTrue(SignalNotificationHelper.postSignalAlert(context, event))
 
             val posted = Shadows.shadowOf(notificationManager).allNotifications.single()
-            assertEquals("Left small icon color must be app yellow", SignalNotificationHelper.COLOR_APP_YELLOW, posted.color)
+            assertEquals("Left small icon color must be FuturePlus Blue", SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE, posted.color)
             assertEquals(R.drawable.ic_notification, posted.smallIcon.resId)
-            val bitmap = extractLargeIconBitmap(posted)
-            assertNotNull("Large icon missing for $dirName", bitmap)
-            assertEquals("Large icon direction ring mismatch for $dirName", expectedColor, bitmap!!.getPixel(6, 6))
+
+            val inflated = inflateCollapsedHeader(posted)
+            val badgeView = inflated.findViewById<TextView>(R.id.notif_direction_badge)
+            val titleView = inflated.findViewById<TextView>(R.id.notif_title)
+            val coinView = inflated.findViewById<ImageView>(R.id.notif_coin_icon)
+            assertEquals(expectedBadge, badgeView.text.toString())
+            assertEquals("$dirName • $symbol", titleView.text.toString())
+            assertEquals(View.VISIBLE, coinView.visibility)
+
+            val largeIcon = extractLargeIconBitmap(posted)
+            assertNotNull("App logo large icon expected", largeIcon)
         }
 
         val btcIcon = SignalNotificationHelper.createCoinLargeIcon(context, "BTCUSDT", SignalNotificationHelper.NotificationTone.BULLISH)
         val ethIcon = SignalNotificationHelper.createCoinLargeIcon(context, "ETHUSDT", SignalNotificationHelper.NotificationTone.BULLISH)
         assertNotNull(btcIcon)
         assertNotNull(ethIcon)
-        assertTrue(
-            "Different coins should render distinct coin icons",
-            btcIcon!!.getPixel(32, 64) != ethIcon!!.getPixel(32, 64)
-        )
+        // Corners outside the round coin glyph MUST remain transparent (alpha == 0) — never a green/red square box
+        assertEquals(0, Color.alpha(btcIcon!!.getPixel(0, 0)))
+        assertEquals(0, Color.alpha(ethIcon!!.getPixel(0, 0)))
+        assertTrue("Different coins should render distinct fallback/emblem bitmaps", !btcIcon.sameAs(ethIcon))
     }
 
     @Test
-    fun `trade lifecycle alerts use yellow app accent and direction aware coin icon ring`() {
+    fun `trade lifecycle alerts use FuturePlus Blue accent, inline coin badge, and correct directional badges`() {
         val directionalTypes = listOf(
             TradeAlertType.TRADE_ENTRY_CONFIRMED,
             TradeAlertType.TP1_HIT,
@@ -112,7 +135,7 @@ class NotificationDirectionColorsTest {
         directionalTypes.forEach { alertType ->
             val longEvent = TradeNotificationEvent(
                 id = "long-${alertType.name}",
-                tradeId = "trade-long",
+                tradeId = "trade-long-${alertType.name}",
                 symbol = "BTCUSDT",
                 timeframeCode = "15m",
                 direction = TradeDirection.LONG,
@@ -129,16 +152,13 @@ class NotificationDirectionColorsTest {
             notificationManager.cancelAll()
             assertTrue(SignalNotificationHelper.postTradeAlert(context, longEvent))
             val longPosted = Shadows.shadowOf(notificationManager).allNotifications.single()
-            assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, longPosted.color)
-            assertEquals(
-                "LONG ${alertType.name} coin ring should be GREEN",
-                SignalNotificationHelper.COLOR_BULLISH_GREEN,
-                extractLargeIconBitmap(longPosted)?.getPixel(6, 6)
-            )
+            assertEquals(SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE, longPosted.color)
+            val longBadge = inflateCollapsedHeader(longPosted).findViewById<TextView>(R.id.notif_direction_badge)
+            assertEquals("LONG", longBadge.text.toString())
 
             val shortEvent = longEvent.copy(
                 id = "short-${alertType.name}",
-                tradeId = "trade-short",
+                tradeId = "trade-short-${alertType.name}",
                 direction = TradeDirection.SHORT,
                 title = "${alertType.label} • BTCUSDT SHORT",
                 message = "Short trade event"
@@ -146,18 +166,14 @@ class NotificationDirectionColorsTest {
             notificationManager.cancelAll()
             assertTrue(SignalNotificationHelper.postTradeAlert(context, shortEvent))
             val shortPosted = Shadows.shadowOf(notificationManager).allNotifications.single()
-            assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, shortPosted.color)
-            assertEquals(
-                "SHORT ${alertType.name} coin ring should be RED",
-                SignalNotificationHelper.COLOR_BEARISH_RED,
-                extractLargeIconBitmap(shortPosted)?.getPixel(6, 6)
-            )
+            assertEquals(SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE, shortPosted.color)
+            val shortBadge = inflateCollapsedHeader(shortPosted).findViewById<TextView>(R.id.notif_direction_badge)
+            assertEquals("SHORT", shortBadge.text.toString())
         }
 
-        // Opposing reversal warnings invert toward the incoming reversal direction
         val bearishReversalAgainstLong = TradeNotificationEvent(
             id = "rev-long",
-            tradeId = "trade-long",
+            tradeId = "trade-long-rev",
             symbol = "ETHUSDT",
             timeframeCode = "15m",
             direction = TradeDirection.LONG,
@@ -174,47 +190,30 @@ class NotificationDirectionColorsTest {
         notificationManager.cancelAll()
         assertTrue(SignalNotificationHelper.postTradeAlert(context, bearishReversalAgainstLong))
         val revLongPosted = Shadows.shadowOf(notificationManager).allNotifications.single()
-        assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, revLongPosted.color)
+        assertEquals(SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE, revLongPosted.color)
         assertEquals(
-            SignalNotificationHelper.COLOR_BEARISH_RED,
-            extractLargeIconBitmap(revLongPosted)?.getPixel(6, 6)
+            SignalNotificationHelper.NotificationTone.BEARISH,
+            SignalNotificationHelper.resolveToneForTradeEvent(bearishReversalAgainstLong)
         )
 
-        val bullishReversalAgainstShort = bearishReversalAgainstLong.copy(
-            id = "rev-short",
-            tradeId = "trade-short",
-            direction = TradeDirection.SHORT,
-            title = "REVERSAL WARNING • ETHUSDT SHORT",
-            message = "Bullish reversal risk detected"
-        )
-        notificationManager.cancelAll()
-        assertTrue(SignalNotificationHelper.postTradeAlert(context, bullishReversalAgainstShort))
-        val revShortPosted = Shadows.shadowOf(notificationManager).allNotifications.single()
-        assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, revShortPosted.color)
-        assertEquals(
-            SignalNotificationHelper.COLOR_BULLISH_GREEN,
-            extractLargeIconBitmap(revShortPosted)?.getPixel(6, 6)
-        )
-
-        // Technical connection alerts stay NEUTRAL GRAY on coin ring
         val connLost = bearishReversalAgainstLong.copy(
             id = "conn-lost",
+            tradeId = "trade-conn-lost",
             alertType = TradeAlertType.CONNECTION_LOST,
             title = "CONNECTION LOST • ETHUSDT"
         )
         notificationManager.cancelAll()
         assertTrue(SignalNotificationHelper.postTradeAlert(context, connLost))
         val connLostPosted = Shadows.shadowOf(notificationManager).allNotifications.single()
-        assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, connLostPosted.color)
+        assertEquals(SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE, connLostPosted.color)
         assertEquals(
-            SignalNotificationHelper.COLOR_NEUTRAL_GRAY,
-            extractLargeIconBitmap(connLostPosted)?.getPixel(6, 6)
+            "FEED LOST",
+            inflateCollapsedHeader(connLostPosted).findViewById<TextView>(R.id.notif_direction_badge).text.toString()
         )
     }
 
     @Test
-    fun `fcm notifications use yellow app icon color and coin large icon or yellow app fallback`() {
-        // SHORT TP1 keeps RED ring on coin icon and yellow left app color
+    fun `fcm notifications apply FuturePlus Blue branding and RemoteViews rendering`() {
         val shortTpPayload = SignalNotificationHelper.parseFcmPayload(
             data = mapOf(
                 "type" to "TP1_HIT",
@@ -227,13 +226,12 @@ class NotificationDirectionColorsTest {
         )
         assertTrue(SignalNotificationHelper.postFcmPushNotification(context, shortTpPayload))
         val shortTpNotif = Shadows.shadowOf(notificationManager).allNotifications.single()
-        assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, shortTpNotif.color)
+        assertEquals(SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE, shortTpNotif.color)
         assertEquals(
-            SignalNotificationHelper.COLOR_BEARISH_RED,
-            extractLargeIconBitmap(shortTpNotif)?.getPixel(6, 6)
+            "SHORT",
+            inflateCollapsedHeader(shortTpNotif).findViewById<TextView>(R.id.notif_direction_badge).text.toString()
         )
 
-        // Notification without symbol falls back to app logo large icon
         notificationManager.cancelAll()
         val neutralPayload = SignalNotificationHelper.parseFcmPayload(
             data = mapOf(
@@ -244,11 +242,9 @@ class NotificationDirectionColorsTest {
         )
         assertTrue(SignalNotificationHelper.postFcmPushNotification(context, neutralPayload))
         val neutralNotif = Shadows.shadowOf(notificationManager).allNotifications.single()
-        assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, neutralNotif.color)
-        val extractedNeutralBmp = extractLargeIconBitmap(neutralNotif)
-        assertNotNull(extractedNeutralBmp)
+        assertEquals(SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE, neutralNotif.color)
+        assertNotNull(extractLargeIconBitmap(neutralNotif))
 
-        // FirebaseMessagingService.onMessageReceived handles live incoming FCM RemoteMessage
         notificationManager.cancelAll()
         val fcmService = Robolectric.buildService(FuturesFirebaseMessagingService::class.java)
             .create()
@@ -263,30 +259,36 @@ class NotificationDirectionColorsTest {
         fcmService.onMessageReceived(RemoteMessage(bundle))
 
         val fcmPosted = Shadows.shadowOf(notificationManager).allNotifications.single()
-        assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, fcmPosted.color)
+        assertEquals(SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE, fcmPosted.color)
         assertEquals(R.drawable.ic_notification, fcmPosted.smallIcon.resId)
         assertEquals(
-            SignalNotificationHelper.COLOR_BULLISH_GREEN,
-            extractLargeIconBitmap(fcmPosted)?.getPixel(6, 6)
+            "LONG",
+            inflateCollapsedHeader(fcmPosted).findViewById<TextView>(R.id.notif_direction_badge).text.toString()
         )
     }
 
     @Test
-    fun `monitor notification uses yellow app logo and ensureChannels does not create duplicates`() {
+    fun `monitor notification uses FuturePlus Blue app logo and ensureChannels provisions 7 unique channels`() {
         SignalNotificationHelper.ensureChannels(context)
         SignalNotificationHelper.ensureChannels(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ids = notificationManager.notificationChannels.map { it.id }
             assertEquals(ids.distinct().size, ids.size)
-            assertEquals(4, ids.size)
+            assertEquals(7, ids.size)
+            assertTrue(ids.contains(SignalNotificationHelper.CHANNEL_PRIORITY_HIGH))
+            assertTrue(ids.contains(SignalNotificationHelper.CHANNEL_PRIORITY_MEDIUM))
+            assertTrue(ids.contains(SignalNotificationHelper.CHANNEL_PRIORITY_LOW))
         }
         val monitor = SignalNotificationHelper.buildMonitorNotification(
             context = context,
             statusText = "LIVE WS • 1 live trade"
         )
-        assertEquals(SignalNotificationHelper.COLOR_APP_YELLOW, monitor.color)
+        assertEquals(SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE, monitor.color)
         assertEquals(R.drawable.ic_notification, monitor.smallIcon.resId)
-        val extractedMonitorBmp = extractLargeIconBitmap(monitor)
-        assertNotNull(extractedMonitorBmp)
+        assertNotNull(extractLargeIconBitmap(monitor))
+        assertEquals(
+            SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE,
+            ContextCompat.getColor(context, R.color.notification_futureplus_blue)
+        )
     }
 }

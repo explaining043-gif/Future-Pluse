@@ -19,6 +19,13 @@
     <string name="channel_trade_tracker_desc">Real-time notifications for confirmed entries, approaching TP/SL levels, milestone hits, and feed disconnections</string>
     <string name="channel_fcm_push_name">Cloud Push Alerts</string>
     <string name="channel_fcm_push_desc">Remote Firebase Cloud Messaging alerts for signals, tracked trades, and market updates</string>
+    <string name="channel_priority_high_name">Critical Trade &amp; Signal Alerts</string>
+    <string name="channel_priority_high_desc">Urgent alerts for confirmed signals, entry fills, TP hits, Stop Loss, reversals, and verified final summaries</string>
+    <string name="channel_priority_medium_name">Trade Updates &amp; Profit Protection</string>
+    <string name="channel_priority_medium_desc">Adaptive Break-Even suggestions, trailing Stop Loss updates, profit locks, and approaching targets</string>
+    <string name="channel_priority_low_name">Scanner &amp; Feed Status</string>
+    <string name="channel_priority_low_desc">Quiet status updates for Cloud Scanner syncs, watching setups, and live connection state</string>
+    <string name="notif_coin_logo_cd">Cryptocurrency asset logo</string>
 
     <string name="btn_retry">Retry Live Feed</string>
     <string name="btn_scan_now">Scan All Pairs</string>

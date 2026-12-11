@@ -48,19 +48,49 @@ export function checkFcmSignalEligibility(sig: any, nowMs = Date.now()): FcmSign
     return { eligible: true };
 }
 
+export const FUTUREPLUS_BLUE_HEX = "#135BEC";
+
 const NUMERIC_PREFIX_REGEX = /^(1000000|100000|10000|1000)/;
+const SUFFIX_TAGS = ["-PERP", "_PERP", "PERP", ".P", "-SWAP", "_SWAP"];
+const QUOTE_ASSETS = ["USDT", "USDC", "BUSD", "FDUSD", "TUSD", "USD", "DAI", "EUR"];
+const TOKEN_ALIASES: Record<string, string> = {
+    XBT: "BTC",
+    NEIROETH: "NEIRO",
+    RAYSOL: "RAY",
+    LUNA2: "LUNA",
+    RONIN: "RON",
+    BTCDOM: "BTC",
+    BCHABC: "BCH",
+    USDTS: "USDT"
+};
 
 export function extractBaseCoinSymbol(pairSymbol: unknown): string {
     let coin = asFcmStr(pairSymbol).trim().toUpperCase();
-    for (const quote of ["USDT", "USDC", "BUSD"]) {
-        if (coin.endsWith(quote) && coin.length > quote.length) {
-            coin = coin.slice(0, coin.length - quote.length);
+    if (!coin) return "";
+
+    for (const tag of SUFFIX_TAGS) {
+        if (coin.endsWith(tag) && coin.length > tag.length) {
+            coin = coin.slice(0, coin.length - tag.length);
             break;
         }
     }
     coin = coin.replace(/[/\-_\s]+$/g, "");
+
+    for (const quote of QUOTE_ASSETS) {
+        if (coin.endsWith(quote) && coin.length > quote.length) {
+            const candidate = coin.slice(0, coin.length - quote.length).replace(/[/\-_\s]+$/g, "");
+            if (candidate.length > 0) {
+                coin = candidate;
+                break;
+            }
+        }
+    }
+    coin = coin.replace(/[/\-_\s]+$/g, "");
     const stripped = coin.replace(NUMERIC_PREFIX_REGEX, "");
-    return stripped.length > 0 ? stripped : coin;
+    if (stripped.length > 0) {
+        coin = stripped;
+    }
+    return TOKEN_ALIASES[coin] ?? coin;
 }
 
 export function buildCoinNotificationImageUrl(pairSymbol: unknown): string | undefined {
@@ -76,7 +106,7 @@ function formatSignalNotificationText(sig: any, aiStatus: string): { title: stri
     const symbol = asFcmStr(sig?.symbol, "MARKET");
     const tf = asFcmStr(sig?.entry_timeframe, "15m");
     const aiTag = aiStatus.toUpperCase() === "AI APPROVED" ? " • AI" : "";
-    const title = `FuturesPulse: ${dirLabel} ${symbol} (${tf})${aiTag}`;
+    const title = `${dirLabel} ${symbol} (${tf})${aiTag}`;
 
     const parts: string[] = [];
     const entry = Number(sig?.entry_price);
@@ -95,7 +125,7 @@ function formatSignalNotificationText(sig: any, aiStatus: string): { title: stri
     return {
         title,
         body,
-        color: "#F0B90B",
+        color: FUTUREPLUS_BLUE_HEX,
         image: buildCoinNotificationImageUrl(sig?.symbol)
     };
 }
@@ -110,8 +140,18 @@ export function buildHighPriorityDataFcmPayload(params: {
     token: string;
     eventId: string;
     sig: any;
+    eventType?: string;
+    eventVersion?: number;
+    priority?: "HIGH" | "MEDIUM" | "LOW";
 }) {
-    const { token, eventId, sig } = params;
+    const {
+        token,
+        eventId,
+        sig,
+        eventType = "SIGNAL_CONFIRMED",
+        eventVersion = 1,
+        priority = "HIGH"
+    } = params;
     const aiSummary = sig?.institutional_ai_summary ?? {};
     const aiDecision = asFcmStr(
         sig?.ai_final_decision || aiSummary?.final_decision || aiSummary?.gemini_decision,
@@ -122,6 +162,20 @@ export function buildHighPriorityDataFcmPayload(params: {
         "AI NOT REVIEWED"
     );
     const notif = formatSignalNotificationText(sig, aiStatus);
+    const normalizedPriority = String(priority).toUpperCase();
+    const channelId = normalizedPriority === "LOW"
+        ? "futures_priority_low"
+        : normalizedPriority === "MEDIUM"
+            ? "futures_priority_medium"
+            : "futures_trading_signals";
+    const androidNotifPriority = normalizedPriority === "LOW"
+        ? "PRIORITY_LOW"
+        : normalizedPriority === "MEDIUM"
+            ? "PRIORITY_DEFAULT"
+            : "PRIORITY_HIGH";
+    const exchangeName = asFcmStr(sig?.exchange, "Bybit");
+    const marketCategory = asFcmStr(sig?.market_category, "Futures Perpetual");
+    const lifecycleStatus = asFcmStr(sig?.lifecycle_status, "CONFIRMED");
 
     return {
         message: {
@@ -132,22 +186,29 @@ export function buildHighPriorityDataFcmPayload(params: {
                 ...(notif.image ? { image: notif.image } : {})
             },
             android: {
-                priority: "high",
+                priority: normalizedPriority === "LOW" ? "normal" : "high",
                 ttl: "3600s",
                 notification: {
-                    channel_id: "futures_trading_signals",
+                    channel_id: channelId,
                     icon: "ic_notification",
                     color: notif.color,
                     ...(notif.image ? { image: notif.image } : {}),
-                    tag: asFcmStr(sig?.signal_id || eventId),
-                    default_sound: true,
-                    default_vibrate_timings: true,
-                    notification_priority: "PRIORITY_HIGH",
+                    tag: `${asFcmStr(sig?.signal_id || eventId)}:${eventType}:${Math.max(1, Number(eventVersion) || 1)}`,
+                    default_sound: normalizedPriority !== "LOW",
+                    default_vibrate_timings: normalizedPriority === "HIGH",
+                    notification_priority: androidNotifPriority,
                     visibility: "PUBLIC"
                 }
             },
             data: {
-                type: "SIGNAL_ALERT",
+                type: eventType === "SIGNAL_CONFIRMED" ? "SIGNAL_ALERT" : eventType,
+                event_type: eventType,
+                event_version: String(Math.max(1, Number(eventVersion) || 1)),
+                priority: normalizedPriority,
+                exchange: exchangeName,
+                market_category: marketCategory,
+                lifecycle_status: lifecycleStatus,
+                coin_image_url: notif.image ?? "",
                 tab: "CHART",
                 title: notif.title,
                 body: notif.body,

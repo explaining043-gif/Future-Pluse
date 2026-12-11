@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <!-- Pure white transparent 4-candlestick FuturePlus silhouette for status bar small icon -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13.5,45.0a2.5,2.5 0 0,1 5.0,0v42.0a2.5,2.5 0 0,1 -5.0,0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12.0,53.0h8.0a4.0,4.0 0 0,1 4.0,4.0v18.0a4.0,4.0 0 0,1 -4.0,4.0h-8.0a4.0,4.0 0 0,1 -4.0,-4.0v-18.0a4.0,4.0 0 0,1 4.0,-4.0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34.5,24.0a2.5,2.5 0 0,1 5.0,0v52.0a2.5,2.5 0 0,1 -5.0,0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M33.0,32.0h8.0a4.0,4.0 0 0,1 4.0,4.0v28.0a4.0,4.0 0 0,1 -4.0,4.0h-8.0a4.0,4.0 0 0,1 -4.0,-4.0v-28.0a4.0,4.0 0 0,1 4.0,-4.0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M55.5,34.0a2.5,2.5 0 0,1 5.0,0v50.0a2.5,2.5 0 0,1 -5.0,0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54.0,42.5h8.0a4.0,4.0 0 0,1 4.0,4.0v26.5a4.0,4.0 0 0,1 -4.0,4.0h-8.0a4.0,4.0 0 0,1 -4.0,-4.0v-26.5a4.0,4.0 0 0,1 4.0,-4.0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M76.5,8.0a2.5,2.5 0 0,1 5.0,0v58.0a2.5,2.5 0 0,1 -5.0,0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M75.0,16.5h8.0a4.0,4.0 0 0,1 4.0,4.0v33.5a4.0,4.0 0 0,1 -4.0,4.0h-8.0a4.0,4.0 0 0,1 -4.0,-4.0v-33.5a4.0,4.0 0 0,1 4.0,-4.0z" />
+</vector>

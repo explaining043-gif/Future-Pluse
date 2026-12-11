@@ -39,7 +39,7 @@
             android:resource="@drawable/ic_notification" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_color"
-            android:resource="@color/notification_app_yellow" />
+            android:resource="@color/notification_futureplus_blue" />
 
         <service
             android:name=".notifications.FuturesMonitorService"

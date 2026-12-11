@@ -8,7 +8,13 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
     <color name="notification_bullish_green">#FF00A86B</color>
-    <color name="notification_bearish_red">#FFF00018</color>
-    <color name="notification_neutral_gray">#FF6B7280</color>
-    <color name="notification_app_yellow">#FFF0B90B</color>
+    <color name="notification_bearish_red">#FFE11D48</color>
+    <color name="notification_neutral_gray">#FF64748B</color>
+    <color name="notification_amber">#FFF59E0B</color>
+    <color name="notification_futureplus_blue">#FF135BEC</color>
+    <color name="notification_futureplus_blue_dark">#FF0C3EA8</color>
+    <color name="notification_app_yellow">#FF135BEC</color>
+    <color name="notification_text_primary">#FF0F172A</color>
+    <color name="notification_text_secondary">#FF475569</color>
+    <color name="notification_divider">#1F64748B</color>
 </resources>

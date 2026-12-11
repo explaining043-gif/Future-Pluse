@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,6 +84,7 @@ import com.example.model.BotConfig
 import com.example.model.CloudScannerCycleDto
 import com.example.model.CloudScannerHealthSummaryDto
 import com.example.model.CloudTradingSignalDto
+import com.example.model.NotificationPreferenceCategory
 import com.example.model.PerpContractInfo
 import com.example.model.SignalAlertRule
 import com.example.model.SignalDirection
@@ -658,6 +661,58 @@ private fun TradeLifecycleAlertsConfigCard(
     onUpdatePrefs: ((TradeNotificationPreferences) -> TradeNotificationPreferences) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var advancedExpanded by remember { mutableStateOf(false) }
+    var pendingDisableCategory by remember { mutableStateOf<NotificationPreferenceCategory?>(null) }
+
+    val enabledCategoryCount = NotificationPreferenceCategory.entries.count { prefs.isCategoryEnabled(it) }
+
+    pendingDisableCategory?.let { criticalCat ->
+        AlertDialog(
+            onDismissRequest = { pendingDisableCategory = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = "Critical notification warning",
+                    tint = BearCrimson
+                )
+            },
+            title = {
+                Text(
+                    text = "Disable ${criticalCat.title}?",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "${criticalCat.title} protects live risk (${criticalCat.subtitle}). Disabling these alerts may cause you to miss critical entry, reversal, or stop-loss updates.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdatePrefs { it.withCategoryEnabled(criticalCat, false) }
+                        pendingDisableCategory = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BearCrimson),
+                    modifier = Modifier.testTag("confirm_disable_critical_notif")
+                ) {
+                    Text("Disable Anyway", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDisableCategory = null },
+                    modifier = Modifier.testTag("cancel_disable_critical_notif")
+                ) {
+                    Text("Keep Enabled", color = BullEmerald, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            containerColor = TerminalSurfaceHigh
+        )
+    }
 
     Surface(
         color = TerminalSurface,
@@ -679,13 +734,14 @@ private fun TradeLifecycleAlertsConfigCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Trade Lifecycle Alerts",
+                        text = "Notification Categories & Lifecycle Rules",
                         style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f)
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         V2Badge(
-                            text = "${prefs.enabledAlertTypes.size}/${TradeAlertType.entries.size} ACTIVE",
+                            text = "$enabledCategoryCount/${NotificationPreferenceCategory.entries.size} GROUPS",
                             fgColor = BinanceGold
                         )
                         Icon(
@@ -720,15 +776,69 @@ private fun TradeLifecycleAlertsConfigCard(
                         bgColor = TerminalSurfaceHigh,
                         borderColor = TerminalBorder
                     )
+                    V2Badge(
+                        text = "${prefs.enabledAlertTypes.size}/${TradeAlertType.entries.size} EVENTS",
+                        fgColor = TextSecondary,
+                        bgColor = TerminalSurfaceHigh,
+                        borderColor = TerminalBorder
+                    )
                 }
+            }
 
-                Spacer(modifier = Modifier.height(8.dp))
-                val remainingAlertTypes = (TradeAlertType.entries.size - 8).coerceAtLeast(0)
-                Text(
-                    text = "TP1 hit · TP2 hit · SL hit · Approaching TP · Approaching SL · Break-even · ATR trailing · Profit lock +$remainingAlertTypes more",
-                    style = MonoCaption.copy(fontSize = 11.sp),
-                    color = TextSecondary
-                )
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                NotificationPreferenceCategory.entries.forEach { category ->
+                    val isEnabled = prefs.isCategoryEnabled(category)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = category.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                                    color = TextPrimary
+                                )
+                                if (category.isCritical) {
+                                    V2Badge(
+                                        text = "CRITICAL",
+                                        fgColor = if (isEnabled) BinanceGold else BearCrimson,
+                                        bgColor = TerminalSurfaceHigh,
+                                        borderColor = if (isEnabled) BinanceGold.copy(alpha = 0.45f) else BearCrimson.copy(alpha = 0.55f)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(1.dp))
+                            Text(
+                                text = category.subtitle,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                color = TextSecondary
+                            )
+                        }
+                        V2Switch(
+                            checked = isEnabled,
+                            onCheckedChange = { checked ->
+                                if (!checked && category.isCritical) {
+                                    pendingDisableCategory = category
+                                } else {
+                                    onUpdatePrefs { it.withCategoryEnabled(category, checked) }
+                                }
+                            },
+                            useGreen = true,
+                            modifier = Modifier.testTag("notif_cat_${category.name.lowercase()}")
+                        )
+                    }
+                }
             }
 
             AnimatedVisibility(visible = expanded) {
@@ -795,24 +905,49 @@ private fun TradeLifecycleAlertsConfigCard(
 
                     HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
 
-                    TradeAlertType.entries.forEach { type ->
-                        val enabled = prefs.isEnabled(type)
-                        V2ToggleRow(
-                            title = type.label,
-                            subtitle = type.description,
-                            checked = enabled,
-                            useGreen = true,
-                            onCheckedChange = { checked ->
-                                onUpdatePrefs { current ->
-                                    val nextSet = if (checked) {
-                                        current.enabledAlertTypes + type.name
-                                    } else {
-                                        current.enabledAlertTypes - type.name
-                                    }
-                                    current.copy(enabledAlertTypes = nextSet)
-                                }
-                            }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { advancedExpanded = !advancedExpanded }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "GRANULAR EVENT CONTROLS (${prefs.enabledAlertTypes.size}/${TradeAlertType.entries.size})",
+                            style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                            color = TextSecondary
                         )
+                        Icon(
+                            imageVector = if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (advancedExpanded) "Hide granular event controls" else "Show granular event controls",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    AnimatedVisibility(visible = advancedExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TradeAlertType.entries.forEach { type ->
+                                val enabled = prefs.isEnabled(type)
+                                V2ToggleRow(
+                                    title = type.label,
+                                    subtitle = type.description,
+                                    checked = enabled,
+                                    useGreen = true,
+                                    onCheckedChange = { checked ->
+                                        onUpdatePrefs { current ->
+                                            val nextSet = if (checked) {
+                                                current.enabledAlertTypes + type.name
+                                            } else {
+                                                current.enabledAlertTypes - type.name
+                                            }
+                                            current.copy(enabledAlertTypes = nextSet)
+                                        }
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }

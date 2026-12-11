@@ -302,7 +302,9 @@ Deno.serve(async (req) => {
                 const fcmPayload = buildHighPriorityDataFcmPayload({
                     token: tok.fcm_token,
                     eventId: String(ev.event_id),
-                    sig
+                    sig,
+                    eventType: typeof ev.event_type === "string" && ev.event_type ? ev.event_type : "SIGNAL_CONFIRMED",
+                    eventVersion: Number(ev.event_version ?? 1) || 1
                 });
 
                 const fcmRes = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {

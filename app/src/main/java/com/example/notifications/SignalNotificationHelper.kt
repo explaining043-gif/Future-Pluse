@@ -9,69 +9,65 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
-import android.graphics.Typeface
+import android.graphics.Shader
 import android.os.Build
 import android.os.Looper
 import android.util.Log
+import android.view.View
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.model.CloudTradingSignalDto
+import com.example.model.NotificationEventPriority
 import com.example.model.SignalDirection
 import com.example.model.TradeAlertType
 import com.example.model.TradeDirection
 import com.example.model.TradeNotificationEvent
 import com.example.model.TriggeredAlertEvent
-import com.example.ui.components.buildCryptoIconFallbackUrls
-import com.example.ui.components.extractBaseCoinSymbol
+import com.example.model.VerifiedFinalTradeSummary
 import com.example.ui.components.formatPrice
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 object SignalNotificationHelper {
 
     private const val TAG = "SignalNotification"
 
-    const val COLOR_APP_YELLOW: Int = 0xFFF0B90B.toInt()
+    // Authentic FuturePlus Blue Brand Identity (#135BEC -> #0D47CC)
+    const val COLOR_FUTUREPLUS_BLUE: Int = 0xFF135BEC.toInt()
+    const val COLOR_FUTUREPLUS_BLUE_DARK: Int = 0xFF0D47CC.toInt()
+
+    @Deprecated("Use COLOR_FUTUREPLUS_BLUE", ReplaceWith("COLOR_FUTUREPLUS_BLUE"))
+    const val COLOR_APP_YELLOW: Int = COLOR_FUTUREPLUS_BLUE
+
     const val COLOR_BULLISH_GREEN: Int = 0xFF00A86B.toInt()
-    const val COLOR_BEARISH_RED: Int = 0xFFF00018.toInt()
-    const val COLOR_NEUTRAL_GRAY: Int = 0xFF6B7280.toInt()
-    private const val COLOR_BADGE_BG: Int = 0xFF12161C.toInt()
-    private const val COLOR_COIN_DISC_BG: Int = 0xFF1E2329.toInt()
-    private const val COLOR_RING_BORDER: Int = 0xFF2B3139.toInt()
+    const val COLOR_BEARISH_RED: Int = 0xFFE11D48.toInt()
+    const val COLOR_NEUTRAL_GRAY: Int = 0xFF64748B.toInt()
+    const val COLOR_WARNING_AMBER: Int = 0xFFF59E0B.toInt()
     private const val LARGE_ICON_SIZE_PX = 128
 
-    private val FALLBACK_BADGE_COLORS = intArrayOf(
-        0xFFF0B90B.toInt(),
-        0xFF00D2FF.toInt(),
-        0xFF0ECB81.toInt(),
-        0xFF9D7BFF.toInt(),
-        0xFFFF9F43.toInt()
-    )
-
+    // Channels: Preserve legacy IDs + Priority-separated Channels (Phase 8)
     const val CHANNEL_SIGNALS_ID = "futures_trading_signals"
     const val CHANNEL_MONITOR_ID = "futures_live_monitor"
     const val CHANNEL_TRADE_TRACKER_ID = "futures_trade_tracker"
     const val CHANNEL_FCM_PUSH_ID = "futures_fcm_push"
+    const val CHANNEL_PRIORITY_HIGH = "futures_priority_high"
+    const val CHANNEL_PRIORITY_MEDIUM = "futures_priority_medium"
+    const val CHANNEL_PRIORITY_LOW = "futures_priority_low"
     const val MONITOR_NOTIFICATION_ID = 9001
 
+    // Immutable Notification Tap Extras (Phase 6)
     const val EXTRA_NAVIGATE_SYMBOL = "extra_navigate_symbol"
     const val EXTRA_NAVIGATE_TIMEFRAME = "extra_navigate_timeframe"
     const val EXTRA_NAVIGATE_TAB = "extra_navigate_tab"
@@ -79,9 +75,20 @@ object SignalNotificationHelper {
     const val EXTRA_NAVIGATE_SIGNAL_ID = "extra_navigate_signal_id"
     const val EXTRA_OUTBOX_EVENT_ID = "extra_outbox_event_id"
     const val EXTRA_MARKET_CATEGORY = "extra_market_category"
+    const val EXTRA_EXCHANGE = "extra_exchange"
+    const val EXTRA_EVENT_TYPE = "extra_event_type"
+    const val EXTRA_EVENT_VERSION = "extra_event_version"
     const val EXTRA_POSITION_ID = "extra_position_id"
     const val EXTRA_SIDE = "extra_side"
     const val EXTRA_ENTRY_PRICE = "extra_entry_price"
+    const val EXTRA_STOP_LOSS = "extra_stop_loss"
+    const val EXTRA_TP1 = "extra_tp1"
+    const val EXTRA_TP2 = "extra_tp2"
+    const val EXTRA_TP3 = "extra_tp3"
+    const val EXTRA_EXPIRES_AT_MS = "extra_expires_at_ms"
+    const val EXTRA_CANDLE_CONFIRMATION_MS = "extra_candle_confirmation_ms"
+    const val EXTRA_LIFECYCLE_STATUS = "extra_lifecycle_status"
+    const val EXTRA_CONFIDENCE_PCT = "extra_confidence_pct"
 
     enum class NotificationTone(val colorInt: Int) {
         BULLISH(COLOR_BULLISH_GREEN),
@@ -89,18 +96,11 @@ object SignalNotificationHelper {
         NEUTRAL(COLOR_NEUTRAL_GRAY)
     }
 
-    private val rawCoinBitmapCache = ConcurrentHashMap<String, Bitmap>()
     private val largeIconCache = ConcurrentHashMap<NotificationTone, Bitmap>()
+    private val postedDedupeTimestamps = ConcurrentHashMap<String, Long>()
+
     @Volatile
     private var appLogoLargeIconCache: Bitmap? = null
-
-    private val iconHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(1_000, TimeUnit.MILLISECONDS)
-            .readTimeout(1_000, TimeUnit.MILLISECONDS)
-            .callTimeout(1_200, TimeUnit.MILLISECONDS)
-            .build()
-    }
 
     data class FcmPushPayload(
         val title: String,
@@ -132,8 +132,20 @@ object SignalNotificationHelper {
         val aiStatus: String? = null,
         val aiEntryTiming: String? = null,
         val aiTrendMaturity: String? = null,
-        val aiReversalRisk: String? = null
+        val aiReversalRisk: String? = null,
+        val eventType: String? = null,
+        val eventVersion: Int = 1,
+        val exchange: String = "Bybit",
+        val marketCategory: String = "Futures Perpetual",
+        val priority: NotificationEventPriority = NotificationEventPriority.HIGH,
+        val coinImageUrl: String? = null
     ) {
+        fun compositeDedupeKey(): String = computeDedupeKey(
+            entityId = signalId ?: tradeId ?: outboxEventId ?: symbol ?: "GLOBAL",
+            eventType = eventType ?: channelId,
+            eventVersion = eventVersion
+        )
+
         fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
             expiresAtMs != null && expiresAtMs > 0L && nowMillis >= expiresAtMs
 
@@ -153,6 +165,37 @@ object SignalNotificationHelper {
             }
             return true
         }
+    }
+
+    fun computeDedupeKey(
+        entityId: String,
+        eventType: String,
+        eventVersion: Int = 1
+    ): String {
+        val cleanId = entityId.trim().ifBlank { "GLOBAL" }
+        val cleanType = eventType.trim().uppercase(Locale.US).ifBlank { "EVENT" }
+        return "$cleanId:$cleanType:${eventVersion.coerceAtLeast(1)}"
+    }
+
+    internal fun shouldPostDeduplicated(
+        dedupeKey: String,
+        nowMillis: Long = System.currentTimeMillis(),
+        windowMillis: Long = 24L * 60L * 60L * 1000L
+    ): Boolean {
+        val prev = postedDedupeTimestamps[dedupeKey]
+        if (prev != null && (nowMillis - prev) < windowMillis) {
+            return false
+        }
+        if (postedDedupeTimestamps.size > 500) {
+            val cutoff = nowMillis - windowMillis
+            postedDedupeTimestamps.entries.removeIf { it.value < cutoff }
+        }
+        postedDedupeTimestamps[dedupeKey] = nowMillis
+        return true
+    }
+
+    internal fun clearDedupeCacheForTesting() {
+        postedDedupeTimestamps.clear()
     }
 
     fun resolveSignalDirection(rawDirection: String?): SignalDirection {
@@ -188,24 +231,13 @@ object SignalNotificationHelper {
 
     fun resolveToneForTradeEvent(event: TradeNotificationEvent): NotificationTone = when (event.alertType) {
         TradeAlertType.CONNECTION_LOST,
-        TradeAlertType.TRACKING_RESTORED -> NotificationTone.NEUTRAL
+        TradeAlertType.TRACKING_RESTORED,
+        TradeAlertType.CLOUD_SCANNER_STATUS -> NotificationTone.NEUTRAL
         TradeAlertType.REVERSAL_WARNING -> when (event.direction) {
             TradeDirection.LONG -> NotificationTone.BEARISH
             TradeDirection.SHORT -> NotificationTone.BULLISH
         }
-        TradeAlertType.TRADE_ENTRY_CONFIRMED,
-        TradeAlertType.TP1_APPROACHING,
-        TradeAlertType.TP1_HIT,
-        TradeAlertType.TP2_APPROACHING,
-        TradeAlertType.TP2_HIT,
-        TradeAlertType.TP3_APPROACHING,
-        TradeAlertType.TP3_HIT,
-        TradeAlertType.STOP_LOSS_APPROACHING,
-        TradeAlertType.STOP_LOSS_HIT,
-        TradeAlertType.BREAK_EVEN_TRIGGERED,
-        TradeAlertType.TRAILING_SL_UPDATED,
-        TradeAlertType.PROFIT_LOCK_ACTIVATED,
-        TradeAlertType.PARTIAL_EXIT_CONFIRMED -> when (event.direction) {
+        else -> when (event.direction) {
             TradeDirection.LONG -> NotificationTone.BULLISH
             TradeDirection.SHORT -> NotificationTone.BEARISH
         }
@@ -223,191 +255,73 @@ object SignalNotificationHelper {
     fun resolveAccentColorForFcm(payload: FcmPushPayload): Int =
         resolveToneForFcm(payload).colorInt
 
-    suspend fun prefetchCoinIcon(context: Context, symbol: String?) {
-        val cleanSymbol = symbol?.trim().orEmpty()
-        if (cleanSymbol.isBlank()) return
-        val baseCoin = extractBaseCoinSymbol(cleanSymbol)
-        if (baseCoin.isBlank()) return
-        if (rawCoinBitmapCache[baseCoin]?.takeIf { !it.isRecycled } != null) return
-
-        withTimeoutOrNull(2_000L) {
-            withContext(Dispatchers.IO) {
-                fetchAndCacheRawCoinBitmap(context.applicationContext ?: context, cleanSymbol)
-            }
-        }
+    suspend fun prefetchCoinIcon(context: Context, symbol: String?, explicitUrl: String? = null) {
+        FuturesCoinLogoMapper.prefetchCoinIcon(context, symbol, explicitUrl)
     }
 
-    private fun coinCacheFile(context: Context, baseCoin: String): File {
-        val safeName = baseCoin.replace(Regex("[^A-Z0-9_-]"), "_")
-        val dir = File(context.cacheDir, "notif_coin_icons")
-        if (!dir.exists()) dir.mkdirs()
-        return File(dir, "$safeName.png")
-    }
-
-    private fun fetchAndCacheRawCoinBitmap(context: Context, symbol: String): Bitmap? {
-        val baseCoin = extractBaseCoinSymbol(symbol)
-        if (baseCoin.isBlank()) return null
-
-        rawCoinBitmapCache[baseCoin]?.takeIf { !it.isRecycled }?.let { return it }
-
-        val cacheFile = coinCacheFile(context, baseCoin)
-        if (cacheFile.isFile && cacheFile.length() > 0L) {
-            runCatching {
-                BitmapFactory.decodeFile(cacheFile.absolutePath)
-            }.getOrNull()?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let { cached ->
-                rawCoinBitmapCache[baseCoin] = cached
-                return cached
-            }
-        }
-
-        // Never execute network calls synchronously on the Android main thread.
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return null
-        }
-
-        val urls = buildCryptoIconFallbackUrls(symbol)
-        val startedAtMs = System.currentTimeMillis()
-        for (url in urls) {
-            if (System.currentTimeMillis() - startedAtMs >= 1_500L) break
-            val decoded = runCatching {
-                val req = Request.Builder().url(url).build()
-                iconHttpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val bytes = resp.body?.bytes() ?: return@use null
-                    if (bytes.isEmpty()) return@use null
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
-                    if (bmp.width <= 0 || bmp.height <= 0) return@use null
-                    val normalized = if (bmp.width > 256 || bmp.height > 256) {
-                        Bitmap.createScaledBitmap(bmp, 128, 128, true).also {
-                            if (it !== bmp) bmp.recycle()
-                        }
-                    } else {
-                        bmp
-                    }
-                    runCatching { cacheFile.writeBytes(bytes) }
-                    normalized
-                }
-            }.getOrNull()
-            if (decoded != null) {
-                rawCoinBitmapCache[baseCoin] = decoded
-                return decoded
-            }
-        }
-        return null
-    }
-
+    /**
+     * Builds the FuturePlus Blue (#135BEC) + crisp White 4-candlestick app brand badge bitmap
+     * used for system notification left identity / monitor / multi-signal large icon.
+     */
     fun createAppLogoLargeIcon(context: Context): Bitmap? {
         appLogoLargeIconCache?.takeIf { !it.isRecycled }?.let { return it }
         return runCatching {
             val sizePx = LARGE_ICON_SIZE_PX
             val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            bitmap.eraseColor(COLOR_APP_YELLOW)
+            bitmap.eraseColor(Color.TRANSPARENT)
             val canvas = Canvas(bitmap)
+
+            val cornerRadius = sizePx * 0.24f
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_APP_YELLOW
+                shader = LinearGradient(
+                    0f, 0f, sizePx.toFloat(), sizePx.toFloat(),
+                    COLOR_FUTUREPLUS_BLUE,
+                    COLOR_FUTUREPLUS_BLUE_DARK,
+                    Shader.TileMode.CLAMP
+                )
                 style = Paint.Style.FILL
             }
-            canvas.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), bgPaint)
+            canvas.drawRoundRect(
+                RectF(4f, 4f, sizePx - 4f, sizePx - 4f),
+                cornerRadius,
+                cornerRadius,
+                bgPaint
+            )
 
             val foreground = ContextCompat.getDrawable(context, R.drawable.ic_launcher_logo_foreground)?.mutate()
+                ?: ContextCompat.getDrawable(context, R.drawable.ic_notification)?.mutate()
             if (foreground != null) {
-                val inset = 16
+                val inset = (sizePx * 0.16f).toInt()
                 foreground.setBounds(inset, inset, sizePx - inset, sizePx - inset)
+                foreground.colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
                 foreground.draw(canvas)
-            } else {
-                val fallback = ContextCompat.getDrawable(context, R.drawable.ic_notification)?.mutate()
-                if (fallback != null) {
-                    val inset = 22
-                    fallback.setBounds(inset, inset, sizePx - inset, sizePx - inset)
-                    fallback.colorFilter = PorterDuffColorFilter(COLOR_BADGE_BG, PorterDuff.Mode.SRC_IN)
-                    fallback.draw(canvas)
-                }
             }
             appLogoLargeIconCache = bitmap
             bitmap
         }.getOrNull()
     }
 
+    /**
+     * Returns a clean transparent coin logo bitmap WITHOUT any red/green square or circular backdrop.
+     */
     fun createCoinLargeIcon(
         context: Context,
         symbol: String?,
-        tone: NotificationTone
+        tone: NotificationTone = NotificationTone.NEUTRAL,
+        explicitUrl: String? = null
     ): Bitmap? {
         val cleanSymbol = symbol?.trim().orEmpty()
-        val baseCoin = extractBaseCoinSymbol(cleanSymbol)
+        val baseCoin = FuturesCoinLogoMapper.extractBaseCoinSymbol(cleanSymbol)
         if (baseCoin.isBlank()) {
             return createAppLogoLargeIcon(context)
         }
-
-        val rawCoinBitmap = fetchAndCacheRawCoinBitmap(context, cleanSymbol)
         return runCatching {
-            val sizePx = LARGE_ICON_SIZE_PX
-            val center = sizePx / 2f
-            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            // Outer border holds the signal/trade direction tone (Green/Red/Gray)
-            bitmap.eraseColor(tone.colorInt)
-            val canvas = Canvas(bitmap)
-
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_BADGE_BG
-                style = Paint.Style.FILL
-            }
-            canvas.drawCircle(center, center, 52f, bgPaint)
-
-            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_RING_BORDER
-                style = Paint.Style.STROKE
-                strokeWidth = 2f
-            }
-            canvas.drawCircle(center, center, 50f, ringPaint)
-
-            if (rawCoinBitmap != null && !rawCoinBitmap.isRecycled) {
-                val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_COIN_DISC_BG
-                    style = Paint.Style.FILL
-                }
-                canvas.drawCircle(center, center, 46f, discPaint)
-
-                val clipPath = Path().apply {
-                    addCircle(center, center, 45f, Path.Direction.CW)
-                }
-                val saveCount = canvas.save()
-                canvas.clipPath(clipPath)
-                val dest = RectF(19f, 19f, sizePx - 19f, sizePx - 19f)
-                val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                canvas.drawBitmap(rawCoinBitmap, null, dest, imgPaint)
-                canvas.restoreToCount(saveCount)
-            } else {
-                val accent = FALLBACK_BADGE_COLORS[abs(baseCoin.hashCode()) % FALLBACK_BADGE_COLORS.size]
-                val tintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(46, Color.red(accent), Color.green(accent), Color.blue(accent))
-                    style = Paint.Style.FILL
-                }
-                canvas.drawCircle(center, center, 46f, tintBgPaint)
-
-                val tintStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent))
-                    style = Paint.Style.STROKE
-                    strokeWidth = 2.5f
-                }
-                canvas.drawCircle(center, center, 45f, tintStrokePaint)
-
-                val badgeText = baseCoin.take(4)
-                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = accent
-                    textAlign = Paint.Align.CENTER
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    textSize = when {
-                        badgeText.length <= 2 -> 32f
-                        badgeText.length == 3 -> 26f
-                        else -> 20f
-                    }
-                }
-                val fm = textPaint.fontMetrics
-                val textY = center - (fm.ascent + fm.descent) / 2f
-                canvas.drawText(badgeText, center, textY, textPaint)
-            }
-            bitmap
+            FuturesCoinLogoMapper.resolveTransparentCoinBitmapOrNeutralFallback(
+                context = context,
+                symbol = cleanSymbol,
+                sizePx = 96,
+                explicitUrl = explicitUrl
+            )
         }.getOrNull()
     }
 
@@ -416,12 +330,17 @@ object SignalNotificationHelper {
         return runCatching {
             val sizePx = LARGE_ICON_SIZE_PX
             val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            bitmap.eraseColor(tone.colorInt)
+            bitmap.eraseColor(Color.TRANSPARENT)
             val canvas = Canvas(bitmap)
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = tone.colorInt
+                style = Paint.Style.FILL
+            }
+            canvas.drawCircle(sizePx / 2f, sizePx / 2f, sizePx * 0.46f, bgPaint)
 
             val logoDrawable = ContextCompat.getDrawable(context, R.drawable.ic_notification)?.mutate()
             if (logoDrawable != null) {
-                val inset = 22
+                val inset = 24
                 logoDrawable.setBounds(inset, inset, sizePx - inset, sizePx - inset)
                 logoDrawable.colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
                 logoDrawable.draw(canvas)
@@ -435,50 +354,83 @@ object SignalNotificationHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
 
-            val signalsChannel = NotificationChannel(
-                CHANNEL_SIGNALS_ID,
-                context.getString(R.string.channel_signals_name),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = context.getString(R.string.channel_signals_desc)
-                enableVibration(true)
-                enableLights(true)
-            }
-
-            val monitorChannel = NotificationChannel(
-                CHANNEL_MONITOR_ID,
-                context.getString(R.string.channel_monitor_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = context.getString(R.string.channel_monitor_desc)
-                setShowBadge(false)
-            }
-
-            val tradeTrackerChannel = NotificationChannel(
-                CHANNEL_TRADE_TRACKER_ID,
-                context.getString(R.string.channel_trade_tracker_name),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = context.getString(R.string.channel_trade_tracker_desc)
-                enableVibration(true)
-                enableLights(true)
-            }
-
-            val fcmPushChannel = NotificationChannel(
-                CHANNEL_FCM_PUSH_ID,
-                context.getString(R.string.channel_fcm_push_name),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = context.getString(R.string.channel_fcm_push_desc)
-                enableVibration(true)
-                enableLights(true)
-            }
-
-            manager.createNotificationChannel(signalsChannel)
-            manager.createNotificationChannel(monitorChannel)
-            manager.createNotificationChannel(tradeTrackerChannel)
-            manager.createNotificationChannel(fcmPushChannel)
+            val channels = listOf(
+                NotificationChannel(
+                    CHANNEL_SIGNALS_ID,
+                    context.getString(R.string.channel_signals_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = context.getString(R.string.channel_signals_desc)
+                    enableVibration(true)
+                    enableLights(true)
+                    lightColor = COLOR_FUTUREPLUS_BLUE
+                },
+                NotificationChannel(
+                    CHANNEL_MONITOR_ID,
+                    context.getString(R.string.channel_monitor_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = context.getString(R.string.channel_monitor_desc)
+                    setShowBadge(false)
+                },
+                NotificationChannel(
+                    CHANNEL_TRADE_TRACKER_ID,
+                    context.getString(R.string.channel_trade_tracker_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = context.getString(R.string.channel_trade_tracker_desc)
+                    enableVibration(true)
+                    enableLights(true)
+                    lightColor = COLOR_FUTUREPLUS_BLUE
+                },
+                NotificationChannel(
+                    CHANNEL_FCM_PUSH_ID,
+                    context.getString(R.string.channel_fcm_push_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = context.getString(R.string.channel_fcm_push_desc)
+                    enableVibration(true)
+                    enableLights(true)
+                    lightColor = COLOR_FUTUREPLUS_BLUE
+                },
+                NotificationChannel(
+                    CHANNEL_PRIORITY_HIGH,
+                    context.getString(R.string.channel_priority_high_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = context.getString(R.string.channel_priority_high_desc)
+                    enableVibration(true)
+                    enableLights(true)
+                    lightColor = COLOR_FUTUREPLUS_BLUE
+                },
+                NotificationChannel(
+                    CHANNEL_PRIORITY_MEDIUM,
+                    context.getString(R.string.channel_priority_medium_name),
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = context.getString(R.string.channel_priority_medium_desc)
+                    enableVibration(true)
+                },
+                NotificationChannel(
+                    CHANNEL_PRIORITY_LOW,
+                    context.getString(R.string.channel_priority_low_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = context.getString(R.string.channel_priority_low_desc)
+                    setShowBadge(false)
+                }
+            )
+            manager.createNotificationChannels(channels)
         }
+    }
+
+    fun resolveChannelForPriority(
+        priority: NotificationEventPriority,
+        fallbackChannel: String
+    ): String = when (priority) {
+        NotificationEventPriority.HIGH -> fallbackChannel
+        NotificationEventPriority.MEDIUM -> CHANNEL_PRIORITY_MEDIUM
+        NotificationEventPriority.LOW -> CHANNEL_PRIORITY_LOW
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -517,22 +469,39 @@ object SignalNotificationHelper {
                 ?: data["decision"]
             )?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val tradeId = (data["trade_id"] ?: data["tradeId"])?.trim()?.takeIf { it.isNotBlank() }
-        val rawType = (data["channel"] ?: data["type"] ?: data["alert_type"]).orEmpty().trim().uppercase()
+        val eventType = (data["event_type"] ?: data["outbox_event_type"] ?: data["type"] ?: data["alert_type"])
+            ?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val eventVersion = (data["event_version"] ?: data["signal_version"])?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val rawChannelOrType = (data["channel"] ?: data["type"] ?: data["alert_type"]).orEmpty().trim().uppercase()
+
+        val priority = when (data["priority"]?.trim()?.uppercase()) {
+            "LOW" -> NotificationEventPriority.LOW
+            "MEDIUM" -> NotificationEventPriority.MEDIUM
+            "HIGH" -> NotificationEventPriority.HIGH
+            else -> when {
+                rawChannelOrType.contains("APPROACHING") ||
+                    rawChannelOrType.contains("TRAILING") ||
+                    rawChannelOrType.contains("BREAK_EVEN_RECOMMENDED") -> NotificationEventPriority.MEDIUM
+                rawChannelOrType.contains("SCANNER_STATUS") ||
+                    rawChannelOrType.contains("WATCHING") -> NotificationEventPriority.LOW
+                else -> NotificationEventPriority.HIGH
+            }
+        }
 
         val channelId = when {
-            rawType == CHANNEL_TRADE_TRACKER_ID.uppercase() ||
+            rawChannelOrType == CHANNEL_TRADE_TRACKER_ID.uppercase() ||
                 tradeId != null ||
-                rawType.contains("TP1") ||
-                rawType.contains("TP2") ||
-                rawType.contains("TP3") ||
-                rawType.contains("STOP_LOSS") ||
-                rawType.contains("BREAK_EVEN") ||
-                rawType.contains("TRAILING") ||
-                rawType.contains("TRADE_ENTRY") ||
-                rawType.contains("TRADE") -> CHANNEL_TRADE_TRACKER_ID
-            rawType == CHANNEL_SIGNALS_ID.uppercase() ||
-                rawType.contains("SIGNAL") ||
-                rawType.contains("REVERSAL") ||
+                rawChannelOrType.contains("TP1") ||
+                rawChannelOrType.contains("TP2") ||
+                rawChannelOrType.contains("TP3") ||
+                rawChannelOrType.contains("STOP_LOSS") ||
+                rawChannelOrType.contains("BREAK_EVEN") ||
+                rawChannelOrType.contains("TRAILING") ||
+                rawChannelOrType.contains("TRADE_ENTRY") ||
+                rawChannelOrType.contains("TRADE") -> CHANNEL_TRADE_TRACKER_ID
+            rawChannelOrType == CHANNEL_SIGNALS_ID.uppercase() ||
+                rawChannelOrType.contains("SIGNAL") ||
+                rawChannelOrType.contains("REVERSAL") ||
                 directionName != null -> CHANNEL_SIGNALS_ID
             else -> CHANNEL_FCM_PUSH_ID
         }
@@ -571,10 +540,9 @@ object SignalNotificationHelper {
         val title = (data["title"] ?: notificationTitle)?.takeIf { it.isNotBlank() }
             ?: if (symbol != null) {
                 buildString {
-                    append("FuturesPulse: ")
-                    if (dirShort != null) append("$dirShort ")
                     append(symbol)
                     if (!timeframeCode.isNullOrBlank()) append(" ($timeframeCode)")
+                    if (dirShort != null) append(" • $dirShort")
                     if (!aiStatus.isNullOrBlank() && aiStatus.equals("AI APPROVED", ignoreCase = true)) {
                         append(" • AI")
                     }
@@ -634,13 +602,24 @@ object SignalNotificationHelper {
             aiStatus = aiStatus,
             aiEntryTiming = aiEntryTiming,
             aiTrendMaturity = aiTrendMaturity,
-            aiReversalRisk = aiReversalRisk
+            aiReversalRisk = aiReversalRisk,
+            eventType = eventType,
+            eventVersion = eventVersion,
+            exchange = data["exchange"]?.trim()?.takeIf { it.isNotBlank() } ?: "Bybit",
+            marketCategory = data["market_category"]?.trim()?.takeIf { it.isNotBlank() } ?: "Futures Perpetual",
+            priority = priority,
+            coinImageUrl = data["coin_image_url"]?.trim()?.takeIf { it.startsWith("http") }
         )
     }
 
     fun postFcmPushNotification(context: Context, payload: FcmPushPayload): Boolean {
         if (!areNotificationsAllowed(context)) return false
         if (payload.signalId != null && !payload.isTradeEligible()) return false
+        val dedupeKey = payload.compositeDedupeKey()
+        if (!shouldPostDeduplicated(dedupeKey)) {
+            Log.d(TAG, "Deduplicated duplicate FCM notification key=$dedupeKey")
+            return false
+        }
         ensureChannels(context)
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
@@ -651,8 +630,24 @@ object SignalNotificationHelper {
             payload.tradeId?.let { putExtra(EXTRA_NAVIGATE_TRADE_ID, it) }
             payload.signalId?.let { putExtra(EXTRA_NAVIGATE_SIGNAL_ID, it) }
             payload.outboxEventId?.let { putExtra(EXTRA_OUTBOX_EVENT_ID, it) }
+            payload.eventType?.let { putExtra(EXTRA_EVENT_TYPE, it) }
+            putExtra(EXTRA_EVENT_VERSION, payload.eventVersion)
+            putExtra(EXTRA_EXCHANGE, payload.exchange)
+            putExtra(EXTRA_MARKET_CATEGORY, payload.marketCategory)
+            payload.directionName?.let { putExtra(EXTRA_SIDE, it) }
+            payload.triggerPrice?.let { putExtra(EXTRA_ENTRY_PRICE, it) }
+            payload.stopLoss?.let { putExtra(EXTRA_STOP_LOSS, it) }
+            payload.tp1?.let { putExtra(EXTRA_TP1, it) }
+            payload.tp2?.let { putExtra(EXTRA_TP2, it) }
+            payload.tp3?.let { putExtra(EXTRA_TP3, it) }
+            payload.expiresAtMs?.let { putExtra(EXTRA_EXPIRES_AT_MS, it) }
+            payload.candleConfirmationTimeMs?.let { putExtra(EXTRA_CANDLE_CONFIRMATION_MS, it) }
+            payload.confidencePct?.let { putExtra(EXTRA_CONFIDENCE_PCT, it) }
         }
-        val requestCode = ((payload.signalId ?: payload.tradeId ?: payload.symbol ?: payload.title) + payload.channelId).hashCode()
+
+        val groupEntityKey = payload.signalId ?: payload.tradeId ?: payload.symbol ?: payload.title
+        val stableGroupId = "${groupEntityKey}_${payload.channelId}"
+        val requestCode = stableGroupId.hashCode()
         val pendingIntent = PendingIntent.getActivity(
             context,
             requestCode,
@@ -661,42 +656,64 @@ object SignalNotificationHelper {
         )
 
         val tone = resolveToneForFcm(payload)
-        val largeIcon = createCoinLargeIcon(context, payload.symbol, tone)
-
-        val expandedText = buildString {
-            append(payload.body)
-            if (payload.triggerPrice != null || payload.stopLoss != null || payload.tp1 != null) {
-                append("\n")
-                val parts = buildList {
-                    payload.triggerPrice?.let { add("Price ${formatPrice(it)}") }
-                    payload.stopLoss?.let { add("SL ${formatPrice(it)}") }
-                    payload.tp1?.let { add("TP1 ${formatPrice(it)}") }
-                }
-                append(parts.joinToString(" • "))
-            }
+        val badgeLabel = when (tone) {
+            NotificationTone.BULLISH -> "LONG"
+            NotificationTone.BEARISH -> "SHORT"
+            NotificationTone.NEUTRAL -> "INFO"
         }
-
-        val builder = NotificationCompat.Builder(context, payload.channelId)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(COLOR_APP_YELLOW)
-            .setContentTitle(payload.title)
-            .setContentText(payload.body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(expandedText))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-        if (largeIcon != null) {
-            builder.setLargeIcon(largeIcon)
+        val metricLeft = payload.triggerPrice?.let { "Entry ${formatPrice(it)}" }
+        val metricCenter = payload.stopLoss?.let { "SL ${formatPrice(it)}" }
+        val metricRight = payload.tp1?.let { "TP1 ${formatPrice(it)}" }
+        val subtitle = buildString {
+            append(payload.exchange)
+            append(" • ")
+            append(payload.marketCategory)
+            payload.timeframeCode?.let { append(" • $it") }
+            if (payload.eventVersion > 1) append(" • v${payload.eventVersion}")
         }
-        val notification = builder.build()
+        val footer = buildList {
+            payload.confidencePct?.let { add("Score $it/100") }
+            payload.aiStatus?.takeIf { it.isNotBlank() }?.let { add(it) }
+            payload.regime?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }.joinToString(" • ").takeIf { it.isNotBlank() }
 
-        val notifId = (System.currentTimeMillis().toInt() xor requestCode) and 0x7FFFFFFF
+        val notification = buildBrandedTradeNotification(
+            context = context,
+            channelId = payload.channelId,
+            priority = payload.priority,
+            category = NotificationCompat.CATEGORY_MESSAGE,
+            symbol = payload.symbol,
+            explicitCoinUrl = payload.coinImageUrl,
+            tone = tone,
+            title = payload.title,
+            subtitle = subtitle,
+            body = payload.body,
+            badgeLabel = badgeLabel,
+            statusBadge = payload.eventType?.replace('_', ' ')?.take(18),
+            metricLeft = metricLeft,
+            metricCenter = metricCenter,
+            metricRight = metricRight,
+            footer = footer,
+            groupKey = "futureplus_group_$groupEntityKey",
+            pendingIntent = pendingIntent
+        )
+
+        // Deterministic notification ID enables clean in-place updates instead of spamming duplicates
+        val notifId = deterministicNotificationId(groupEntityKey, payload.channelId)
         return notifySafely(context, notifId, notification)
     }
 
     fun postSignalAlert(context: Context, event: TriggeredAlertEvent): Boolean {
         if (!areNotificationsAllowed(context)) return false
+        val dedupeKey = computeDedupeKey(
+            entityId = event.signalId ?: event.id,
+            eventType = event.eventType ?: event.alertCategory.name,
+            eventVersion = event.eventVersion
+        )
+        if (!shouldPostDeduplicated(dedupeKey)) {
+            Log.d(TAG, "Deduplicated duplicate signal alert key=$dedupeKey")
+            return false
+        }
         ensureChannels(context)
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
@@ -705,47 +722,66 @@ object SignalNotificationHelper {
             putExtra(EXTRA_NAVIGATE_TIMEFRAME, event.timeframeCode)
             putExtra(EXTRA_NAVIGATE_TAB, "CHART")
             event.signalId?.let { putExtra(EXTRA_NAVIGATE_SIGNAL_ID, it) }
+            event.outboxEventId?.let { putExtra(EXTRA_OUTBOX_EVENT_ID, it) }
             putExtra(EXTRA_MARKET_CATEGORY, event.marketCategory)
+            putExtra(EXTRA_EXCHANGE, event.exchange)
+            event.eventType?.let { putExtra(EXTRA_EVENT_TYPE, it) }
+            putExtra(EXTRA_EVENT_VERSION, event.eventVersion)
             putExtra(EXTRA_SIDE, event.directionName)
             putExtra(EXTRA_ENTRY_PRICE, event.triggerPrice)
+            putExtra(EXTRA_STOP_LOSS, event.stopLoss)
+            putExtra(EXTRA_TP1, event.takeProfit1)
+            event.takeProfit2?.let { putExtra(EXTRA_TP2, it) }
+            event.takeProfit3?.let { putExtra(EXTRA_TP3, it) }
+            event.expiresAtMillis?.let { putExtra(EXTRA_EXPIRES_AT_MS, it) }
+            putExtra(EXTRA_CANDLE_CONFIRMATION_MS, event.triggeredAtMillis)
+            putExtra(EXTRA_CONFIDENCE_PCT, event.confidencePct)
         }
-        val uniqueKey = "${event.symbol}_${event.marketCategory}_${event.timeframeCode}_${event.signalId ?: event.id}_${event.signalVersion}_${event.alertCategory.name}_${event.directionName}"
+        val groupKey = "${event.symbol}_${event.timeframeCode}_${event.signalId ?: event.id}"
         val pendingIntent = PendingIntent.getActivity(
             context,
-            uniqueKey.hashCode(),
+            groupKey.hashCode(),
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val tone = resolveToneForSignal(event)
-        val largeIcon = createCoinLargeIcon(context, event.symbol, tone)
-
-        val expandedBody = buildString {
-            append(event.message)
-            if (event.triggerPrice > 0.0) {
-                append("\n")
-                append("Entry ${formatPrice(event.triggerPrice)}")
-                if (event.stopLoss > 0.0) append(" • SL ${formatPrice(event.stopLoss)}")
-                if (event.takeProfit1 > 0.0) append(" • TP1 ${formatPrice(event.takeProfit1)}")
-            }
+        val badgeLabel = when (tone) {
+            NotificationTone.BULLISH -> "LONG"
+            NotificationTone.BEARISH -> "SHORT"
+            NotificationTone.NEUTRAL -> "NEUTRAL"
         }
+        val metricLeft = if (event.triggerPrice > 0.0) "Entry ${formatPrice(event.triggerPrice)}" else null
+        val metricCenter = if (event.stopLoss > 0.0) "SL ${formatPrice(event.stopLoss)}" else null
+        val metricRight = if (event.takeProfit1 > 0.0) "TP1 ${formatPrice(event.takeProfit1)}" else null
+        val subtitle = "${event.exchange} • ${event.marketCategory} • ${event.timeframeCode.uppercase(Locale.US)}"
+        val footer = buildList {
+            if (event.confidencePct > 0) add("Confidence ${event.confidencePct}%")
+            event.scoreSummary?.takeIf { it.isNotBlank() }?.let { add(it.take(40)) }
+        }.joinToString(" • ").takeIf { it.isNotBlank() }
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_SIGNALS_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(COLOR_APP_YELLOW)
-            .setContentTitle(event.title)
-            .setContentText(event.message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(expandedBody))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-        if (largeIcon != null) {
-            builder.setLargeIcon(largeIcon)
-        }
-        val notification = builder.build()
+        val notification = buildBrandedTradeNotification(
+            context = context,
+            channelId = CHANNEL_SIGNALS_ID,
+            priority = NotificationEventPriority.HIGH,
+            category = NotificationCompat.CATEGORY_ALARM,
+            symbol = event.symbol,
+            explicitCoinUrl = event.coinImageUrl,
+            tone = tone,
+            title = event.title,
+            subtitle = subtitle,
+            body = event.message,
+            badgeLabel = badgeLabel,
+            statusBadge = event.alertCategory.label.uppercase(Locale.US),
+            metricLeft = metricLeft,
+            metricCenter = metricCenter,
+            metricRight = metricRight,
+            footer = footer,
+            groupKey = "futureplus_signal_${event.symbol}",
+            pendingIntent = pendingIntent
+        )
 
-        val notifId = uniqueKey.hashCode() and 0x7FFFFFFF
+        val notifId = deterministicNotificationId(groupKey, CHANNEL_SIGNALS_ID)
         return notifySafely(context, notifId, notification)
     }
 
@@ -767,6 +803,14 @@ object SignalNotificationHelper {
                 putExtra(EXTRA_NAVIGATE_TAB, "CHART")
                 putExtra(EXTRA_NAVIGATE_SIGNAL_ID, sig.signalId)
                 sig.outboxEventId?.let { putExtra(EXTRA_OUTBOX_EVENT_ID, it) }
+                putExtra(EXTRA_SIDE, sig.direction)
+                putExtra(EXTRA_ENTRY_PRICE, sig.entryPrice)
+                putExtra(EXTRA_STOP_LOSS, sig.stopLoss)
+                putExtra(EXTRA_TP1, sig.tp1)
+                putExtra(EXTRA_TP2, sig.tp2)
+                putExtra(EXTRA_TP3, sig.tp3)
+                if (sig.expiresAtMs > 0L) putExtra(EXTRA_EXPIRES_AT_MS, sig.expiresAtMs)
+                if (sig.candleConfirmationTimeMs > 0L) putExtra(EXTRA_CANDLE_CONFIRMATION_MS, sig.candleConfirmationTimeMs)
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,
@@ -775,20 +819,29 @@ object SignalNotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val tone = resolveToneForDirection(dir)
-            val largeIcon = createCoinLargeIcon(context, sig.symbol, tone)
-            val title = "Synced Cloud Signal: $dirShort ${sig.symbol} (${sig.entryTimeframe})"
+            val title = "Synced Cloud Signal: ${sig.symbol} (${sig.entryTimeframe})"
             val body = "Entry ${formatPrice(sig.entryPrice)} • Score ${sig.confidenceScore}/100 • TP1 ${formatPrice(sig.tp1)} • SL ${formatPrice(sig.stopLoss)}"
-            val builder = NotificationCompat.Builder(context, CHANNEL_FCM_PUSH_ID)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setColor(COLOR_APP_YELLOW)
-                .setContentTitle(title)
-                .setContentText(body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setAutoCancel(true)
-                .setContentIntent(pendingIntent)
-            if (largeIcon != null) builder.setLargeIcon(largeIcon)
-            return notifySafely(context, ("missed_single_${sig.signalId}").hashCode() and 0x7FFFFFFF, builder.build())
+            val notification = buildBrandedTradeNotification(
+                context = context,
+                channelId = CHANNEL_FCM_PUSH_ID,
+                priority = NotificationEventPriority.MEDIUM,
+                category = NotificationCompat.CATEGORY_STATUS,
+                symbol = sig.symbol,
+                explicitCoinUrl = null,
+                tone = tone,
+                title = title,
+                subtitle = "Cloud MTF Recovery • ${sig.entryTimeframe}",
+                body = body,
+                badgeLabel = dirShort,
+                statusBadge = "SYNCED",
+                metricLeft = "Entry ${formatPrice(sig.entryPrice)}",
+                metricCenter = "SL ${formatPrice(sig.stopLoss)}",
+                metricRight = "TP1 ${formatPrice(sig.tp1)}",
+                footer = "Score ${sig.confidenceScore}/100",
+                groupKey = "futureplus_signal_${sig.symbol}",
+                pendingIntent = pendingIntent
+            )
+            return notifySafely(context, deterministicNotificationId(sig.signalId, "MISSED_SINGLE"), notification)
         }
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
@@ -815,12 +868,12 @@ object SignalNotificationHelper {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_FCM_PUSH_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setColor(COLOR_APP_YELLOW)
+            .setColor(COLOR_FUTUREPLUS_BLUE)
             .setContentTitle("${signals.size} Missed Cloud Signals Synced")
             .setContentText("Tap to inspect synced canonical signals & levels")
             .setStyle(inbox)
             .setNumber(signals.size)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
         createAppLogoLargeIcon(context)?.let { builder.setLargeIcon(it) }
@@ -832,6 +885,19 @@ object SignalNotificationHelper {
         event: TradeNotificationEvent
     ): Boolean {
         if (!areNotificationsAllowed(context)) return false
+        event.finalSummary?.let { summary ->
+            return postVerifiedFinalTradeSummary(context, summary)
+        }
+
+        val dedupeKey = computeDedupeKey(
+            entityId = event.tradeId,
+            eventType = event.alertType.name,
+            eventVersion = event.eventVersion
+        )
+        if (!shouldPostDeduplicated(dedupeKey)) {
+            Log.d(TAG, "Deduplicated duplicate trade alert key=$dedupeKey")
+            return false
+        }
         ensureChannels(context)
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
@@ -842,6 +908,10 @@ object SignalNotificationHelper {
             putExtra(EXTRA_POSITION_ID, event.tradeId)
             putExtra(EXTRA_SIDE, event.direction.name)
             putExtra(EXTRA_ENTRY_PRICE, event.triggerPrice)
+            putExtra(EXTRA_STOP_LOSS, event.stopLoss)
+            putExtra(EXTRA_TP1, event.tp1)
+            putExtra(EXTRA_EVENT_TYPE, event.alertType.name)
+            putExtra(EXTRA_EVENT_VERSION, event.eventVersion)
             putExtra(EXTRA_MARKET_CATEGORY, "Futures Perpetual")
             putExtra(EXTRA_NAVIGATE_TAB, "TRADES")
         }
@@ -854,33 +924,258 @@ object SignalNotificationHelper {
         )
 
         val tone = resolveToneForTradeEvent(event)
-        val largeIcon = createCoinLargeIcon(context, event.symbol, tone)
+        val badgeLabel = when {
+            event.alertType == TradeAlertType.CONNECTION_LOST -> "FEED LOST"
+            event.alertType == TradeAlertType.TRACKING_RESTORED -> "RESTORED"
+            event.alertType == TradeAlertType.CLOUD_SCANNER_STATUS -> "SCANNER"
+            event.direction == TradeDirection.LONG -> "LONG"
+            else -> "SHORT"
+        }
+        val metricLeft = if (event.triggerPrice > 0.0) "Price ${formatPrice(event.triggerPrice)}" else null
+        val metricCenter = if (event.stopLoss > 0.0) "SL ${formatPrice(event.stopLoss)}" else null
+        val metricRight = if (event.tp1 > 0.0) "TP1 ${formatPrice(event.tp1)}" else null
+        val footer = buildList {
+            event.priceSource?.let { add("Source: ${it.label}") }
+            if (event.isEstimatedPnl) add("Tracking Only (Estimated)")
+        }.joinToString(" • ").takeIf { it.isNotBlank() }
 
-        val expandedBody = buildString {
-            append(event.message)
-            event.priceSource?.let { append(" • Source: ${it.label}") }
-            if (event.isEstimatedPnl) {
-                append(" • Tracking Only (Estimated)")
+        val targetChannel = resolveChannelForPriority(event.priority, CHANNEL_TRADE_TRACKER_ID)
+        val notification = buildBrandedTradeNotification(
+            context = context,
+            channelId = targetChannel,
+            priority = event.priority,
+            category = NotificationCompat.CATEGORY_ALARM,
+            symbol = event.symbol,
+            explicitCoinUrl = null,
+            tone = tone,
+            title = event.title,
+            subtitle = "Bybit Linear • ${event.timeframeCode.uppercase(Locale.US)} • ${event.alertType.label}",
+            body = event.message,
+            badgeLabel = badgeLabel,
+            statusBadge = event.alertType.label.uppercase(Locale.US).take(18),
+            metricLeft = metricLeft,
+            metricCenter = metricCenter,
+            metricRight = metricRight,
+            footer = footer,
+            groupKey = "futureplus_trade_${event.tradeId}",
+            pendingIntent = pendingIntent
+        )
+
+        val notifId = deterministicNotificationId(uniqueKey, targetChannel)
+        return notifySafely(context, notifId, notification)
+    }
+
+    /**
+     * Posts a Verified Final Trade Summary ONLY after verified closed/zero-remaining quantity state.
+     * Never misreports unrealized estimates as realized PnL.
+     */
+    fun postVerifiedFinalTradeSummary(
+        context: Context,
+        summary: VerifiedFinalTradeSummary
+    ): Boolean {
+        if (!areNotificationsAllowed(context)) return false
+        val dedupeKey = computeDedupeKey(summary.tradeId, TradeAlertType.FINAL_TRADE_SUMMARY.name, 1)
+        if (!shouldPostDeduplicated(dedupeKey)) {
+            return false
+        }
+        ensureChannels(context)
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_NAVIGATE_SYMBOL, summary.symbol)
+            putExtra(EXTRA_NAVIGATE_TIMEFRAME, summary.timeframeCode)
+            putExtra(EXTRA_NAVIGATE_TRADE_ID, summary.tradeId)
+            summary.signalId?.let { putExtra(EXTRA_NAVIGATE_SIGNAL_ID, it) }
+            putExtra(EXTRA_SIDE, summary.direction.name)
+            putExtra(EXTRA_EVENT_TYPE, TradeAlertType.FINAL_TRADE_SUMMARY.name)
+            putExtra(EXTRA_NAVIGATE_TAB, "TRADES")
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            ("summary_${summary.tradeId}").hashCode(),
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val tone = if (summary.direction == TradeDirection.LONG) NotificationTone.BULLISH else NotificationTone.BEARISH
+        val netText = formatSignedUsd(summary.netRealizedPnlUsd)
+        val roiText = formatSignedPct(summary.roiPct)
+        val durationText = formatDuration(summary.durationMillis)
+        val title = "${summary.symbol} Closed • Net $netText ($roiText)"
+        val body = "Entry ${formatPrice(summary.entryPrice)} → Avg Exit ${formatPrice(summary.averageExitPrice)} • Exit: ${summary.exitReason}"
+        val footer = "Gross ${formatSignedUsd(summary.grossPnlUsd)} • Fees -${formatUsd(abs(summary.feesUsd))} • Funding ${formatSignedUsd(-summary.fundingUsd)} • ${summary.finalStatus}"
+
+        val notification = buildBrandedTradeNotification(
+            context = context,
+            channelId = CHANNEL_TRADE_TRACKER_ID,
+            priority = NotificationEventPriority.HIGH,
+            category = NotificationCompat.CATEGORY_STATUS,
+            symbol = summary.symbol,
+            explicitCoinUrl = null,
+            tone = tone,
+            title = title,
+            subtitle = "${if (summary.isExchangeVerified) "Bybit Verified Close" else "Closed Summary"} • ${summary.leverage}x • ${summary.timeframeCode.uppercase(Locale.US)}",
+            body = body,
+            badgeLabel = summary.direction.label,
+            statusBadge = summary.finalStatus,
+            metricLeft = "Net $netText",
+            metricCenter = "ROI $roiText",
+            metricRight = durationText,
+            footer = footer,
+            groupKey = "futureplus_trade_${summary.tradeId}",
+            pendingIntent = pendingIntent
+        )
+
+        val notifId = deterministicNotificationId(summary.tradeId, TradeAlertType.FINAL_TRADE_SUMMARY.name)
+        return notifySafely(context, notifId, notification)
+    }
+
+    internal fun buildBrandedTradeNotification(
+        context: Context,
+        channelId: String,
+        priority: NotificationEventPriority,
+        category: String,
+        symbol: String?,
+        explicitCoinUrl: String?,
+        tone: NotificationTone,
+        title: String,
+        subtitle: String?,
+        body: String,
+        badgeLabel: String,
+        statusBadge: String?,
+        metricLeft: String?,
+        metricCenter: String?,
+        metricRight: String?,
+        footer: String?,
+        groupKey: String?,
+        pendingIntent: PendingIntent
+    ): Notification {
+        val compatPriority = when (priority) {
+            NotificationEventPriority.HIGH -> NotificationCompat.PRIORITY_HIGH
+            NotificationEventPriority.MEDIUM -> NotificationCompat.PRIORITY_DEFAULT
+            NotificationEventPriority.LOW -> NotificationCompat.PRIORITY_LOW
+        }
+        val coinBitmap = if (!symbol.isNullOrBlank()) {
+            createCoinLargeIcon(context, symbol, tone, explicitCoinUrl)
+        } else {
+            null
+        }
+        val appLogo = createAppLogoLargeIcon(context)
+
+        val expandedFallback = buildString {
+            append(body)
+            val metrics = listOfNotNull(metricLeft, metricCenter, metricRight).joinToString(" • ")
+            if (metrics.isNotBlank()) {
+                append("\n")
+                append(metrics)
+            }
+            if (!footer.isNullOrBlank()) {
+                append("\n")
+                append(footer)
             }
         }
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_TRADE_TRACKER_ID)
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification)
-            .setColor(COLOR_APP_YELLOW)
-            .setContentTitle(event.title)
-            .setContentText(event.message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(expandedBody))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setColor(COLOR_FUTUREPLUS_BLUE)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setPriority(compatPriority)
+            .setCategory(category)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-        if (largeIcon != null) {
-            builder.setLargeIcon(largeIcon)
-        }
-        val notification = builder.build()
 
-        val notifId = uniqueKey.hashCode() and 0x7FFFFFFF
-        return notifySafely(context, notifId, notification)
+        if (!groupKey.isNullOrBlank()) {
+            builder.setGroup(groupKey)
+        }
+        if (appLogo != null) {
+            builder.setLargeIcon(appLogo)
+        } else if (coinBitmap != null) {
+            builder.setLargeIcon(coinBitmap)
+        }
+
+        val customViewsApplied = runCatching {
+            val badgeDrawableRes = when {
+                badgeLabel == "LONG" -> R.drawable.bg_notif_badge_long
+                badgeLabel == "SHORT" -> R.drawable.bg_notif_badge_short
+                badgeLabel.contains("WARN", ignoreCase = true) ||
+                    badgeLabel.contains("RISK", ignoreCase = true) ||
+                    badgeLabel.contains("LOST", ignoreCase = true) -> R.drawable.bg_notif_badge_warning
+                else -> R.drawable.bg_notif_badge_neutral
+            }
+
+            val collapsed = RemoteViews(context.packageName, R.layout.notification_trade_collapsed).apply {
+                if (coinBitmap != null) {
+                    setViewVisibility(R.id.notif_coin_icon, View.VISIBLE)
+                    setImageViewBitmap(R.id.notif_coin_icon, coinBitmap)
+                } else {
+                    setViewVisibility(R.id.notif_coin_icon, View.GONE)
+                }
+                setTextViewText(R.id.notif_title, title)
+                setTextViewText(R.id.notif_direction_badge, badgeLabel)
+                setInt(R.id.notif_direction_badge, "setBackgroundResource", badgeDrawableRes)
+                setTextViewText(R.id.notif_body, body)
+            }
+
+            val expanded = RemoteViews(context.packageName, R.layout.notification_trade_expanded).apply {
+                if (coinBitmap != null) {
+                    setViewVisibility(R.id.notif_coin_icon, View.VISIBLE)
+                    setImageViewBitmap(R.id.notif_coin_icon, coinBitmap)
+                } else {
+                    setViewVisibility(R.id.notif_coin_icon, View.GONE)
+                }
+                setTextViewText(R.id.notif_title, title)
+                setTextViewText(R.id.notif_direction_badge, badgeLabel)
+                setInt(R.id.notif_direction_badge, "setBackgroundResource", badgeDrawableRes)
+
+                if (!statusBadge.isNullOrBlank()) {
+                    setViewVisibility(R.id.notif_status_badge, View.VISIBLE)
+                    setTextViewText(R.id.notif_status_badge, statusBadge)
+                } else {
+                    setViewVisibility(R.id.notif_status_badge, View.GONE)
+                }
+
+                if (!subtitle.isNullOrBlank()) {
+                    setViewVisibility(R.id.notif_subtitle, View.VISIBLE)
+                    setTextViewText(R.id.notif_subtitle, subtitle)
+                } else {
+                    setViewVisibility(R.id.notif_subtitle, View.GONE)
+                }
+
+                setTextViewText(R.id.notif_body, body)
+
+                val hasMetrics = !metricLeft.isNullOrBlank() || !metricCenter.isNullOrBlank() || !metricRight.isNullOrBlank()
+                if (hasMetrics) {
+                    setViewVisibility(R.id.notif_divider, View.VISIBLE)
+                    setViewVisibility(R.id.notif_metrics_row, View.VISIBLE)
+                    setTextViewText(R.id.notif_metric_left, metricLeft.orEmpty())
+                    setTextViewText(R.id.notif_metric_center, metricCenter.orEmpty())
+                    setTextViewText(R.id.notif_metric_right, metricRight.orEmpty())
+                } else {
+                    setViewVisibility(R.id.notif_divider, View.GONE)
+                    setViewVisibility(R.id.notif_metrics_row, View.GONE)
+                }
+
+                if (!footer.isNullOrBlank()) {
+                    setViewVisibility(R.id.notif_footer, View.VISIBLE)
+                    setTextViewText(R.id.notif_footer, footer)
+                } else {
+                    setViewVisibility(R.id.notif_footer, View.GONE)
+                }
+            }
+
+            builder
+                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                .setCustomContentView(collapsed)
+                .setCustomBigContentView(expanded)
+            true
+        }.getOrDefault(false)
+
+        if (!customViewsApplied) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(expandedFallback))
+        }
+
+        return builder.build()
     }
 
     fun buildMonitorNotification(
@@ -913,7 +1208,7 @@ object SignalNotificationHelper {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_MONITOR_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setColor(COLOR_APP_YELLOW)
+            .setColor(COLOR_FUTUREPLUS_BLUE)
             .setContentTitle(titleText)
             .setContentText(statusText)
             .setOngoing(true)
@@ -925,6 +1220,32 @@ object SignalNotificationHelper {
             builder.setLargeIcon(it)
         }
         return builder.build()
+    }
+
+    fun deterministicNotificationId(entityKey: String, categoryKey: String): Int {
+        val raw = "${entityKey.trim()}:${categoryKey.trim()}".hashCode() and 0x7FFFFFFF
+        return if (raw == MONITOR_NOTIFICATION_ID || raw == 880200) raw + 17 else raw.coerceAtLeast(100)
+    }
+
+    private fun formatSignedUsd(usd: Double): String =
+        "${if (usd >= 0.0) "+" else "-"}$${String.format(Locale.US, "%,.2f", abs(usd))}"
+
+    private fun formatUsd(usd: Double): String =
+        "$${String.format(Locale.US, "%,.2f", abs(usd))}"
+
+    private fun formatSignedPct(pct: Double): String =
+        "${if (pct >= 0.0) "+" else ""}${String.format(Locale.US, "%.2f", pct)}%"
+
+    internal fun formatDuration(durationMillis: Long): String {
+        val totalMinutes = (durationMillis / 60_000L).coerceAtLeast(0L)
+        val days = totalMinutes / (24L * 60L)
+        val hours = (totalMinutes % (24L * 60L)) / 60L
+        val mins = totalMinutes % 60L
+        return when {
+            days > 0L -> "${days}d ${hours}h"
+            hours > 0L -> "${hours}h ${mins}m"
+            else -> "${mins.coerceAtLeast(1L)}m"
+        }
     }
 
     private fun notifySafely(context: Context, id: Int, notification: Notification): Boolean {

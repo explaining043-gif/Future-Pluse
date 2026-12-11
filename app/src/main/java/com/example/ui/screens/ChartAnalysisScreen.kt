@@ -183,16 +183,20 @@ fun ChartAnalysisScreen(
 ) {
     var showPairPicker by remember { mutableStateOf(false) }
     val matchingCloudSignal = remember(cloudSignals, selectedCloudSignalId, config.selectedSymbol, config.timeframe) {
-        selectedCloudSignalId?.let { id ->
-            cloudSignals.firstOrNull { it.signalId == id }
-        }?.takeIf { it.symbol.equals(config.selectedSymbol, ignoreCase = true) }
-            ?: cloudSignals.firstOrNull {
+        if (!selectedCloudSignalId.isNullOrBlank()) {
+            cloudSignals.firstOrNull { it.signalId == selectedCloudSignalId }
+        } else {
+            cloudSignals.firstOrNull {
+                it.symbol.equals(config.selectedSymbol, ignoreCase = true) &&
+                    it.entryTimeframe.equals(config.timeframe.code, ignoreCase = true) &&
+                    it.isLiveActive()
+            } ?: cloudSignals.firstOrNull {
                 it.symbol.equals(config.selectedSymbol, ignoreCase = true) &&
                     it.entryTimeframe.equals(config.timeframe.code, ignoreCase = true)
-            }
-            ?: cloudSignals.firstOrNull {
+            } ?: cloudSignals.firstOrNull {
                 it.symbol.equals(config.selectedSymbol, ignoreCase = true)
             }
+        }
     }
 
     val pulseTransition = rememberInfiniteTransition(label = "botPulse")
@@ -1177,12 +1181,19 @@ private fun CanonicalCloudSignalCard(
     signal: CloudTradingSignalDto,
     isOfflineFallback: Boolean
 ) {
-    val expired = signal.isExpired()
+    val statusLabel = signal.resolvedLifecycleLabel()
     val isLong = signal.direction.contains("LONG", ignoreCase = true)
     val dirColor = if (isLong) BullEmerald else BearCrimson
-    val statusColor = if (expired) BinanceGold else BullEmerald
-    val statusLabel = if (expired) "EXPIRED" else "ACTIVE"
-    val borderColor = if (expired) BinanceGold.copy(alpha = 0.45f) else InfoCyan.copy(alpha = 0.45f)
+    val statusColor = when (statusLabel) {
+        "ACTIVE", "TP1 HIT", "TP2 HIT", "TP3 HIT" -> BullEmerald
+        "STOPPED", "INVALIDATED", "CANCELLED" -> BearCrimson
+        else -> BinanceGold
+    }
+    val borderColor = when (statusLabel) {
+        "ACTIVE", "TP1 HIT", "TP2 HIT", "TP3 HIT" -> InfoCyan.copy(alpha = 0.45f)
+        "STOPPED", "INVALIDATED", "CANCELLED" -> BearCrimson.copy(alpha = 0.45f)
+        else -> BinanceGold.copy(alpha = 0.45f)
+    }
 
     Surface(
         color = TerminalSurface,
@@ -1431,7 +1442,7 @@ private fun CanonicalCloudSignalCard(
                     }
                     if (signal.expiresAtMs > 0L) {
                         if (isNotEmpty()) append(" • ")
-                        append(if (expired) "Expired ${formatClockTime(signal.expiresAtMs)}" else "Valid until ${formatClockTime(signal.expiresAtMs)}")
+                        append(if (statusLabel == "EXPIRED") "Expired ${formatClockTime(signal.expiresAtMs)}" else "Valid until ${formatClockTime(signal.expiresAtMs)}")
                     }
                 }
                 Text(

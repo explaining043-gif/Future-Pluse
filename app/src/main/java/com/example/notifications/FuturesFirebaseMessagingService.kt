@@ -67,31 +67,46 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
         // synchronously so Android does not kill the service before completion.
         runBlocking(Dispatchers.IO) {
             val prefsStore = BotPreferencesStore(applicationContext)
+            val tradesStore = com.example.data.TrackedTradesStore(applicationContext)
             val cloudRepo = CloudScannerRepository(applicationContext)
             val sigId = payload.signalId
+            val compositeKey = payload.compositeDedupeKey()
 
             withTimeoutOrNull(5_500L) {
+                val tradeNotifPrefs = runCatching { tradesStore.getNotificationPreferencesSnapshot() }.getOrNull()
+                val categoryAllowed = tradeNotifPrefs == null || isPayloadCategoryEnabled(payload, tradeNotifPrefs)
                 val notifiedIds = runCatching {
                     prefsStore.getNotifiedSignalIdsSnapshot()
                 }.getOrDefault(emptySet())
-                val alreadyNotified = !sigId.isNullOrBlank() && sigId in notifiedIds
+                val notifiedEventKeys = runCatching {
+                    prefsStore.getNotifiedEventKeysSnapshot()
+                }.getOrDefault(emptySet())
+                val alreadyNotified = compositeKey in notifiedEventKeys ||
+                    (!sigId.isNullOrBlank() && payload.eventVersion <= 1 && (payload.eventType == null || payload.eventType == "SIGNAL_CONFIRMED" || payload.eventType == "SIGNAL_ALERT") && sigId in notifiedIds)
 
-                if (tradeEligible && !alreadyNotified) {
+                if (tradeEligible && categoryAllowed && !alreadyNotified) {
+                    payload.symbol?.let { sym ->
+                        runCatching { SignalNotificationHelper.prefetchCoinIcon(applicationContext, sym, payload.coinImageUrl) }
+                    }
                     val posted = SignalNotificationHelper.postFcmPushNotification(applicationContext, payload)
-                    if (posted && !sigId.isNullOrBlank()) {
-                        runCatching { prefsStore.markSignalsNotified(listOf(sigId)) }
+                    if (posted) {
+                        runCatching { prefsStore.markSignalEventsNotified(listOf(compositeKey)) }
+                        if (!sigId.isNullOrBlank() && payload.eventVersion <= 1) {
+                            runCatching { prefsStore.markSignalsNotified(listOf(sigId)) }
+                        }
                     }
                 } else {
                     Log.d(
                         TAG,
-                        "Skipped FCM notification for signalId=$sigId eligible=$tradeEligible alreadyNotified=$alreadyNotified"
+                        "Skipped FCM notification for signalId=$sigId key=$compositeKey eligible=$tradeEligible categoryAllowed=$categoryAllowed alreadyNotified=$alreadyNotified"
                     )
                 }
 
                 if ((payload.symbol != null || message.data.isNotEmpty() || message.notification != null) && tradeEligible) {
                     val direction = SignalNotificationHelper.resolveSignalDirection(payload.directionName)
                     val event = TriggeredAlertEvent(
-                        id = sigId?.let { "cloud_$it" } ?: message.messageId ?: UUID.randomUUID().toString(),
+                        id = sigId?.let { "cloud_${it}_${payload.eventType ?: "SIGNAL"}_v${payload.eventVersion}" }
+                            ?: message.messageId ?: UUID.randomUUID().toString(),
                         symbol = payload.symbol ?: "MARKET",
                         timeframeCode = payload.timeframeCode ?: "15m",
                         title = payload.title,
@@ -111,7 +126,12 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
                         signalReason = payload.signalReason,
                         invalidationCondition = payload.invalidationCondition,
                         scoreSummary = payload.scoreSummary,
-                        expiresAtMillis = payload.expiresAtMs
+                        expiresAtMillis = payload.expiresAtMs,
+                        marketCategory = payload.marketCategory,
+                        eventType = payload.eventType ?: "SIGNAL_CONFIRMED",
+                        eventVersion = payload.eventVersion,
+                        exchange = payload.exchange,
+                        coinImageUrl = payload.coinImageUrl
                     )
                     runCatching { prefsStore.appendTriggeredAlerts(listOf(event)) }
 
@@ -160,9 +180,11 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
                             aiFinalDecision = payload.aiDecision,
                             candleConfirmationTimeMs = payload.candleConfirmationTimeMs ?: nowMs,
                             expiresAtMs = payload.expiresAtMs ?: (nowMs + 3_600_000L),
+                            lifecycleStatus = message.data["lifecycle_status"]?.takeIf { it.isNotBlank() } ?: "CONFIRMED",
                             createdAt = FcmTokenRepository.formatIso8601Utc(nowMs),
                             outboxEventId = payload.outboxEventId,
-                            outboxStatus = "DELIVERED"
+                            outboxStatus = "DELIVERED",
+                            outboxEventType = payload.eventType
                         )
                         runCatching { prefsStore.mergeAndSaveCloudSignalsCache(listOf(canonicalDto)) }
                     }
@@ -180,6 +202,35 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
                 }
             }
         }
+    }
+
+    private fun isPayloadCategoryEnabled(
+        payload: SignalNotificationHelper.FcmPushPayload,
+        prefs: com.example.model.TradeNotificationPreferences
+    ): Boolean {
+        val raw = (payload.eventType ?: payload.channelId).uppercase(java.util.Locale.US)
+        val cat = when {
+            raw.contains("FINAL_TRADE_SUMMARY") || raw.contains("POSITION_CLOSED") ->
+                com.example.model.NotificationPreferenceCategory.FINAL_TRADE_SUMMARIES
+            raw.contains("STOP_LOSS") || raw.contains("LIQUIDATION") || raw.contains("HIGH_VOLATILITY") || raw.contains("CONNECTION_LOST") ->
+                com.example.model.NotificationPreferenceCategory.STOP_LOSS_RISK_EVENTS
+            raw.contains("REVERSAL") ->
+                com.example.model.NotificationPreferenceCategory.REVERSAL_WARNINGS
+            raw.contains("BREAK_EVEN") ->
+                com.example.model.NotificationPreferenceCategory.BREAK_EVEN_UPDATES
+            raw.contains("PROFIT_LOCK") || raw.contains("RUNNER") ->
+                com.example.model.NotificationPreferenceCategory.PROFIT_LOCK_UPDATES
+            raw.contains("TRAILING") || raw.contains("PROFIT_PROTECTED") ->
+                com.example.model.NotificationPreferenceCategory.TRAILING_STOP_UPDATES
+            raw.contains("TP1") || raw.contains("TP2") || raw.contains("TP3") || raw.contains("PARTIAL") || raw.contains("POSITION_REDUCED") ->
+                com.example.model.NotificationPreferenceCategory.TAKE_PROFIT_EVENTS
+            raw.contains("ENTRY") || raw.contains("SCALED_IN") ->
+                com.example.model.NotificationPreferenceCategory.ENTRY_EVENTS
+            raw.contains("SCANNER_STATUS") || raw.contains("RESTORED") ->
+                com.example.model.NotificationPreferenceCategory.CLOUD_SCANNER_STATUS
+            else -> com.example.model.NotificationPreferenceCategory.SIGNAL_CONFIRMATIONS
+        }
+        return prefs.isCategoryEnabled(cat)
     }
 
     override fun onDestroy() {

@@ -48,8 +48,16 @@ class CloudSignalSyncWorker(
         val nowMs = System.currentTimeMillis()
         val prefsStore = BotPreferencesStore(applicationContext)
         val alreadyNotified = prefsStore.getNotifiedSignalIdsSnapshot(nowMs)
+        val alreadyNotifiedEvents = prefsStore.getNotifiedEventKeysSnapshot(nowMs)
         val eligibleToNotify = outcome.newlySyncedSignals.filter { sig ->
-            sig.isTradeNotificationEligible(nowMs) && sig.signalId !in alreadyNotified
+            val compositeKey = SignalNotificationHelper.computeDedupeKey(
+                entityId = sig.signalId,
+                eventType = sig.outboxEventType ?: "SIGNAL_CONFIRMED",
+                eventVersion = 1
+            )
+            sig.isTradeNotificationEligible(nowMs) &&
+                sig.signalId !in alreadyNotified &&
+                compositeKey !in alreadyNotifiedEvents
         }
 
         if (eligibleToNotify.isNotEmpty() && SignalNotificationHelper.areNotificationsAllowed(applicationContext)) {
@@ -62,6 +70,16 @@ class CloudSignalSyncWorker(
             )
             if (posted) {
                 prefsStore.markSignalsNotified(eligibleToNotify.map { it.signalId }, nowMs)
+                prefsStore.markSignalEventsNotified(
+                    eligibleToNotify.map { sig ->
+                        SignalNotificationHelper.computeDedupeKey(
+                            entityId = sig.signalId,
+                            eventType = sig.outboxEventType ?: "SIGNAL_CONFIRMED",
+                            eventVersion = 1
+                        )
+                    },
+                    nowMs
+                )
             }
         }
 

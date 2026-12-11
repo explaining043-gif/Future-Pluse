@@ -199,6 +199,24 @@ data class CloudTradingSignalDto(
         return state.isLiveActive
     }
 
+    fun resolvedLifecycleLabel(nowMillis: Long = System.currentTimeMillis()): String {
+        val state = parsedLifecycleState()
+        return when (state) {
+            HighAccuracySignalState.CONFIRMED ->
+                if (expiresAtMs > 0L && nowMillis >= expiresAtMs) "EXPIRED" else "ACTIVE"
+            HighAccuracySignalState.WARNING ->
+                if (expiresAtMs > 0L && nowMillis >= expiresAtMs) "EXPIRED" else "WARNING"
+            HighAccuracySignalState.TP1_HIT -> "TP1 HIT"
+            HighAccuracySignalState.TP2_HIT -> "TP2 HIT"
+            HighAccuracySignalState.TP3_HIT -> "TP3 HIT"
+            HighAccuracySignalState.STOPPED -> "STOPPED"
+            HighAccuracySignalState.INVALIDATED -> "INVALIDATED"
+            HighAccuracySignalState.EXPIRED -> "EXPIRED"
+            HighAccuracySignalState.CANCELLED -> "CANCELLED"
+            HighAccuracySignalState.PENDING -> "PENDING"
+        }
+    }
+
     fun resolvedAiDisplayStatus(): String =
         institutionalAiSummary?.aiDisplayStatus
             ?: aiDecisionStatus
@@ -261,7 +279,10 @@ data class CloudTradingSignalDto(
             scoreSummary = scoreSummary,
             timeframeSummaryText = timeframeSummary?.summary,
             expiresAtMillis = expiresAtMs.takeIf { it > 0L },
-            isMissedSync = isMissedSync
+            isMissedSync = isMissedSync,
+            eventType = outboxEventType ?: "SIGNAL_CONFIRMED",
+            eventVersion = 1,
+            exchange = "Bybit"
         )
     }
 }

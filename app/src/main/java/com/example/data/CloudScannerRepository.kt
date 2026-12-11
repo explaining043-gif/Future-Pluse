@@ -256,8 +256,16 @@ class CloudScannerRepository(
         // Identify genuinely missed / newly synced tradeable signals not yet in local store or notified
         val nowMs = System.currentTimeMillis()
         val notifiedIds = prefsStore.getNotifiedSignalIdsSnapshot(nowMs)
+        val notifiedEventKeys = prefsStore.getNotifiedEventKeysSnapshot(nowMs)
         val newlySynced = fetchedAllNew.filter { sig ->
-            val unseen = sig.signalId !in existingIds && sig.signalId !in notifiedIds
+            val compositeKey = com.example.notifications.SignalNotificationHelper.computeDedupeKey(
+                entityId = sig.signalId,
+                eventType = sig.outboxEventType ?: "SIGNAL_CONFIRMED",
+                eventVersion = 1
+            )
+            val unseen = sig.signalId !in existingIds &&
+                sig.signalId !in notifiedIds &&
+                compositeKey !in notifiedEventKeys
             if (!unseen || !sig.isTradeNotificationEligible(nowMs)) return@filter false
             if (previousCursor != null) {
                 true

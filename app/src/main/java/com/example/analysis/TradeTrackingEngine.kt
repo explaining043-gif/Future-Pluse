@@ -8,6 +8,7 @@ import com.example.model.HighAccuracyDecision
 import com.example.model.HighAccuracyEvaluation
 import com.example.model.MarketFeedSource
 import com.example.model.MarketPriceTick
+import com.example.model.NotificationEventPriority
 import com.example.model.OriginalSignalSnapshot
 import com.example.model.PartialExitRecord
 import com.example.model.PerpContractInfo
@@ -28,6 +29,7 @@ import com.example.model.TradeNotificationEvent
 import com.example.model.TradeNotificationPreferences
 import com.example.model.TradePriceSource
 import com.example.model.TrendReversalAnalysis
+import com.example.model.VerifiedFinalTradeSummary
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
@@ -594,6 +596,29 @@ object TradeTrackingEngine {
         // 1. Stop Loss Hit (conservative priority if SL breached)
         if (!working.stopLossHit && slPrice != null && isSlBreached(dir, slPrice, working.stopLoss)) {
             val key = TradeAlertType.STOP_LOSS_HIT.name
+            val startTime = working.confirmedAtMillis ?: working.createdAtMillis
+            val remainingQty = working.remainingQuantity.coerceAtLeast(0.0)
+            var finalizedRealized = working.confirmedRealizedPnlUsd
+            if (remainingQty > 0.0) {
+                val mult = working.contractSpec.contractMultiplier
+                val gross = when (dir) {
+                    TradeDirection.LONG -> (slPrice - working.actualEntryPrice) * remainingQty * mult
+                    TradeDirection.SHORT -> (working.actualEntryPrice - slPrice) * remainingQty * mult
+                }
+                val slCost = RiskManagementEngine.calculateRealizedTradeCost(
+                    isShort = dir == TradeDirection.SHORT,
+                    entryPrice = working.actualEntryPrice,
+                    exitPrice = slPrice,
+                    quantity = remainingQty,
+                    contractMultiplier = mult,
+                    takerFeeRatePct = working.takerFeeRatePct,
+                    estimatedFundingCostPct = working.estimatedFundingCostPct,
+                    fundingRate = working.entryFundingRate,
+                    entryTimeMillis = startTime,
+                    exitTimeMillis = nowMillis
+                )
+                finalizedRealized += (gross - slCost.totalCostUsd)
+            }
             val newEvent = TradeEventRecord(
                 id = UUID.randomUUID().toString(),
                 eventType = key,
@@ -617,10 +642,23 @@ object TradeTrackingEngine {
             }
             working = working.copy(
                 stopLossHit = true,
+                remainingQuantity = 0.0,
+                confirmedRealizedPnlUsd = finalizedRealized,
                 lifecycleState = TradeLifecycleState.STOP_LOSS_HIT,
                 closedAtMillis = nowMillis,
                 firedNotificationKeys = fired
             )
+            if (prefs.isEnabled(TradeAlertType.FINAL_TRADE_SUMMARY)) {
+                val summary = buildVerifiedFinalTradeSummary(
+                    trade = working,
+                    exitReason = "Stop Loss Hit (${slSource.label})",
+                    finalSliceQty = remainingQty,
+                    finalSlicePrice = slPrice,
+                    isExchangeVerified = false,
+                    nowMillis = nowMillis
+                )
+                emitted += buildSummaryNotification(working, summary, nowMillis)
+            }
             return TradeEvaluationOutcome(working, emitted)
         }
 
@@ -1053,7 +1091,10 @@ object TradeTrackingEngine {
         exitPrice: Double,
         priceSource: TradePriceSource,
         milestoneLabel: String,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        prefs: TradeNotificationPreferences? = null,
+        isExchangeVerified: Boolean = false,
+        emitBookedNotification: Boolean = false
     ): TradeEvaluationOutcome {
         if (exitedQty <= 0.0 || exitedQty > trade.remainingQuantity + 1e-9) {
             return TradeEvaluationOutcome(trade, emptyList(), rejectedReason = "Invalid partial exit quantity.")
@@ -1094,7 +1135,7 @@ object TradeTrackingEngine {
             priceSource = priceSource,
             realizedNetPnlUsd = netRealized,
             confirmedAtMillis = nowMillis,
-            note = "User-confirmed partial close ($clampedQty @ ${fmt(exitPrice)})"
+            note = "${if (isExchangeVerified) "Verified" else "User-confirmed"} partial close ($clampedQty @ ${fmt(exitPrice)})"
         )
         val event = TradeEventRecord(
             id = UUID.randomUUID().toString(),
@@ -1116,7 +1157,39 @@ object TradeTrackingEngine {
             partialExits = listOf(record) + trade.partialExits,
             eventHistory = listOf(event) + trade.eventHistory
         )
-        return TradeEvaluationOutcome(updated, emptyList())
+
+        val notifications = mutableListOf<TradeNotificationEvent>()
+        val upperMilestone = milestoneLabel.uppercase(Locale.US)
+        if (emitBookedNotification && newRemaining > 0.0) {
+            val alertType = when {
+                upperMilestone.contains("TP1") -> TradeAlertType.TP1_PARTIALLY_BOOKED
+                upperMilestone.contains("TP2") -> TradeAlertType.TP2_PARTIALLY_BOOKED
+                else -> TradeAlertType.PARTIAL_EXIT_CONFIRMED
+            }
+            if (prefs == null || prefs.isEnabled(alertType)) {
+                notifications += buildNotification(
+                    trade = updated,
+                    alertType = alertType,
+                    title = "$milestoneLabel Booked • ${updated.originalSignal.symbol} ${updated.originalSignal.direction.label}",
+                    message = "Closed $clampedQty @ ${fmt(exitPrice)} (${fmtSignedUsd(netRealized)}) • Remaining $newRemaining",
+                    price = exitPrice,
+                    priceSource = priceSource,
+                    nowMillis = nowMillis
+                )
+            }
+        }
+        if (newRemaining <= 0.0 && (prefs == null || prefs.isEnabled(TradeAlertType.FINAL_TRADE_SUMMARY))) {
+            val summary = buildVerifiedFinalTradeSummary(
+                trade = updated,
+                exitReason = milestoneLabel,
+                finalSliceQty = 0.0,
+                finalSlicePrice = exitPrice,
+                isExchangeVerified = isExchangeVerified,
+                nowMillis = nowMillis
+            )
+            notifications += buildSummaryNotification(updated, summary, nowMillis)
+        }
+        return TradeEvaluationOutcome(updated, notifications)
     }
 
     fun editLevels(
@@ -1211,22 +1284,36 @@ object TradeTrackingEngine {
         trade: TrackedTradeRecord,
         closePrice: Double?,
         nowMillis: Long = System.currentTimeMillis()
-    ): TrackedTradeRecord {
-        if (trade.lifecycleState.isTerminal) return trade
+    ): TrackedTradeRecord = closeManuallyWithOutcome(
+        trade = trade,
+        closePrice = closePrice,
+        nowMillis = nowMillis
+    ).updatedTrade
+
+    fun closeManuallyWithOutcome(
+        trade: TrackedTradeRecord,
+        closePrice: Double?,
+        exitReason: String = "Manual Close",
+        isExchangeVerified: Boolean = false,
+        prefs: TradeNotificationPreferences = TradeNotificationPreferences(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): TradeEvaluationOutcome {
+        if (trade.lifecycleState.isTerminal) return TradeEvaluationOutcome(trade, emptyList())
         val effectiveClosePrice = closePrice?.takeIf { it > 0.0 } ?: trade.lastTradedPrice ?: trade.lastMarkPrice
+        val closingRemaining = trade.remainingQuantity.coerceAtLeast(0.0)
         var finalizedRealized = trade.confirmedRealizedPnlUsd
-        if (effectiveClosePrice != null && trade.remainingQuantity > 0.0) {
+        if (effectiveClosePrice != null && closingRemaining > 0.0) {
             val multiplier = trade.contractSpec.contractMultiplier
             val gross = when (trade.originalSignal.direction) {
-                TradeDirection.LONG -> (effectiveClosePrice - trade.actualEntryPrice) * trade.remainingQuantity * multiplier
-                TradeDirection.SHORT -> (trade.actualEntryPrice - effectiveClosePrice) * trade.remainingQuantity * multiplier
+                TradeDirection.LONG -> (effectiveClosePrice - trade.actualEntryPrice) * closingRemaining * multiplier
+                TradeDirection.SHORT -> (trade.actualEntryPrice - effectiveClosePrice) * closingRemaining * multiplier
             }
             val startTime = trade.confirmedAtMillis ?: trade.createdAtMillis
             val realizedCost = RiskManagementEngine.calculateRealizedTradeCost(
                 isShort = trade.originalSignal.direction == TradeDirection.SHORT,
                 entryPrice = trade.actualEntryPrice,
                 exitPrice = effectiveClosePrice,
-                quantity = trade.remainingQuantity,
+                quantity = closingRemaining,
                 contractMultiplier = multiplier,
                 takerFeeRatePct = trade.takerFeeRatePct,
                 estimatedFundingCostPct = trade.estimatedFundingCostPct,
@@ -1245,7 +1332,7 @@ object TradeTrackingEngine {
             priceSource = if (effectiveClosePrice != null) TradePriceSource.LAST_PRICE else null,
             timestampMillis = nowMillis
         )
-        return trade.copy(
+        val updated = trade.copy(
             lifecycleState = TradeLifecycleState.MANUALLY_CLOSED,
             isPaused = false,
             remainingQuantity = 0.0,
@@ -1253,7 +1340,121 @@ object TradeTrackingEngine {
             closedAtMillis = nowMillis,
             eventHistory = listOf(event) + trade.eventHistory
         )
+        val notifications = mutableListOf<TradeNotificationEvent>()
+        if (prefs.isEnabled(TradeAlertType.FINAL_TRADE_SUMMARY)) {
+            val summary = buildVerifiedFinalTradeSummary(
+                trade = updated,
+                exitReason = exitReason,
+                finalSliceQty = closingRemaining,
+                finalSlicePrice = effectiveClosePrice,
+                isExchangeVerified = isExchangeVerified,
+                nowMillis = nowMillis
+            )
+            notifications += buildSummaryNotification(updated, summary, nowMillis)
+        }
+        return TradeEvaluationOutcome(updated, notifications)
     }
+
+    fun buildVerifiedFinalTradeSummary(
+        trade: TrackedTradeRecord,
+        exitReason: String,
+        finalSliceQty: Double = 0.0,
+        finalSlicePrice: Double? = null,
+        isExchangeVerified: Boolean = false,
+        nowMillis: Long = trade.closedAtMillis ?: System.currentTimeMillis()
+    ): VerifiedFinalTradeSummary {
+        val multiplier = trade.contractSpec.contractMultiplier
+        val entry = trade.actualEntryPrice
+        val startTime = trade.confirmedAtMillis ?: trade.createdAtMillis
+        val durationMillis = (nowMillis - startTime).coerceAtLeast(1L)
+
+        var totalClosedQty = trade.partialExits.sumOf { it.exitedQty.coerceAtLeast(0.0) }
+        var weightedExitNotional = trade.partialExits.sumOf { it.exitedQty.coerceAtLeast(0.0) * it.exitPrice }
+
+        val effectiveFinalPrice = finalSlicePrice?.takeIf { it > 0.0 } ?: trade.lastTradedPrice ?: trade.lastMarkPrice ?: entry
+        if (finalSliceQty > 0.0) {
+            totalClosedQty += finalSliceQty
+            weightedExitNotional += finalSliceQty * effectiveFinalPrice
+        }
+        if (totalClosedQty <= 0.0) {
+            totalClosedQty = trade.initialQuantity.coerceAtLeast(0.0)
+            weightedExitNotional = totalClosedQty * effectiveFinalPrice
+        }
+
+        val avgExitPrice = if (totalClosedQty > 0.0) weightedExitNotional / totalClosedQty else effectiveFinalPrice
+        val isShort = trade.originalSignal.direction == TradeDirection.SHORT
+        val grossPnlUsd = when (trade.originalSignal.direction) {
+            TradeDirection.LONG -> (avgExitPrice - entry) * totalClosedQty * multiplier
+            TradeDirection.SHORT -> (entry - avgExitPrice) * totalClosedQty * multiplier
+        }
+        val cost = RiskManagementEngine.calculateRealizedTradeCost(
+            isShort = isShort,
+            entryPrice = entry,
+            exitPrice = avgExitPrice,
+            quantity = totalClosedQty,
+            contractMultiplier = multiplier,
+            takerFeeRatePct = trade.takerFeeRatePct,
+            estimatedFundingCostPct = trade.estimatedFundingCostPct,
+            fundingRate = trade.entryFundingRate,
+            entryTimeMillis = startTime,
+            exitTimeMillis = nowMillis
+        )
+        val feesUsd = cost.entryFeeUsd + cost.exitFeeUsd
+        val fundingUsd = cost.fundingCostUsd
+        val netRealizedPnlUsd = trade.confirmedRealizedPnlUsd.takeIf { it != 0.0 || trade.partialExits.isNotEmpty() || finalSliceQty > 0.0 }
+            ?: (grossPnlUsd - feesUsd - fundingUsd)
+
+        val initialNotional = entry * trade.initialQuantity * multiplier
+        val initialMarginUsd = if (trade.leverage > 0) initialNotional / trade.leverage else initialNotional
+        val roiPct = if (initialMarginUsd > 0.0) (netRealizedPnlUsd / initialMarginUsd) * 100.0 else 0.0
+
+        return VerifiedFinalTradeSummary(
+            summaryId = "SUM_${trade.tradeId}_$nowMillis",
+            tradeId = trade.tradeId,
+            signalId = trade.originalSignal.signalId,
+            symbol = trade.originalSignal.symbol,
+            direction = trade.originalSignal.direction,
+            timeframeCode = trade.originalSignal.timeframeCode,
+            entryPrice = entry,
+            averageExitPrice = avgExitPrice,
+            closedQuantity = totalClosedQty,
+            leverage = trade.leverage,
+            grossPnlUsd = grossPnlUsd,
+            feesUsd = feesUsd,
+            fundingUsd = fundingUsd,
+            netRealizedPnlUsd = netRealizedPnlUsd,
+            roiPct = roiPct,
+            durationMillis = durationMillis,
+            exitReason = exitReason,
+            finalStatus = if (isExchangeVerified) "VERIFIED CLOSED" else "CLOSED",
+            isExchangeVerified = isExchangeVerified,
+            closedAtMillis = nowMillis
+        )
+    }
+
+    private fun buildSummaryNotification(
+        trade: TrackedTradeRecord,
+        summary: VerifiedFinalTradeSummary,
+        nowMillis: Long
+    ): TradeNotificationEvent = TradeNotificationEvent(
+        id = UUID.randomUUID().toString(),
+        tradeId = trade.tradeId,
+        symbol = trade.originalSignal.symbol,
+        timeframeCode = trade.originalSignal.timeframeCode,
+        direction = trade.originalSignal.direction,
+        alertType = TradeAlertType.FINAL_TRADE_SUMMARY,
+        title = "${summary.symbol} Closed • Net ${fmtSignedUsd(summary.netRealizedPnlUsd)}",
+        message = "Entry ${fmt(summary.entryPrice)} → Avg Exit ${fmt(summary.averageExitPrice)} • ${summary.exitReason}",
+        triggerPrice = summary.averageExitPrice,
+        priceSource = TradePriceSource.LAST_PRICE,
+        stopLoss = trade.stopLoss,
+        tp1 = trade.tp1,
+        isEstimatedPnl = false,
+        timestampMillis = nowMillis,
+        priority = NotificationEventPriority.HIGH,
+        eventVersion = 1,
+        finalSummary = summary
+    )
 
     /**
      * Evaluates an active tracked trade against causal Step 4 reversal analysis.

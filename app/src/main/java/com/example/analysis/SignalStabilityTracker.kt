@@ -540,8 +540,8 @@ class SignalStabilityTracker(
             )
         }
 
-        // 7. Confirm and lock new immutable snapshot (with signalVersion increment & mutual exclusion)
-        val signalId = candidate.signalId ?: generateUniqueSignalId(
+        // 7. Confirm and lock new immutable snapshot (with deterministic signalId, signalVersion increment & mutual exclusion)
+        val signalId = candidate.signalId ?: buildDefaultSignalId(
             symbol = candidate.symbol,
             timeframe = candidate.entryTimeframe,
             decision = candidate.decision,

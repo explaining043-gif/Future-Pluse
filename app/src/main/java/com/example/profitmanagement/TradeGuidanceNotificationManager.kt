@@ -267,7 +267,7 @@ object TradeGuidanceNotificationManager {
                 ).apply {
                     description = CHANNEL_DESC
                     enableLights(true)
-                    lightColor = SignalNotificationHelper.COLOR_APP_YELLOW
+                    lightColor = SignalNotificationHelper.COLOR_FUTUREPLUS_BLUE
                 }
                 nm.createNotificationChannel(channel)
             }
@@ -302,25 +302,52 @@ object TradeGuidanceNotificationManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val accentColor = when (alert.alertType) {
+        val tone = when (alert.alertType) {
             ProfitGuidanceAlertType.REVERSAL_WARNING,
             ProfitGuidanceAlertType.EXIT_RECOMMENDED,
-            ProfitGuidanceAlertType.STOP_LOSS_APPROACHING -> SignalNotificationHelper.COLOR_BEARISH_RED
+            ProfitGuidanceAlertType.STOP_LOSS_APPROACHING -> if (alert.side.isShort) {
+                SignalNotificationHelper.NotificationTone.BULLISH
+            } else {
+                SignalNotificationHelper.NotificationTone.BEARISH
+            }
             ProfitGuidanceAlertType.DATA_UNAVAILABLE,
-            ProfitGuidanceAlertType.POSITION_CLOSED -> SignalNotificationHelper.COLOR_NEUTRAL_GRAY
-            else -> if (alert.side.isShort) SignalNotificationHelper.COLOR_BEARISH_RED else SignalNotificationHelper.COLOR_BULLISH_GREEN
+            ProfitGuidanceAlertType.POSITION_CLOSED -> SignalNotificationHelper.NotificationTone.NEUTRAL
+            else -> if (alert.side.isShort) {
+                SignalNotificationHelper.NotificationTone.BEARISH
+            } else {
+                SignalNotificationHelper.NotificationTone.BULLISH
+            }
         }
-
-        val notif = NotificationCompat.Builder(context, CHANNEL_PROFIT_GUIDANCE_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(alert.title)
-            .setContentText(alert.body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(alert.body))
-            .setColor(accentColor)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(pendingIntent)
-            .build()
+        val priority = when (alert.alertType) {
+            ProfitGuidanceAlertType.REVERSAL_WARNING,
+            ProfitGuidanceAlertType.EXIT_RECOMMENDED,
+            ProfitGuidanceAlertType.STOP_LOSS_APPROACHING,
+            ProfitGuidanceAlertType.TP_REACHED,
+            ProfitGuidanceAlertType.POSITION_CLOSED,
+            ProfitGuidanceAlertType.ACTION_CONFIRMATION_REQUIRED -> com.example.model.NotificationEventPriority.HIGH
+            ProfitGuidanceAlertType.DATA_UNAVAILABLE -> com.example.model.NotificationEventPriority.LOW
+            else -> com.example.model.NotificationEventPriority.MEDIUM
+        }
+        val notif = SignalNotificationHelper.buildBrandedTradeNotification(
+            context = context,
+            channelId = CHANNEL_PROFIT_GUIDANCE_ID,
+            priority = priority,
+            category = NotificationCompat.CATEGORY_STATUS,
+            symbol = alert.symbol,
+            explicitCoinUrl = null,
+            tone = tone,
+            title = alert.title,
+            subtitle = "AI Profit Guidance • ${alert.symbol}",
+            body = alert.body,
+            badgeLabel = if (alert.alertType == ProfitGuidanceAlertType.POSITION_CLOSED) "CLOSED" else alert.side.label,
+            statusBadge = alert.alertType.name.replace('_', ' ').take(18),
+            metricLeft = if (alert.triggerPrice > 0.0) "Price ${formatNum(alert.triggerPrice)}" else null,
+            metricCenter = null,
+            metricRight = null,
+            footer = "Explicit confirmation required for execution",
+            groupKey = "futureplus_guidance_${alert.positionKey}",
+            pendingIntent = pendingIntent
+        )
 
         runCatching {
             NotificationManagerCompat.from(context).notify(alert.dedupKey.hashCode(), notif)

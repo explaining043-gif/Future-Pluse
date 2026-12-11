@@ -66,7 +66,11 @@ data class TriggeredAlertEvent(
     val isMissedSync: Boolean = false,
     val alertCategory: SignalAlertCategory = SignalAlertCategory.NORMAL_SIGNAL_UPDATE,
     val signalVersion: Int = 1,
-    val marketCategory: String = "Futures Perpetual"
+    val marketCategory: String = "Futures Perpetual",
+    val eventType: String? = null,
+    val eventVersion: Int = 1,
+    val exchange: String = "Bybit",
+    val coinImageUrl: String? = null
 ) {
     val direction: SignalDirection
         get() = SignalDirection.entries.firstOrNull { it.name == directionName } ?: SignalDirection.NEUTRAL

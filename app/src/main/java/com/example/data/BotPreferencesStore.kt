@@ -119,6 +119,7 @@ class BotPreferencesStore(private val context: Context) {
         val CLOUD_HEALTH_CACHE_JSON = stringPreferencesKey("cloud_health_cache_json")
         val PENDING_OUTBOX_ACKS_JSON = stringPreferencesKey("pending_outbox_acks_json")
         val NOTIFIED_SIGNAL_IDS_JSON = stringPreferencesKey("notified_signal_ids_json")
+        val NOTIFIED_EVENT_KEYS_JSON = stringPreferencesKey("notified_event_keys_json")
         val EXCHANGE_TYPE = stringPreferencesKey("exchange_type")
         val EXCHANGE_API_KEY = stringPreferencesKey("exchange_api_key")
         val EXCHANGE_API_SECRET = stringPreferencesKey("exchange_api_secret")
@@ -548,6 +549,35 @@ class BotPreferencesStore(private val context: Context) {
                 valid
             }
             prefs[Keys.NOTIFIED_SIGNAL_IDS_JSON] = cooldownsAdapter.toJson(trimmed)
+        }
+    }
+
+    suspend fun getNotifiedEventKeysSnapshot(nowMillis: Long = System.currentTimeMillis()): Set<String> {
+        val maxAgeMillis = 24L * 60L * 60L * 1000L
+        val raw = context.botDataStore.data.first()[Keys.NOTIFIED_EVENT_KEYS_JSON]
+        if (raw.isNullOrBlank()) return emptySet()
+        val map = runCatching { cooldownsAdapter.fromJson(raw) }.getOrNull().orEmpty()
+        return map.filterValues { (nowMillis - it) <= maxAgeMillis }.keys
+    }
+
+    suspend fun markSignalEventsNotified(eventKeys: Collection<String>, nowMillis: Long = System.currentTimeMillis()) {
+        val cleanKeys = eventKeys.map { it.trim() }.filter { it.isNotBlank() }
+        if (cleanKeys.isEmpty()) return
+        val maxAgeMillis = 24L * 60L * 60L * 1000L
+        context.botDataStore.edit { prefs ->
+            val raw = prefs[Keys.NOTIFIED_EVENT_KEYS_JSON]
+            val current = if (raw.isNullOrBlank()) emptyMap()
+            else runCatching { cooldownsAdapter.fromJson(raw) }.getOrNull().orEmpty()
+            val valid = current
+                .filterValues { (nowMillis - it) <= maxAgeMillis }
+                .toMutableMap()
+            cleanKeys.forEach { key -> valid[key] = nowMillis }
+            val trimmed = if (valid.size > 1000) {
+                valid.entries.sortedByDescending { it.value }.take(1000).associate { it.key to it.value }
+            } else {
+                valid
+            }
+            prefs[Keys.NOTIFIED_EVENT_KEYS_JSON] = cooldownsAdapter.toJson(trimmed)
         }
     }
 

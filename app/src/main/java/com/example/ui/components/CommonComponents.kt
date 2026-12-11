@@ -156,32 +156,11 @@ private val COIN_BADGE_COLORS = listOf(
     OrangeEma
 )
 
-fun extractBaseCoinSymbol(pairSymbol: String): String {
-    var coin = pairSymbol.trim().uppercase(Locale.US)
-    for (quote in listOf("USDT", "USDC", "BUSD")) {
-        if (coin.endsWith(quote) && coin.length > quote.length) {
-            coin = coin.removeSuffix(quote)
-            break
-        }
-    }
-    coin = coin.trimEnd('/', '-', '_', ' ')
-    val stripped = coin.replaceFirst(NUMERIC_PREFIX_REGEX, "")
-    if (stripped.isNotEmpty()) {
-        coin = stripped
-    }
-    return coin
-}
+fun extractBaseCoinSymbol(pairSymbol: String): String =
+    com.example.notifications.FuturesCoinLogoMapper.extractBaseCoinSymbol(pairSymbol)
 
-fun buildCryptoIconFallbackUrls(pairSymbol: String): List<String> {
-    val upper = extractBaseCoinSymbol(pairSymbol)
-    if (upper.isBlank()) return emptyList()
-    val lower = upper.lowercase(Locale.US)
-    return listOf(
-        "https://bin.bnbstatic.com/static/assets/logos/$upper.png",
-        "https://assets.coincap.io/assets/icons/$lower@2x.png",
-        "https://raw.githubusercontent.com/spothq/cryptocurrency-icons/master/128/color/$lower.png"
-    )
-}
+fun buildCryptoIconFallbackUrls(pairSymbol: String): List<String> =
+    com.example.notifications.FuturesCoinLogoMapper.buildCryptoIconFallbackUrls(pairSymbol)
 
 @Composable
 fun CoinLogo(
@@ -190,7 +169,7 @@ fun CoinLogo(
     modifier: Modifier = Modifier
 ) {
     val baseUpper = remember(symbol) { extractBaseCoinSymbol(symbol) }
-    val fallbackUrls = remember(baseUpper) { buildCryptoIconFallbackUrls(baseUpper) }
+    val fallbackUrls = remember(baseUpper, symbol) { buildCryptoIconFallbackUrls(symbol) }
     var attemptIndex by remember(baseUpper) { mutableIntStateOf(0) }
     val context = LocalContext.current
 
@@ -206,7 +185,7 @@ fun CoinLogo(
         AsyncImage(
             model = imageRequest,
             contentDescription = "${baseUpper.ifBlank { "Crypto" }} logo",
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
             onError = {
                 if (attemptIndex < fallbackUrls.size) {
                     attemptIndex += 1
@@ -215,16 +194,11 @@ fun CoinLogo(
             modifier = modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(TerminalSurfaceHigh)
-                .border(0.75.dp, TerminalBorder.copy(alpha = 0.7f), CircleShape)
+                .background(Color.Transparent)
         )
     } else {
         val badgeText = remember(baseUpper) {
             baseUpper.take(3).ifBlank { "?" }
-        }
-        val accent = remember(baseUpper) {
-            val hash = abs(baseUpper.hashCode())
-            COIN_BADGE_COLORS[hash % COIN_BADGE_COLORS.size]
         }
         val fontSize = when {
             badgeText.length <= 2 -> 9.sp
@@ -236,8 +210,8 @@ fun CoinLogo(
             modifier = modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(accent.copy(alpha = 0.16f))
-                .border(0.75.dp, accent.copy(alpha = 0.42f), CircleShape)
+                .background(TerminalSurfaceHigh)
+                .border(0.75.dp, TerminalBorder, CircleShape)
         ) {
             Text(
                 text = badgeText,
@@ -246,7 +220,7 @@ fun CoinLogo(
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = (-0.2).sp
                 ),
-                color = accent,
+                color = TextSecondary,
                 maxLines = 1,
                 softWrap = false
             )

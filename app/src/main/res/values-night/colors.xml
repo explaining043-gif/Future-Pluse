@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="notification_text_primary">#FFF8FAFC</color>
+    <color name="notification_text_secondary">#FF94A3B8</color>
+    <color name="notification_divider">#3394A3B8</color>
+</resources>

@@ -36,6 +36,7 @@ import com.example.model.AnalysisMode
 import com.example.model.BacktestReport
 import com.example.model.BotConfig
 import com.example.model.ChartAnalysis
+import com.example.model.CloudTradingSignalDto
 import com.example.model.FeedDiagnosticsState
 import com.example.model.HighAccuracyDecision
 import com.example.model.HighAccuracyEvaluation
@@ -987,6 +988,15 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             }
             if (result.newlySyncedSignals.isNotEmpty()) {
                 prefsStore.markSignalsNotified(result.newlySyncedSignals.map { it.signalId })
+                prefsStore.markSignalEventsNotified(
+                    result.newlySyncedSignals.map { sig ->
+                        SignalNotificationHelper.computeDedupeKey(
+                            entityId = sig.signalId,
+                            eventType = sig.outboxEventType ?: "SIGNAL_CONFIRMED",
+                            eventVersion = 1
+                        )
+                    }
+                )
                 _unreadAlertCount.update { it + result.newlySyncedSignals.size }
             }
             _cloudScannerError.value = result.errorMessage
@@ -1669,6 +1679,8 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             var nextSnapshot = _trackedTrades.value
             var rejectedError: String? = null
+            var emittedNotifications: List<TradeNotificationEvent> = emptyList()
+            val prefs = tradesStore.getNotificationPreferencesSnapshot()
             tradeMutationMutex.withLock {
                 tradesStore.updateTrades { stored ->
                     val target = stored.firstOrNull { it.tradeId == tradeId } ?: return@updateTrades stored
@@ -1677,12 +1689,15 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                         exitedQty = exitedQty,
                         exitPrice = exitPrice,
                         priceSource = priceSource,
-                        milestoneLabel = milestoneLabel
+                        milestoneLabel = milestoneLabel,
+                        prefs = prefs,
+                        emitBookedNotification = true
                     )
                     if (outcome.rejectedReason != null) {
                         rejectedError = outcome.rejectedReason
                         return@updateTrades stored
                     }
+                    emittedNotifications = outcome.notifications
                     val next = stored.map { if (it.tradeId == tradeId) outcome.updatedTrade else it }
                     nextSnapshot = next
                     next
@@ -1694,6 +1709,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             }
             _trackedTrades.value = nextSnapshot
             syncStreamSubscriptions(nextSnapshot)
+            dispatchTradeNotifications(emittedNotifications)
             ensureBackgroundMonitorSynced(nextSnapshot)
         }
     }
@@ -1759,10 +1775,24 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     fun closeTrackedTradeManually(tradeId: String, closePrice: Double? = null) {
         viewModelScope.launch {
             var nextSnapshot = _trackedTrades.value
+            var emittedNotifications: List<TradeNotificationEvent> = emptyList()
+            val prefs = tradesStore.getNotificationPreferencesSnapshot()
             tradeMutationMutex.withLock {
                 tradesStore.updateTrades { stored ->
                     val next = stored.map { trade ->
-                        if (trade.tradeId == tradeId) TradeTrackingEngine.closeManually(trade, closePrice) else trade
+                        if (trade.tradeId == tradeId) {
+                            val outcome = TradeTrackingEngine.closeManuallyWithOutcome(
+                                trade = trade,
+                                closePrice = closePrice,
+                                exitReason = "Manual Close",
+                                isExchangeVerified = false,
+                                prefs = prefs
+                            )
+                            emittedNotifications = outcome.notifications
+                            outcome.updatedTrade
+                        } else {
+                            trade
+                        }
                     }
                     nextSnapshot = next
                     next
@@ -1770,6 +1800,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             }
             _trackedTrades.value = nextSnapshot
             syncStreamSubscriptions(nextSnapshot)
+            dispatchTradeNotifications(emittedNotifications)
             ensureBackgroundMonitorSynced(nextSnapshot)
         }
     }
@@ -1994,7 +2025,19 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         destinationTab: String?,
         tradeId: String?,
         signalId: String? = null,
-        outboxEventId: String? = null
+        outboxEventId: String? = null,
+        direction: String? = null,
+        entryPrice: Double? = null,
+        stopLoss: Double? = null,
+        tp1: Double? = null,
+        tp2: Double? = null,
+        tp3: Double? = null,
+        expiresAtMs: Long? = null,
+        candleConfirmationMs: Long? = null,
+        confidencePct: Int? = null,
+        lifecycleStatus: String? = null,
+        eventType: String? = null,
+        eventVersion: Int? = null
     ) {
         val cleanSymbol = symbol?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val cleanTradeId = tradeId?.trim()?.takeIf { it.isNotBlank() }
@@ -2008,10 +2051,48 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         if (cleanSignalId != null) {
+            val nowMs = System.currentTimeMillis()
+            val compositeKey = SignalNotificationHelper.computeDedupeKey(
+                entityId = cleanSignalId,
+                eventType = eventType ?: "SIGNAL_CONFIRMED",
+                eventVersion = eventVersion ?: 1
+            )
             viewModelScope.launch {
                 prefsStore.markSignalsNotified(listOf(cleanSignalId))
+                prefsStore.markSignalEventsNotified(listOf(compositeKey))
             }
             if (_cloudSignals.value.none { it.signalId == cleanSignalId }) {
+                // Rehydrate immediate canonical snapshot from immutable tap extras so tapped notifications
+                // never fall back to an older expired signal during cold start or cache miss.
+                if (cleanSymbol != null && entryPrice != null && entryPrice > 0.0 && stopLoss != null && tp1 != null) {
+                    val synthesized = CloudTradingSignalDto(
+                        signalId = cleanSignalId,
+                        symbol = cleanSymbol,
+                        direction = direction ?: "CONFIRMED_LONG",
+                        entryTimeframe = tf?.code ?: "15m",
+                        entryPrice = entryPrice,
+                        stopLoss = stopLoss,
+                        tp1 = tp1,
+                        tp2 = tp2 ?: tp1,
+                        tp3 = tp3 ?: tp2 ?: tp1,
+                        confidenceScore = confidencePct ?: 85,
+                        signalQuality = "HIGH",
+                        candleConfirmationTimeMs = candleConfirmationMs ?: nowMs,
+                        expiresAtMs = expiresAtMs ?: (nowMs + 3_600_000L),
+                        lifecycleStatus = lifecycleStatus?.takeIf { it.isNotBlank() } ?: "CONFIRMED",
+                        createdAt = FcmTokenRepository.formatIso8601Utc(nowMs),
+                        outboxEventId = cleanOutboxId,
+                        outboxStatus = "ACKNOWLEDGED",
+                        outboxEventType = eventType
+                    )
+                    _cloudSignals.update { current ->
+                        if (current.any { it.signalId == cleanSignalId }) current
+                        else listOf(synthesized) + current
+                    }
+                    viewModelScope.launch {
+                        prefsStore.mergeAndSaveCloudSignalsCache(listOf(synthesized))
+                    }
+                }
                 launchCloudScannerSync(force = false)
             }
         }

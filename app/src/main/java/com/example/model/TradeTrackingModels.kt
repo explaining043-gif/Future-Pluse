@@ -50,23 +50,267 @@ enum class TradePriceSource(val label: String) {
     LAST_PRICE("Last Traded Price")
 }
 
-enum class TradeAlertType(val label: String, val description: String) {
-    TRADE_ENTRY_CONFIRMED("Trade Entry Confirmed", "Fires when you confirm and start tracking a trade"),
-    TP1_APPROACHING("TP1 Approaching", "Fires when price enters approaching threshold of TP1"),
-    TP1_HIT("TP1 Hit", "Fires when TP1 target is reached"),
-    TP2_APPROACHING("TP2 Approaching", "Fires when price enters approaching threshold of TP2"),
-    TP2_HIT("TP2 Hit", "Fires when TP2 target is reached"),
-    TP3_APPROACHING("TP3 Approaching", "Fires when price enters approaching threshold of TP3"),
-    TP3_HIT("TP3 Hit", "Fires when TP3 target is reached"),
-    STOP_LOSS_APPROACHING("Stop Loss Approaching", "Fires when price approaches your Stop Loss"),
-    STOP_LOSS_HIT("Stop Loss Hit", "Fires when Stop Loss is breached"),
-    REVERSAL_WARNING("Reversal Risk Warning", "Non-destructive warning when elevated/critical reversal signals oppose an active trade"),
-    BREAK_EVEN_TRIGGERED("Break-Even Triggered", "Fires when Stop Loss is moved to break-even plus fee buffer"),
-    TRAILING_SL_UPDATED("Trailing SL Updated", "Fires when trailing stop loss tightens monotonically"),
-    PROFIT_LOCK_ACTIVATED("Profit Lock Activated", "Fires when a profit floor lock is engaged"),
-    PARTIAL_EXIT_CONFIRMED("Partial Exit Confirmed", "Fires when a partial profit-taking milestone is confirmed"),
-    CONNECTION_LOST("Connection Lost", "Fires when live stream/feed disconnects or turns stale"),
-    TRACKING_RESTORED("Tracking Restored", "Fires when live market feed reconnects cleanly")
+enum class NotificationEventPriority {
+    HIGH,
+    MEDIUM,
+    LOW
+}
+
+enum class NotificationPreferenceCategory(
+    val title: String,
+    val subtitle: String,
+    val isCritical: Boolean = false
+) {
+    SIGNAL_CONFIRMATIONS(
+        title = "Signal Confirmations",
+        subtitle = "Confirmed MTF signals, invalidations, reversals & high-conviction setups"
+    ),
+    ENTRY_EVENTS(
+        title = "Entry Events",
+        subtitle = "Entry orders placed, filled, partially filled, cancelled or missed",
+        isCritical = true
+    ),
+    TAKE_PROFIT_EVENTS(
+        title = "Take Profit Events",
+        subtitle = "TP1 / TP2 / TP3 approaching, hits, and verified partial bookings"
+    ),
+    BREAK_EVEN_UPDATES(
+        title = "Break-Even Updates",
+        subtitle = "AI break-even suggestions and confirmed stop moves"
+    ),
+    PROFIT_LOCK_UPDATES(
+        title = "Profit Lock Updates",
+        subtitle = "Adaptive Profit Runner continuation and profit floor locks"
+    ),
+    TRAILING_STOP_UPDATES(
+        title = "Trailing Stop Updates",
+        subtitle = "Adaptive structural/ATR trailing stop tightening and protected exits"
+    ),
+    REVERSAL_WARNINGS(
+        title = "Reversal Warnings",
+        subtitle = "Elevated/critical counter-trend reversal warnings on live positions",
+        isCritical = true
+    ),
+    STOP_LOSS_RISK_EVENTS(
+        title = "Stop-Loss & Risk Events",
+        subtitle = "Stop-loss approaching/hit, liquidation proximity, high volatility & feed instability",
+        isCritical = true
+    ),
+    FINAL_TRADE_SUMMARIES(
+        title = "Final Trade Summaries",
+        subtitle = "Verified closed trade net realized PnL, fees, funding, ROI and duration"
+    ),
+    CLOUD_SCANNER_STATUS(
+        title = "Cloud Scanner Status",
+        subtitle = "Cloud MTF sync recovery, watch updates and feed reconnection status"
+    )
+}
+
+enum class TradeAlertType(
+    val label: String,
+    val description: String,
+    val category: NotificationPreferenceCategory = NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+    val defaultPriority: NotificationEventPriority = NotificationEventPriority.HIGH
+) {
+    TRADE_ENTRY_CONFIRMED(
+        "Trade Entry Confirmed",
+        "Fires when you confirm and start tracking a trade",
+        NotificationPreferenceCategory.ENTRY_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    TP1_APPROACHING(
+        "TP1 Approaching",
+        "Fires when price enters approaching threshold of TP1",
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+        NotificationEventPriority.MEDIUM
+    ),
+    TP1_HIT(
+        "TP1 Hit",
+        "Fires when TP1 target is reached",
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    TP2_APPROACHING(
+        "TP2 Approaching",
+        "Fires when price enters approaching threshold of TP2",
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+        NotificationEventPriority.MEDIUM
+    ),
+    TP2_HIT(
+        "TP2 Hit",
+        "Fires when TP2 target is reached",
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    TP3_APPROACHING(
+        "TP3 Approaching",
+        "Fires when price enters approaching threshold of TP3",
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+        NotificationEventPriority.MEDIUM
+    ),
+    TP3_HIT(
+        "TP3 Hit",
+        "Fires when TP3 target is reached",
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    STOP_LOSS_APPROACHING(
+        "Stop Loss Approaching",
+        "Fires when price approaches your Stop Loss",
+        NotificationPreferenceCategory.STOP_LOSS_RISK_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    STOP_LOSS_HIT(
+        "Stop Loss Hit",
+        "Fires when Stop Loss is breached",
+        NotificationPreferenceCategory.STOP_LOSS_RISK_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    REVERSAL_WARNING(
+        "Reversal Risk Warning",
+        "Non-destructive warning when elevated/critical reversal signals oppose an active trade",
+        NotificationPreferenceCategory.REVERSAL_WARNINGS,
+        NotificationEventPriority.HIGH
+    ),
+    BREAK_EVEN_TRIGGERED(
+        "Break-Even Triggered",
+        "Fires when Stop Loss is moved to break-even plus fee buffer",
+        NotificationPreferenceCategory.BREAK_EVEN_UPDATES,
+        NotificationEventPriority.MEDIUM
+    ),
+    TRAILING_SL_UPDATED(
+        "Trailing SL Updated",
+        "Fires when trailing stop loss tightens monotonically",
+        NotificationPreferenceCategory.TRAILING_STOP_UPDATES,
+        NotificationEventPriority.MEDIUM
+    ),
+    PROFIT_LOCK_ACTIVATED(
+        "Profit Lock Activated",
+        "Fires when a profit floor lock is engaged",
+        NotificationPreferenceCategory.PROFIT_LOCK_UPDATES,
+        NotificationEventPriority.MEDIUM
+    ),
+    PARTIAL_EXIT_CONFIRMED(
+        "Partial Exit Confirmed",
+        "Fires when a partial profit-taking milestone is confirmed",
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    CONNECTION_LOST(
+        "Connection Lost",
+        "Fires when live stream/feed disconnects or turns stale",
+        NotificationPreferenceCategory.STOP_LOSS_RISK_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    TRACKING_RESTORED(
+        "Tracking Restored",
+        "Fires when live market feed reconnects cleanly",
+        NotificationPreferenceCategory.CLOUD_SCANNER_STATUS,
+        NotificationEventPriority.LOW
+    ),
+    // Extended Phase 3 Lifecycle & Verified Summary Event Types
+    SIGNAL_CONFIRMED(
+        "Signal Confirmed",
+        "Fires when a directional LONG or SHORT setup is confirmed",
+        NotificationPreferenceCategory.SIGNAL_CONFIRMATIONS,
+        NotificationEventPriority.HIGH
+    ),
+    ENTRY_ORDER_PLACED(
+        "Entry Order Placed",
+        "Fires when an entry order is placed on exchange",
+        NotificationPreferenceCategory.ENTRY_EVENTS,
+        NotificationEventPriority.MEDIUM
+    ),
+    ENTRY_PARTIALLY_FILLED(
+        "Entry Partially Filled",
+        "Fires when an entry order receives a partial fill",
+        NotificationPreferenceCategory.ENTRY_EVENTS,
+        NotificationEventPriority.MEDIUM
+    ),
+    ENTRY_ORDER_CANCELLED(
+        "Entry Order Cancelled",
+        "Fires when an unfilled entry order is cancelled",
+        NotificationPreferenceCategory.ENTRY_EVENTS,
+        NotificationEventPriority.MEDIUM
+    ),
+    ENTRY_ZONE_MISSED(
+        "Entry Zone Missed",
+        "Fires when price runs past entry without filling",
+        NotificationPreferenceCategory.ENTRY_EVENTS,
+        NotificationEventPriority.LOW
+    ),
+    TP1_PARTIALLY_BOOKED(
+        "TP1 Partially Booked",
+        "Fires only after verified partial close execution at TP1",
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    TP2_PARTIALLY_BOOKED(
+        "TP2 Partially Booked",
+        "Fires only after verified partial close execution at TP2",
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    BREAK_EVEN_RECOMMENDED(
+        "Break-Even Recommended",
+        "AI recommendation to confirm fee-aware Break-Even SL move",
+        NotificationPreferenceCategory.BREAK_EVEN_UPDATES,
+        NotificationEventPriority.MEDIUM
+    ),
+    RUNNER_CONTINUATION(
+        "Profit Runner Continuation",
+        "Adaptive Profit Runner active after verified TP1 booking",
+        NotificationPreferenceCategory.PROFIT_LOCK_UPDATES,
+        NotificationEventPriority.MEDIUM
+    ),
+    PROFIT_PROTECTED_EXIT(
+        "Profit-Protected Exit",
+        "Fires when protected trailing or profit floor exit closes position",
+        NotificationPreferenceCategory.TRAILING_STOP_UPDATES,
+        NotificationEventPriority.HIGH
+    ),
+    LIQUIDATION_PROXIMITY_WARNING(
+        "Liquidation Proximity Warning",
+        "Critical alert when price approaches estimated liquidation buffer",
+        NotificationPreferenceCategory.STOP_LOSS_RISK_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    HIGH_VOLATILITY_RISK_ALERT(
+        "High Volatility Risk",
+        "Alert when extreme volatility spikes threaten open risk",
+        NotificationPreferenceCategory.STOP_LOSS_RISK_EVENTS,
+        NotificationEventPriority.HIGH
+    ),
+    POSITION_SCALED_IN(
+        "Position Scaled In",
+        "Fires when verified position size increases",
+        NotificationPreferenceCategory.ENTRY_EVENTS,
+        NotificationEventPriority.MEDIUM
+    ),
+    POSITION_REDUCED(
+        "Position Reduced",
+        "Fires when exchange position size decreases",
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS,
+        NotificationEventPriority.MEDIUM
+    ),
+    POSITION_CLOSED(
+        "Position Closed",
+        "Fires when position reaches verified zero remaining quantity",
+        NotificationPreferenceCategory.FINAL_TRADE_SUMMARIES,
+        NotificationEventPriority.HIGH
+    ),
+    FINAL_TRADE_SUMMARY(
+        "Verified Final Trade Summary",
+        "Displays verified entry, avg exit, gross PnL, fees, funding, net realized PnL, ROI & duration",
+        NotificationPreferenceCategory.FINAL_TRADE_SUMMARIES,
+        NotificationEventPriority.HIGH
+    ),
+    CLOUD_SCANNER_STATUS(
+        "Cloud Scanner Status",
+        "Quiet status notifications for Cloud Scanner syncs",
+        NotificationPreferenceCategory.CLOUD_SCANNER_STATUS,
+        NotificationEventPriority.LOW
+    )
 }
 
 data class ContractSpecification(
@@ -115,13 +359,90 @@ data class TradeEventRecord(
     val timestampMillis: Long
 )
 
+data class VerifiedFinalTradeSummary(
+    val summaryId: String,
+    val tradeId: String,
+    val signalId: String? = null,
+    val symbol: String,
+    val direction: TradeDirection,
+    val timeframeCode: String,
+    val entryPrice: Double,
+    val averageExitPrice: Double,
+    val closedQuantity: Double,
+    val leverage: Int,
+    val grossPnlUsd: Double,
+    val feesUsd: Double,
+    val fundingUsd: Double,
+    val netRealizedPnlUsd: Double,
+    val roiPct: Double,
+    val durationMillis: Long,
+    val exitReason: String,
+    val finalStatus: String = "VERIFIED CLOSED",
+    val isExchangeVerified: Boolean = false,
+    val closedAtMillis: Long
+)
+
 data class TradeNotificationPreferences(
     val approachingThresholdPct: Double = 10.0,
     val useMarkPriceForStopLoss: Boolean = true,
     val targetPriceSource: TradePriceSource = TradePriceSource.LAST_PRICE,
-    val enabledAlertTypes: Set<String> = TradeAlertType.entries.map { it.name }.toSet()
+    val enabledAlertTypes: Set<String> = TradeAlertType.entries.map { it.name }.toSet(),
+    val signalConfirmationsEnabled: Boolean = true,
+    val entryEventsEnabled: Boolean = true,
+    val takeProfitEventsEnabled: Boolean = true,
+    val breakEvenUpdatesEnabled: Boolean = true,
+    val profitLockUpdatesEnabled: Boolean = true,
+    val trailingStopUpdatesEnabled: Boolean = true,
+    val reversalWarningsEnabled: Boolean = true,
+    val stopLossRiskEventsEnabled: Boolean = true,
+    val finalTradeSummariesEnabled: Boolean = true,
+    val cloudScannerStatusEnabled: Boolean = true,
+    val migratedV2Categories: Boolean = true
 ) {
-    fun isEnabled(type: TradeAlertType): Boolean = type.name in enabledAlertTypes
+    fun isCategoryEnabled(category: NotificationPreferenceCategory): Boolean = when (category) {
+        NotificationPreferenceCategory.SIGNAL_CONFIRMATIONS -> signalConfirmationsEnabled
+        NotificationPreferenceCategory.ENTRY_EVENTS -> entryEventsEnabled
+        NotificationPreferenceCategory.TAKE_PROFIT_EVENTS -> takeProfitEventsEnabled
+        NotificationPreferenceCategory.BREAK_EVEN_UPDATES -> breakEvenUpdatesEnabled
+        NotificationPreferenceCategory.PROFIT_LOCK_UPDATES -> profitLockUpdatesEnabled
+        NotificationPreferenceCategory.TRAILING_STOP_UPDATES -> trailingStopUpdatesEnabled
+        NotificationPreferenceCategory.REVERSAL_WARNINGS -> reversalWarningsEnabled
+        NotificationPreferenceCategory.STOP_LOSS_RISK_EVENTS -> stopLossRiskEventsEnabled
+        NotificationPreferenceCategory.FINAL_TRADE_SUMMARIES -> finalTradeSummariesEnabled
+        NotificationPreferenceCategory.CLOUD_SCANNER_STATUS -> cloudScannerStatusEnabled
+    }
+
+    fun isEnabled(type: TradeAlertType): Boolean {
+        if (!isCategoryEnabled(type.category)) return false
+        return type.name in enabledAlertTypes
+    }
+
+    fun withCategoryEnabled(
+        category: NotificationPreferenceCategory,
+        enabled: Boolean
+    ): TradeNotificationPreferences {
+        val categoryTypes = TradeAlertType.entries
+            .filter { it.category == category }
+            .map { it.name }
+            .toSet()
+        val updatedSet = if (enabled) {
+            enabledAlertTypes + categoryTypes
+        } else {
+            enabledAlertTypes - categoryTypes
+        }
+        return when (category) {
+            NotificationPreferenceCategory.SIGNAL_CONFIRMATIONS -> copy(signalConfirmationsEnabled = enabled, enabledAlertTypes = updatedSet, migratedV2Categories = true)
+            NotificationPreferenceCategory.ENTRY_EVENTS -> copy(entryEventsEnabled = enabled, enabledAlertTypes = updatedSet, migratedV2Categories = true)
+            NotificationPreferenceCategory.TAKE_PROFIT_EVENTS -> copy(takeProfitEventsEnabled = enabled, enabledAlertTypes = updatedSet, migratedV2Categories = true)
+            NotificationPreferenceCategory.BREAK_EVEN_UPDATES -> copy(breakEvenUpdatesEnabled = enabled, enabledAlertTypes = updatedSet, migratedV2Categories = true)
+            NotificationPreferenceCategory.PROFIT_LOCK_UPDATES -> copy(profitLockUpdatesEnabled = enabled, enabledAlertTypes = updatedSet, migratedV2Categories = true)
+            NotificationPreferenceCategory.TRAILING_STOP_UPDATES -> copy(trailingStopUpdatesEnabled = enabled, enabledAlertTypes = updatedSet, migratedV2Categories = true)
+            NotificationPreferenceCategory.REVERSAL_WARNINGS -> copy(reversalWarningsEnabled = enabled, enabledAlertTypes = updatedSet, migratedV2Categories = true)
+            NotificationPreferenceCategory.STOP_LOSS_RISK_EVENTS -> copy(stopLossRiskEventsEnabled = enabled, enabledAlertTypes = updatedSet, migratedV2Categories = true)
+            NotificationPreferenceCategory.FINAL_TRADE_SUMMARIES -> copy(finalTradeSummariesEnabled = enabled, enabledAlertTypes = updatedSet, migratedV2Categories = true)
+            NotificationPreferenceCategory.CLOUD_SCANNER_STATUS -> copy(cloudScannerStatusEnabled = enabled, enabledAlertTypes = updatedSet, migratedV2Categories = true)
+        }
+    }
 }
 
 data class TrackedTradeRecord(
@@ -209,7 +530,10 @@ data class TradeNotificationEvent(
     val stopLoss: Double,
     val tp1: Double,
     val isEstimatedPnl: Boolean,
-    val timestampMillis: Long
+    val timestampMillis: Long,
+    val priority: NotificationEventPriority = alertType.defaultPriority,
+    val eventVersion: Int = 1,
+    val finalSummary: VerifiedFinalTradeSummary? = null
 )
 
 data class TradeEvaluationOutcome(

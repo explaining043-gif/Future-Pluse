@@ -37,7 +37,9 @@ import com.example.model.ReversalProgressionState
 import com.example.model.SignalGateResult
 import com.example.model.SmartEntryTimingState
 import com.example.model.SrReactionType
+import com.example.model.StrategyPermission
 import com.example.model.StructuralLevel
+import com.example.model.StructureBreakEvent
 import com.example.model.StructureBreakType
 import com.example.model.TickerSnapshot
 import com.example.model.Timeframe
@@ -989,5 +991,277 @@ class AdaptiveTrendIntelligenceTest {
 
         val rejectBundle = runWithObstacle(ObstacleDecision.REJECT, passed = false, reason = "Strong HTF supply wall blocks target")
         assertEquals(FinalSignalOutcome.INVALID_SETUP, rejectBundle.finalOutcome)
+    }
+
+    @Test
+    fun earlyTrendEntryAndAntiChaseLifecycleParity() {
+        val (fixture, eval) = evaluateFixture("adaptive_bull_continuation.json")
+        val report = eval.explainableReport!!
+        val inst = eval.institutionalAnalysis!!
+        val preResult = buildPreResultFromEvaluation(eval)
+        val c15 = fixture.m15.map { it.toModel() }
+        val entryStatus = eval.mtfStatuses[Timeframe.M15]!!
+
+        // 1. TREND_EXHAUSTION & REVERSAL_CONFIRMED unlock reversal permissions and block WAIT breakout clearance
+        val exhaustionPerms = MarketRegimeClassifier.contextualPermissionsFor(
+            regime = MarketRegime8.STRONG_BULLISH_TREND,
+            lifecycleStage = TrendLifecycleStage.TREND_EXHAUSTION,
+            reversalState = ReversalProgressionState.NONE
+        )
+        val revConfirmedPerms = MarketRegimeClassifier.contextualPermissionsFor(
+            regime = MarketRegime8.TREND_TRANSITION,
+            lifecycleStage = TrendLifecycleStage.REVERSAL_CONFIRMED,
+            reversalState = ReversalProgressionState.CONFIRMED_STRUCTURAL_REVERSAL
+        )
+        assertTrue(StrategyPermission.REVERSAL_CHOCH_SWEEP in exhaustionPerms)
+        assertTrue(StrategyPermission.REVERSAL_CHOCH_SWEEP in revConfirmedPerms)
+
+        val strongWall = StructuralLevel(
+            price = 10180.0,
+            isResistance = true,
+            reactionCount = 4,
+            weightedReactions = 3.6,
+            lastReactionAgeBars = 4,
+            invalidationCount = 0,
+            isInvalidated = false,
+            rejectionStrength = 0.65,
+            volumeRatioAtLevel = 2.2,
+            sourceTimeframe = Timeframe.H4
+        )
+        val emptyPa = PriceActionSetup(
+            structure = MarketStructureState.UPTREND_HH_HL,
+            confirmedBreakout = BreakoutDirection.NONE,
+            breakoutRetest = BreakoutDirection.NONE,
+            candlePattern = CandlePatternType.NONE,
+            srReaction = SrReactionType.NONE,
+            swingHighs = listOf(10180.0),
+            swingLows = emptyList(),
+            details = emptyList(),
+            resistanceLevels = listOf(strongWall),
+            supportLevels = emptyList()
+        )
+        val plan = NetTradePlan(
+            direction = HighAccuracyDecision.CONFIRMED_LONG,
+            entryPrice = 10000.0,
+            stopLoss = 9850.0,
+            takeProfit1 = 10225.0,
+            takeProfit2 = 10375.0,
+            takeProfit3 = 10525.0,
+            positionSizeUnits = 1.0,
+            notionalUsd = 10000.0,
+            requiredMarginUsd = 1000.0,
+            estLiquidationPrice = 9050.0,
+            estLiquidationDistancePct = 9.5,
+            grossRiskRewardTp1 = 1.5,
+            grossRiskRewardTp2 = 2.5,
+            netRiskRewardTp1 = 1.38,
+            netRiskRewardTp2 = 2.30,
+            roundTripFeeAndSlippagePct = 0.16,
+            estimatedFundingCostPct = 0.01,
+            netRiskDollar = 167.0
+        )
+        val activeWaitObs = StructuralObstacleAssessor.assess(
+            isShort = false,
+            entryTimeframe = Timeframe.M15,
+            entryClosePrice = 10000.0,
+            atr14 = 200.0,
+            entryVolumeRatio = 1.2,
+            candidatePlan = plan,
+            entryPa = emptyPa,
+            tfPriceActionMap = mapOf(Timeframe.H4 to emptyPa),
+            config = BotConfig(minNetRiskRewardRatio = 1.2),
+            selectedStrategy = AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+            regime = MarketRegime8.STRONG_BULLISH_TREND,
+            lifecycleStage = TrendLifecycleStage.ACTIVE_TREND
+        )
+        val exhaustedRejectObs = StructuralObstacleAssessor.assess(
+            isShort = false,
+            entryTimeframe = Timeframe.M15,
+            entryClosePrice = 10000.0,
+            atr14 = 200.0,
+            entryVolumeRatio = 1.2,
+            candidatePlan = plan,
+            entryPa = emptyPa,
+            tfPriceActionMap = mapOf(Timeframe.H4 to emptyPa),
+            config = BotConfig(minNetRiskRewardRatio = 1.2),
+            selectedStrategy = AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+            regime = MarketRegime8.STRONG_BULLISH_TREND,
+            lifecycleStage = TrendLifecycleStage.TREND_EXHAUSTION
+        )
+        assertEquals(ObstacleDecision.WAIT, activeWaitObs.decision)
+        assertEquals(ObstacleDecision.REJECT, exhaustedRejectObs.decision)
+        assertFalse(exhaustedRejectObs.passed)
+
+        // 2. Early formation permits NEUTRAL 4H transition when 1H BOS aligns, while BEARISH 4H still blocks
+        val baseStatus = entryStatus
+        val earlyMtfStatuses = mapOf(
+            Timeframe.D1 to baseStatus.copy(timeframe = Timeframe.D1, trend = TrendBias.NEUTRAL, marketStructure = MarketStructureState.RANGING, adx14 = 18.0),
+            Timeframe.H4 to baseStatus.copy(timeframe = Timeframe.H4, trend = TrendBias.NEUTRAL, marketStructure = MarketStructureState.TRANSITION, adx14 = 19.0),
+            Timeframe.H1 to baseStatus.copy(timeframe = Timeframe.H1, trend = TrendBias.BULLISH, marketStructure = MarketStructureState.UPTREND_HH_HL, adx14 = 24.0),
+            Timeframe.M15 to baseStatus.copy(timeframe = Timeframe.M15, trend = TrendBias.BULLISH, marketStructure = MarketStructureState.UPTREND_HH_HL, adx14 = 25.0)
+        )
+        val h1BosBreak = StructureBreakEvent(StructureBreakType.BOS_BULLISH, 100.0, 48, 2, 101.0)
+        val h1Struct = inst.entryStructure.copy(
+            state = MarketStructureState.UPTREND_HH_HL,
+            lastEvent = h1BosBreak,
+            latestBos = h1BosBreak
+        )
+        val earlyLifecycle = preResult.lifecycleReport.copy(
+            stage = TrendLifecycleStage.EARLY_FORMATION,
+            blocksNewContinuation = false
+        )
+        val earlyMtfAllows = AdaptiveMtfEngine.evaluate(
+            strategy = AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+            candidateIsShort = false,
+            entryTimeframe = Timeframe.M15,
+            orderedTimeframes = listOf(Timeframe.D1, Timeframe.H4, Timeframe.H1, Timeframe.M15),
+            statusesByTimeframe = earlyMtfStatuses,
+            structuresByTimeframe = mapOf(Timeframe.H1 to h1Struct),
+            liquidityByTimeframe = emptyMap(),
+            lifecycleReport = earlyLifecycle,
+            hasEntryTrigger = true
+        )
+        assertTrue(earlyMtfAllows.allowsCandidate)
+        assertFalse(earlyMtfAllows.conflictBlocksStrategy)
+
+        val opposing4hMtf = AdaptiveMtfEngine.evaluate(
+            strategy = AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+            candidateIsShort = false,
+            entryTimeframe = Timeframe.M15,
+            orderedTimeframes = listOf(Timeframe.D1, Timeframe.H4, Timeframe.H1, Timeframe.M15),
+            statusesByTimeframe = earlyMtfStatuses + (Timeframe.H4 to baseStatus.copy(
+                timeframe = Timeframe.H4,
+                trend = TrendBias.BEARISH,
+                marketStructure = MarketStructureState.DOWNTREND_LH_LL,
+                adx14 = 26.0
+            )),
+            structuresByTimeframe = emptyMap(),
+            liquidityByTimeframe = emptyMap(),
+            lifecycleReport = earlyLifecycle,
+            hasEntryTrigger = true
+        )
+        assertTrue(opposing4hMtf.conflictBlocksStrategy)
+        assertFalse(opposing4hMtf.allowsCandidate)
+
+        // 3. SmartEntryTiming: EARLY_FORMATION avoids lagging EMA200 penalty; TREND_EXHAUSTION blocks continuation
+        val close = c15.last().close
+        val counterEma200Status = entryStatus.copy(
+            ema9 = close * 0.996,
+            ema21 = close * 0.993,
+            ema50 = close * 0.995,
+            ema200 = close * 1.03,
+            rsi14 = 56.0,
+            macdHist = kotlin.math.abs(entryStatus.macdHist) + 0.001
+        )
+        val earlyTiming = SmartEntryTimingEngine.analyze(
+            symbol = fixture.symbol,
+            timeframe = Timeframe.M15,
+            candles = c15,
+            isShort = false,
+            entryPrice = close,
+            atr = entryStatus.atr14,
+            fibonacci = null,
+            failedBreakout = null,
+            marketStructure = inst.entryStructure,
+            smc = inst.smc,
+            vwap = null,
+            netTradePlan = eval.netTradePlan,
+            volumeRatio = eval.volumeRatio,
+            rsi = 56.0,
+            macdHist = counterEma200Status.macdHist,
+            nowMillis = fixture.nowMs,
+            entryStatus = counterEma200Status,
+            priceAction = eval.priceAction,
+            orderFlow = null,
+            obstacleAssessment = eval.obstacleAssessment,
+            liquidity = inst.liquidity,
+            adaptiveStrategy = AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+            adaptiveMtfAllows = true,
+            lifecycleStage = TrendLifecycleStage.EARLY_FORMATION
+        )
+        val matureCounterEmaTiming = SmartEntryTimingEngine.analyze(
+            symbol = fixture.symbol,
+            timeframe = Timeframe.M15,
+            candles = c15,
+            isShort = false,
+            entryPrice = close,
+            atr = entryStatus.atr14,
+            fibonacci = null,
+            failedBreakout = null,
+            marketStructure = inst.entryStructure,
+            smc = inst.smc,
+            vwap = null,
+            netTradePlan = eval.netTradePlan,
+            volumeRatio = eval.volumeRatio,
+            rsi = 56.0,
+            macdHist = counterEma200Status.macdHist,
+            nowMillis = fixture.nowMs,
+            entryStatus = counterEma200Status,
+            priceAction = eval.priceAction,
+            orderFlow = null,
+            obstacleAssessment = eval.obstacleAssessment,
+            liquidity = inst.liquidity,
+            adaptiveStrategy = AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+            adaptiveMtfAllows = true,
+            lifecycleStage = TrendLifecycleStage.MATURE_TREND
+        )
+        assertTrue(earlyTiming.trendScore > matureCounterEmaTiming.trendScore)
+        assertTrue(earlyTiming.positiveFactors.any { it.contains("Early trend formation reclaiming EMA21") })
+        assertTrue(earlyTiming.positiveFactors.any { it.contains("favorable entry asymmetry") })
+
+        val exhaustedTiming = SmartEntryTimingEngine.analyze(
+            symbol = fixture.symbol,
+            timeframe = Timeframe.M15,
+            candles = c15,
+            isShort = false,
+            entryPrice = close,
+            atr = entryStatus.atr14,
+            fibonacci = null,
+            failedBreakout = null,
+            marketStructure = inst.entryStructure,
+            smc = inst.smc,
+            vwap = null,
+            netTradePlan = eval.netTradePlan,
+            volumeRatio = eval.volumeRatio,
+            rsi = 56.0,
+            macdHist = counterEma200Status.macdHist,
+            nowMillis = fixture.nowMs,
+            entryStatus = entryStatus,
+            priceAction = eval.priceAction,
+            orderFlow = null,
+            obstacleAssessment = eval.obstacleAssessment,
+            liquidity = inst.liquidity,
+            adaptiveStrategy = AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+            adaptiveMtfAllows = true,
+            lifecycleStage = TrendLifecycleStage.TREND_EXHAUSTION
+        )
+        assertNotEquals(SmartEntryTimingState.ENTER_NOW, exhaustedTiming.timingState)
+        assertTrue(exhaustedTiming.negativeFactors.any { it.contains("trend exhaustion", ignoreCase = true) })
+
+        val exhaustedReport = AdaptiveTrendIntelligenceController.finalizeDecisionReport(
+            preResult = preResult.copy(
+                lifecycleReport = preResult.lifecycleReport.copy(
+                    stage = TrendLifecycleStage.TREND_EXHAUSTION,
+                    blocksNewContinuation = true
+                )
+            ),
+            isSpotFallback = false,
+            noDataIssues = true,
+            candidatePlan = eval.netTradePlan,
+            obstacleAssessment = eval.obstacleAssessment!!,
+            smartEntryTiming = exhaustedTiming,
+            trendReversal = null,
+            confirmationConflicts = emptyList(),
+            elliottBlocksSignal = false,
+            elliottBlockReason = null,
+            finalOutcome = FinalSignalOutcome.NO_TRADE,
+            missingConfirmations = emptyList(),
+            closedCandleTimeMillis = fixture.nowMs,
+            entryTimeframe = Timeframe.M15,
+            minNetRr = 1.5,
+            momentumReport = report.momentumReport
+        )
+        assertTrue(exhaustedReport.lateEntryDetected)
+        assertTrue(exhaustedReport.blockReasons.any { it.code == "LATE_ENTRY_EXTENSION_BLOCK" })
     }
 }

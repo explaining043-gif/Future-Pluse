@@ -434,14 +434,19 @@ object TrendLifecycleEngine {
             else -> ReversalProgressionState.NONE
         }
 
-        // Classify 5 Trend Lifecycle Stages cleanly without relying solely on age
-        val isEarlyTrend = dominantBias != DirectionalBias.NEUTRAL &&
-            (adx14 in 15.0..28.0 && adxDelta5 >= 0.0) &&
-            absExtensionAtr < 1.35 &&
-            emaSeparationPct < 1.8 &&
-            cappedExhaustion < 32 &&
-            ((dominantBias == DirectionalBias.BULLISH && (bosBull || chochBull || regimeReport.trendPersistencePct < 75.0)) ||
-                (dominantBias == DirectionalBias.BEARISH && (bosBear || chochBear || regimeReport.trendPersistencePct < 75.0)))
+        val isEarlyTrend = (adx14 < 22.0 && absExtensionAtr < 1.2) || regimeReport.regime == MarketRegime8.TREND_TRANSITION
+
+        val isEarlyFormation = dominantBias != DirectionalBias.NEUTRAL &&
+            emaSeparationPct < 1.35 &&
+            ((adx14 in 11.0..23.5 && adxDelta5 >= -0.5) || (chochBull || chochBear || bullSweep || bearSweep || bosBull || bosBear) && absExtensionAtr < 1.1) &&
+            absExtensionAtr < 1.1 &&
+            cappedExhaustion < 24
+
+        val isEarlyExpansion = dominantBias != DirectionalBias.NEUTRAL &&
+            (adx14 in 20.0..29.0 && adxDelta5 >= 0.0) &&
+            absExtensionAtr in 0.4..1.6 &&
+            emaSeparationPct in 0.4..1.5 &&
+            cappedExhaustion < 28
 
         val hasStructuralOrTrapClue = hasCounterChoch || hasCounterSweep || hasCounterDiv ||
             (dominantBias == DirectionalBias.BULLISH && bullTrap) ||
@@ -458,13 +463,16 @@ object TrendLifecycleEngine {
                 (hasStructuralOrTrapClue && cappedExhaustion >= 48) ||
                     (hasRealExhaustionClue && cappedExhaustion >= 62)
                 ) ->
-                TrendLifecycleStage.EXHAUSTED_TREND
+                TrendLifecycleStage.TREND_EXHAUSTION
             reversalState == ReversalProgressionState.DEVELOPING_REVERSAL ||
                 cappedExhaustion >= 32 ||
                 (regimeReport.trendPersistencePct >= 78.0 && adx14 >= 26.0 && emaSeparationPct >= 1.2) ->
                 TrendLifecycleStage.MATURE_TREND
+            isEarlyFormation -> TrendLifecycleStage.EARLY_FORMATION
+            isEarlyExpansion -> TrendLifecycleStage.EARLY_EXPANSION
             isEarlyTrend || regimeReport.regime == MarketRegime8.TREND_TRANSITION ->
                 TrendLifecycleStage.EARLY_TREND
+            adx14 >= 28.0 && absExtensionAtr >= 1.2 -> TrendLifecycleStage.TREND_EXPANSION
             else -> TrendLifecycleStage.ACTIVE_TREND
         }
 
@@ -474,7 +482,9 @@ object TrendLifecycleEngine {
 
         val freshBreakoutOrPullbackReset = freshBreakoutReset
 
-        val blocksNewContinuation = (stage == TrendLifecycleStage.EXHAUSTED_TREND ||
+        val blocksNewContinuation = (stage == TrendLifecycleStage.TREND_EXHAUSTION ||
+            stage == TrendLifecycleStage.EXHAUSTED_TREND ||
+            stage == TrendLifecycleStage.REVERSAL_CONFIRMED ||
             stage == TrendLifecycleStage.REVERSAL_NEW_TREND) &&
             !freshBreakoutOrPullbackReset &&
             !acceleratingAlignedMomentum

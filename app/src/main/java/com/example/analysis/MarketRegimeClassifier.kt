@@ -290,7 +290,9 @@ object MarketRegimeClassifier {
         reversalState: ReversalProgressionState
     ): Set<StrategyPermission> {
         val base = strategyPermissionsFor(regime).first.toMutableSet()
-        val hasReversalContext = lifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND ||
+        val hasReversalContext = lifecycleStage == TrendLifecycleStage.TREND_EXHAUSTION ||
+            lifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND ||
+            lifecycleStage == TrendLifecycleStage.REVERSAL_CONFIRMED ||
             lifecycleStage == TrendLifecycleStage.REVERSAL_NEW_TREND ||
             (lifecycleStage == TrendLifecycleStage.MATURE_TREND &&
                 (reversalState == ReversalProgressionState.DEVELOPING_REVERSAL ||

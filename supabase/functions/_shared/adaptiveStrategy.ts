@@ -94,7 +94,9 @@ function determineCandidateSpecs(params: {
         divLower.includes("bear");
 
     const reversalContextActive =
+        lifecycleReport.stage === TrendLifecycleStage.TREND_EXHAUSTION ||
         lifecycleReport.stage === TrendLifecycleStage.EXHAUSTED_TREND ||
+        lifecycleReport.stage === TrendLifecycleStage.REVERSAL_CONFIRMED ||
         lifecycleReport.stage === TrendLifecycleStage.REVERSAL_NEW_TREND ||
         lifecycleReport.reversalState === ReversalProgressionState.DEVELOPING_REVERSAL ||
         lifecycleReport.reversalState === ReversalProgressionState.CONFIRMED_STRUCTURAL_REVERSAL ||
@@ -369,7 +371,10 @@ export function selectStrategyAndAssess(params: {
 
     const trendNotExhausted =
         !lifecycleReport.blocksNewContinuation &&
+        lifecycleReport.stage !== TrendLifecycleStage.TREND_EXHAUSTION &&
         lifecycleReport.stage !== TrendLifecycleStage.EXHAUSTED_TREND &&
+        lifecycleReport.stage !== TrendLifecycleStage.REVERSAL_CONFIRMED &&
+        lifecycleReport.stage !== TrendLifecycleStage.REVERSAL_NEW_TREND &&
         lifecycleReport.reversalState !== ReversalProgressionState.CONFIRMED_STRUCTURAL_REVERSAL &&
         lifecycleReport.reversalState !== ReversalProgressionState.NEW_TREND_ESTABLISHED;
 
@@ -535,19 +540,21 @@ export function finalizeDecisionReport(params: {
     }
 
     const absExtAtr = Math.abs(preResult.lifecycleReport.extensionAtr);
+    const lcStage = preResult.lifecycleReport.stage;
+    const isTrendFollowing =
+        preResult.selectedStrategy === AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
+        preResult.selectedStrategy === AdaptiveStrategyType.BEARISH_TREND_FOLLOWING;
     const lateEntryDetected =
         smartEntryTiming.timingState === SmartEntryTimingState.WAIT_PULLBACK ||
+        (isTrendFollowing &&
+            (lcStage === TrendLifecycleStage.TREND_EXHAUSTION || lcStage === TrendLifecycleStage.EXHAUSTED_TREND)) ||
         (absExtAtr >= 2.4 && Math.abs(momentumReport.priceVsEma20Pct) >= 2.0) ||
         Math.abs(momentumReport.priceVsEma20Pct) >= 3.2;
     const lateEntryWarning = lateEntryDetected
-        ? `Late/extended entry warning: price ${absExtAtr.toFixed(2)}x ATR (${momentumReport.priceVsEma20Pct >= 0 ? "+" : ""}${momentumReport.priceVsEma20Pct.toFixed(2)}%) from EMA20.`
+        ? `Late/extended entry warning: price ${absExtAtr.toFixed(2)}x ATR (${momentumReport.priceVsEma20Pct >= 0 ? "+" : ""}${momentumReport.priceVsEma20Pct.toFixed(2)}%) from EMA20 [${lcStage}].`
         : null;
 
-    if (
-        lateEntryDetected &&
-        (preResult.selectedStrategy === AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
-            preResult.selectedStrategy === AdaptiveStrategyType.BEARISH_TREND_FOLLOWING)
-    ) {
+    if (lateEntryDetected && isTrendFollowing) {
         blockReasons.push({
             code: "LATE_ENTRY_EXTENSION_BLOCK",
             category: SignalBlockCategory.QUALITY_CONTROL,

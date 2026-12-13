@@ -6,10 +6,15 @@ package com.example.model
  */
 
 enum class TrendLifecycleStage(val label: String) {
+    EARLY_FORMATION("Early Formation"),
+    EARLY_EXPANSION("Early Expansion"),
     EARLY_TREND("Early Trend"),
+    TREND_EXPANSION("Trend Expansion"),
     ACTIVE_TREND("Active Trend"),
     MATURE_TREND("Mature Trend"),
+    TREND_EXHAUSTION("Trend Exhaustion"),
     EXHAUSTED_TREND("Exhausted Trend"),
+    REVERSAL_CONFIRMED("Reversal Confirmed"),
     REVERSAL_NEW_TREND("Reversal / New Trend")
 }
 

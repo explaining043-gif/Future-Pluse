@@ -185,7 +185,13 @@ object StructuralObstacleAssessor {
                     selectedStrategy != null &&
                     primary.obstacleNetRr >= 0.90 &&
                     primary.distanceAtr >= 0.75 &&
-                    (isBreakout || isReversalOrRange || (isContinuation && lifecycleStage != TrendLifecycleStage.EXHAUSTED_TREND))
+                    (isBreakout ||
+                        isReversalOrRange ||
+                        (isContinuation &&
+                            lifecycleStage != TrendLifecycleStage.EXHAUSTED_TREND &&
+                            lifecycleStage != TrendLifecycleStage.TREND_EXHAUSTION &&
+                            lifecycleStage != TrendLifecycleStage.REVERSAL_CONFIRMED &&
+                            lifecycleStage != TrendLifecycleStage.REVERSAL_NEW_TREND))
 
                 decision = when {
                     clearedStrong -> ObstacleDecision.PASS

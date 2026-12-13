@@ -863,7 +863,9 @@ export function evaluateCloudSymbolWithCache(
         const hasStructuralHtfSweep = sweep && sweep.confirmedByClose && sweep.sweepBarAge <= 5 &&
             isStructuralOrSignificantSweepPool(String(sweep.poolType), sweep.wickDepthAtr);
         if (
+            lc.stage === TrendLifecycleStage.TREND_EXHAUSTION ||
             lc.stage === TrendLifecycleStage.EXHAUSTED_TREND ||
+            lc.stage === TrendLifecycleStage.REVERSAL_CONFIRMED ||
             lc.stage === TrendLifecycleStage.REVERSAL_NEW_TREND ||
             (lc.exhaustionScore >= 52 && (lc.hasChochShift || lc.hasRsiOrMacdDivergence || hasStructuralHtfSweep))
         ) {
@@ -1188,7 +1190,9 @@ export function evaluateCloudSymbolWithCache(
     const atrPct = (a15m.snapshot.atr14 / entryPrice) * 100;
     const lcStage = adaptivePreResult.lifecycleReport.stage;
     const extBlockedByLifecycle = lifecycleBlocksContinuation ||
-        ((lcStage === TrendLifecycleStage.EXHAUSTED_TREND || lcStage === TrendLifecycleStage.MATURE_TREND) &&
+        ((lcStage === TrendLifecycleStage.TREND_EXHAUSTION ||
+            lcStage === TrendLifecycleStage.EXHAUSTED_TREND ||
+            lcStage === TrendLifecycleStage.MATURE_TREND) &&
             Math.abs(adaptivePreResult.lifecycleReport.extensionAtr) >= 2.2);
     const extAcceptable = !extBlockedByLifecycle && atrPct >= 0.15 && atrPct <= 6.5 && a15m.bbWidthPct <= 14.0;
     gates.push({
@@ -1330,7 +1334,8 @@ export function evaluateCloudSymbolWithCache(
         hasMtfConsensus,
         highAccuracyScorePassed,
         adaptiveStrategy: selectedStrategy,
-        adaptiveMtfAllows
+        adaptiveMtfAllows,
+        lifecycleStage: adaptivePreResult.lifecycleReport.stage
     });
 
     const hasTrendlineBreakStructure = tlBreak !== null && tlBreak.brokenAbove === !candidateIsShort;

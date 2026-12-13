@@ -193,11 +193,30 @@ object AdaptiveMtfEngine {
             AdaptiveMtfMode.TREND_CONTINUATION -> {
                 val mainAligned = (wantBull && mainRole.trendBias.isBullish) || (!wantBull && mainRole.trendBias.isBearish)
                 val macroSupportsOrNeutral = !macroOpposes
+                val isEarlyLifecycle = lifecycleReport.stage == TrendLifecycleStage.EARLY_FORMATION ||
+                    lifecycleReport.stage == TrendLifecycleStage.EARLY_EXPANSION ||
+                    lifecycleReport.stage == TrendLifecycleStage.EARLY_TREND
+                val shortTermAlignedStrict = (wantBull && shortTermRole.trendBias.isBullish) ||
+                    (!wantBull && shortTermRole.trendBias.isBearish)
+                val earlyMainNeutralTransition = isEarlyLifecycle &&
+                    !mainOpposes &&
+                    !macroOpposes &&
+                    !shortTermOpposes &&
+                    shortTermAlignedStrict &&
+                    (mainRole.hasBosTowardCandidate ||
+                        mainRole.hasChochTowardCandidate ||
+                        mainRole.structureState == MarketStructureState.TRANSITION ||
+                        shortTermRole.hasBosTowardCandidate ||
+                        shortTermRole.hasChochTowardCandidate)
                 val conflict = !mainAligned || !macroSupportsOrNeutral || shortTermOpposes
                 val alignPct = ((alignedCountExact.toDouble() / roleAssessments.size) * 100.0).toInt().coerceIn(0, 100)
                 val highVolTolerance = strategy == AdaptiveStrategyType.HIGH_VOLATILITY && mainAligned && !macroOpposes
 
-                val blocks = if (highVolTolerance) !mainAligned || !macroSupportsOrNeutral else conflict
+                val blocks = when {
+                    highVolTolerance -> !mainAligned || !macroSupportsOrNeutral
+                    earlyMainNeutralTransition -> false
+                    else -> conflict
+                }
                 val allows = !blocks && (shortTermAlignedOrTransition || entryAlignedOrShift)
                 val requiresWait = !blocks && allows && !hasEntryTrigger
 
@@ -210,7 +229,11 @@ object AdaptiveMtfEngine {
                     allowsCandidate = allows,
                     requiresWait = requiresWait,
                     explanation = if (!blocks) {
-                        "Trend continuation aligned ($alignedCountExact aligned, $neutralCountExact neutral, $opposingCountExact opposing) across ${mainRole.timeframe.label} main structure and ${shortTermRole.timeframe.label} context."
+                        if (earlyMainNeutralTransition && !mainAligned) {
+                            "Early trend formation aligned across ${shortTermRole.timeframe.label}/${entryRole.timeframe.label} with non-opposing ${mainRole.timeframe.label} ($alignedCountExact aligned, $neutralCountExact neutral)."
+                        } else {
+                            "Trend continuation aligned ($alignedCountExact aligned, $neutralCountExact neutral, $opposingCountExact opposing) across ${mainRole.timeframe.label} main structure and ${shortTermRole.timeframe.label} context."
+                        }
                     } else {
                         "HTF trend continuation conflict: 1D=${macroRole?.trendBias?.label ?: "N/A"}, ${mainRole.timeframe.label}=${mainRole.trendBias.label}, ${shortTermRole.timeframe.label}=${shortTermRole.trendBias.label}."
                     },
@@ -248,7 +271,9 @@ object AdaptiveMtfEngine {
                         (macroRole?.isExhausted == true) ||
                         (macroRole?.timeframe in exhaustedTimeframes) ||
                         (!mainOpposes && !macroOpposes &&
-                            (lifecycleReport.stage == TrendLifecycleStage.EXHAUSTED_TREND ||
+                            (lifecycleReport.stage == TrendLifecycleStage.TREND_EXHAUSTION ||
+                                lifecycleReport.stage == TrendLifecycleStage.EXHAUSTED_TREND ||
+                                lifecycleReport.stage == TrendLifecycleStage.REVERSAL_CONFIRMED ||
                                 lifecycleReport.stage == TrendLifecycleStage.REVERSAL_NEW_TREND ||
                                 lifecycleReport.exhaustionScore >= 42))
                     )

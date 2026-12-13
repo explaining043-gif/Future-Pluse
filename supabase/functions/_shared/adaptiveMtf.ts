@@ -276,6 +276,23 @@ export function evaluateAdaptiveMtf(params: {
     if (mode === AdaptiveMtfMode.TREND_CONTINUATION) {
         const mainAligned = (wantBull && isBullish(mainRole.trendBias)) || (!wantBull && isBearish(mainRole.trendBias));
         const macroSupportsOrNeutral = !macroOpposes;
+        const isEarlyLifecycle =
+            lifecycleReport.stage === TrendLifecycleStage.EARLY_FORMATION ||
+            lifecycleReport.stage === TrendLifecycleStage.EARLY_EXPANSION ||
+            lifecycleReport.stage === TrendLifecycleStage.EARLY_TREND;
+        const shortTermAlignedStrict =
+            (wantBull && isBullish(shortTermRole.trendBias)) || (!wantBull && isBearish(shortTermRole.trendBias));
+        const earlyMainNeutralTransition =
+            isEarlyLifecycle &&
+            !mainOpposes &&
+            !macroOpposes &&
+            !shortTermOpposes &&
+            shortTermAlignedStrict &&
+            (mainRole.hasBosTowardCandidate ||
+                mainRole.hasChochTowardCandidate ||
+                mainRole.structureState === MarketStructureState.TRANSITION ||
+                shortTermRole.hasBosTowardCandidate ||
+                shortTermRole.hasChochTowardCandidate);
         const conflict = !mainAligned || !macroSupportsOrNeutral || shortTermOpposes;
         const alignPct = clamp(
             Math.trunc(((strictAlignedCount + neutralTfCount * 0.25) / roleAssessments.length) * 100.0),
@@ -284,7 +301,11 @@ export function evaluateAdaptiveMtf(params: {
         );
         const highVolTolerance = strategy === AdaptiveStrategyType.HIGH_VOLATILITY && mainAligned && !macroOpposes;
 
-        const blocks = highVolTolerance ? !mainAligned || !macroSupportsOrNeutral : conflict;
+        const blocks = highVolTolerance
+            ? !mainAligned || !macroSupportsOrNeutral
+            : earlyMainNeutralTransition
+            ? false
+            : conflict;
         const allows = !blocks && (shortTermAlignedOrTransition || entryAlignedOrShift);
         const requiresWait = !blocks && allows && !hasEntryTrigger;
 
@@ -297,7 +318,9 @@ export function evaluateAdaptiveMtf(params: {
             allowsCandidate: allows,
             requiresWait,
             explanation: !blocks
-                ? `Trend continuation aligned across ${mainRole.timeframe} main structure and ${shortTermRole.timeframe} context (${strictAlignedCount} aligned, ${neutralTfCount} neutral, ${opposingTfCount} opposing).`
+                ? earlyMainNeutralTransition && !mainAligned
+                    ? `Early trend formation aligned across ${shortTermRole.timeframe}/${entryRole.timeframe} with non-opposing ${mainRole.timeframe} (${strictAlignedCount} aligned, ${neutralTfCount} neutral).`
+                    : `Trend continuation aligned across ${mainRole.timeframe} main structure and ${shortTermRole.timeframe} context (${strictAlignedCount} aligned, ${neutralTfCount} neutral, ${opposingTfCount} opposing).`
                 : `HTF trend continuation conflict: 1D=${macroRole?.trendBias ?? "N/A"}, ${mainRole.timeframe}=${mainRole.trendBias}, ${shortTermRole.timeframe}=${shortTermRole.trendBias}.`,
             alignedCount: strictAlignedCount,
             neutralCount: neutralTfCount,
@@ -333,7 +356,9 @@ export function evaluateAdaptiveMtf(params: {
                 (macroRole !== null && exhaustedTimeframes.has(macroRole.timeframe)) ||
                 (!mainOpposes &&
                     !macroOpposes &&
-                    (lifecycleReport.stage === TrendLifecycleStage.EXHAUSTED_TREND ||
+                    (lifecycleReport.stage === TrendLifecycleStage.TREND_EXHAUSTION ||
+                        lifecycleReport.stage === TrendLifecycleStage.EXHAUSTED_TREND ||
+                        lifecycleReport.stage === TrendLifecycleStage.REVERSAL_CONFIRMED ||
                         lifecycleReport.stage === TrendLifecycleStage.REVERSAL_NEW_TREND ||
                         lifecycleReport.exhaustionScore >= 42)));
 

@@ -213,7 +213,8 @@ object EarlyReversalExitAnalyzer {
         if (trendHealth.momentumState == "Momentum Slowing" || trendHealth.momentumState == "Opposing Pressure") {
             signals += trendHealth.momentumState
         }
-        if (context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND &&
+        if ((context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND ||
+                context.trendLifecycleStage == TrendLifecycleStage.TREND_EXHAUSTION) &&
             (trendHealth.momentumState != "Healthy Expansion" || !trendHealth.emaAlignmentAligned || revRiskAgainstPosition >= 35)
         ) {
             signals += "Trend lifecycle extended alongside weakening signals"

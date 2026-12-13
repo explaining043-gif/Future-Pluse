@@ -5,10 +5,15 @@ import type { EntryTriggerType, FinalSignalOutcome } from "./scoring.ts";
 import type { ReversalDirection, ReversalRiskLevel } from "./reversal.ts";
 
 export const TrendLifecycleStage = {
+    EARLY_FORMATION: "EARLY_FORMATION",
+    EARLY_EXPANSION: "EARLY_EXPANSION",
     EARLY_TREND: "EARLY_TREND",
+    TREND_EXPANSION: "TREND_EXPANSION",
     ACTIVE_TREND: "ACTIVE_TREND",
     MATURE_TREND: "MATURE_TREND",
+    TREND_EXHAUSTION: "TREND_EXHAUSTION",
     EXHAUSTED_TREND: "EXHAUSTED_TREND",
+    REVERSAL_CONFIRMED: "REVERSAL_CONFIRMED",
     REVERSAL_NEW_TREND: "REVERSAL_NEW_TREND"
 } as const;
 export type TrendLifecycleStage = (typeof TrendLifecycleStage)[keyof typeof TrendLifecycleStage];

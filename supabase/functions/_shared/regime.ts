@@ -30,10 +30,15 @@ export const ALL_STRATEGY_PERMISSIONS: StrategyPermission[] = [
 export type RegimeDirectionalBias = "BULLISH" | "BEARISH" | "NEUTRAL";
 export type RegimeVolatilityCondition = "COMPRESSED" | "LOW" | "NORMAL" | "EXPANDING" | "EXTREME";
 export type RegimeLifecycleStageLike =
+    | "EARLY_FORMATION"
+    | "EARLY_EXPANSION"
     | "EARLY_TREND"
+    | "TREND_EXPANSION"
     | "ACTIVE_TREND"
     | "MATURE_TREND"
+    | "TREND_EXHAUSTION"
     | "EXHAUSTED_TREND"
+    | "REVERSAL_CONFIRMED"
     | "REVERSAL_NEW_TREND";
 export type RegimeReversalStateLike =
     | "NONE"
@@ -105,7 +110,9 @@ export function contextualPermissionsFor(
 ): StrategyPermission[] {
     const base = new Set<StrategyPermission>(strategyPermissionsFor(regime));
     const hasReversalContext =
+        lifecycleStage === "TREND_EXHAUSTION" ||
         lifecycleStage === "EXHAUSTED_TREND" ||
+        lifecycleStage === "REVERSAL_CONFIRMED" ||
         lifecycleStage === "REVERSAL_NEW_TREND" ||
         (lifecycleStage === "MATURE_TREND" &&
             (reversalState === "DEVELOPING_REVERSAL" ||

@@ -84,7 +84,9 @@ object AdaptiveProfitRunnerEngine {
             if (signed >= -atr * 0.15) abs(signed) / atr else Double.POSITIVE_INFINITY
         } else Double.POSITIVE_INFINITY
 
-        val exhaustedWithRealWeakness = context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND && (
+        val isExhaustedStage = context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND ||
+            context.trendLifecycleStage == TrendLifecycleStage.TREND_EXHAUSTION
+        val exhaustedWithRealWeakness = isExhaustedStage && (
             !trendHealth.emaAlignmentAligned ||
                 trendHealth.momentumState == "Momentum Slowing" ||
                 trendHealth.momentumState == "Opposing Pressure" ||
@@ -123,7 +125,7 @@ object AdaptiveProfitRunnerEngine {
             if (reversalAssessment.tier == ReversalExitTier.NORMAL_PULLBACK) {
                 add("Minor retracements remain within normal pullback noise (no structural break)")
             }
-            if (context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND &&
+            if (isExhaustedStage &&
                 (runnerState == AdaptiveRunnerState.STRONG_CONTINUATION || runnerState == AdaptiveRunnerState.HEALTHY_CONTINUATION)
             ) {
                 add("Extended trend lifecycle remains structurally aligned — trailing SL protects profit instead of premature exit")

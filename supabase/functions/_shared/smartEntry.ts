@@ -11,7 +11,7 @@ import type { NetTradePlan } from "./risk.ts";
 import { ObstacleCategory, ObstacleDecision, type StructuralObstacleAssessment } from "./obstacles.ts";
 import { ModuleDataQuality, ModuleDirection, type OrderFlowAnalysis } from "./orderFlow.ts";
 import type { TrendBiasLevel } from "./mtfStructure.ts";
-import { AdaptiveStrategyType } from "./adaptiveModels.ts";
+import { AdaptiveStrategyType, TrendLifecycleStage } from "./adaptiveModels.ts";
 
 export const SmartEntryTimingState = {
     ENTER_NOW: "ENTER_NOW",
@@ -86,6 +86,7 @@ export interface SmartEntryTimingInput {
     timeframeDurationMs?: number;
     adaptiveStrategy?: AdaptiveStrategyType | null;
     adaptiveMtfAllows?: boolean;
+    lifecycleStage?: TrendLifecycleStage | null;
 }
 
 function isTrendBullish(b: TrendBiasLevel): boolean {
@@ -153,7 +154,8 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
         minEntryQualityScore = 70,
         timeframeDurationMs = 15 * 60 * 1000,
         adaptiveStrategy = null,
-        adaptiveMtfAllows = false
+        adaptiveMtfAllows = false,
+        lifecycleStage = null
     } = input;
 
     const lastCandle = candles[candles.length - 1];
@@ -197,6 +199,18 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
     const cleanSymbol = symbol.trim().toUpperCase() || "SYMBOL";
     const safeAtr = Math.max(atr, entryPrice * 0.0005);
     const atrPct = (safeAtr / entryPrice) * 100.0;
+
+    const isTrendFollowingStrategy =
+        adaptiveStrategy === AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
+        adaptiveStrategy === AdaptiveStrategyType.BEARISH_TREND_FOLLOWING;
+    const isEarlyLifecycle =
+        lifecycleStage === TrendLifecycleStage.EARLY_FORMATION ||
+        lifecycleStage === TrendLifecycleStage.EARLY_EXPANSION ||
+        lifecycleStage === TrendLifecycleStage.EARLY_TREND;
+    const isMatureLifecycle = lifecycleStage === TrendLifecycleStage.MATURE_TREND;
+    const isExhaustedLifecycle =
+        lifecycleStage === TrendLifecycleStage.TREND_EXHAUSTION ||
+        lifecycleStage === TrendLifecycleStage.EXHAUSTED_TREND;
 
     // 1A: EMA Ribbon (0..13)
     const emaPos: string[] = [];
@@ -247,6 +261,13 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
         } else if (ema200Aligned === false) {
             if (isAdaptiveCountertrendEma) {
                 emaNeg.push("Countertrend vs EMA200 baseline (expected for early reversal)");
+                macroBonus = 0;
+            } else if (
+                (lifecycleStage === TrendLifecycleStage.EARLY_FORMATION ||
+                    lifecycleStage === TrendLifecycleStage.EARLY_EXPANSION) &&
+                (partialStack || reclaimedFastEma)
+            ) {
+                emaPos.push("Early trend formation reclaiming EMA21 ahead of EMA 200 baseline");
                 macroBonus = 0;
             } else {
                 emaNeg.push("Price counter to EMA 200 macro baseline");
@@ -388,6 +409,16 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
             fibOverextended = true;
             fibNeg.push(`Price overextended ${gp.distanceAtr.toFixed(2)}x ATR beyond Fibonacci Golden Pocket`);
             fibScore = 1;
+        } else if (
+            (isMatureLifecycle || isExhaustedLifecycle) &&
+            isTrendFollowingStrategy &&
+            distPastSwingAtr > 1.35 &&
+            !gp.isPriceInside &&
+            gp.distanceAtr > 1.8
+        ) {
+            fibOverextended = true;
+            fibNeg.push(`Late-trend Fib extension chase (${gp.distanceAtr.toFixed(2)}x ATR from GP)`);
+            fibScore = 1;
         } else {
             fibPos.push(`Price within controlled Fib trend corridor (${gp.distanceAtr.toFixed(2)}x ATR from GP)`);
             fibScore = 6;
@@ -482,10 +513,12 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
         vwapMissing.push("Session/Anchored VWAP (Unavailable)");
     } else {
         const sideOk = (!isShort && entryPrice >= vwap.sessionVwap) || (isShort && entryPrice <= vwap.sessionVwap);
+        const vwapSigmaSecondary = (isMatureLifecycle || isExhaustedLifecycle) && isTrendFollowingStrategy ? 1.95 : 2.2;
+        const vwapEmaSecondary = (isMatureLifecycle || isExhaustedLifecycle) && isTrendFollowingStrategy ? 1.55 : 1.85;
         const extAgainstTrend = (!isShort && vwap.sigmaDeviation > 2.60) ||
             (isShort && vwap.sigmaDeviation < -2.60) ||
-            (((!isShort && vwap.sigmaDeviation > 2.2) || (isShort && vwap.sigmaDeviation < -2.2)) &&
-                !breakoutAtZone && (distFromEma21Atr ?? 0.0) > 1.85);
+            (((!isShort && vwap.sigmaDeviation > vwapSigmaSecondary) || (isShort && vwap.sigmaDeviation < -vwapSigmaSecondary)) &&
+                !breakoutAtZone && (distFromEma21Atr ?? 0.0) > vwapEmaSecondary);
         const idealZone = (!isShort && vwap.sigmaDeviation >= -0.6 && vwap.sigmaDeviation <= 1.7) ||
             (isShort && vwap.sigmaDeviation >= -1.7 && vwap.sigmaDeviation <= 0.6);
 
@@ -546,7 +579,16 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
     const volAtrMissing: string[] = [];
     const atrHealthy = atrPct >= 0.10 && atrPct <= 5.0;
     const hasStructuralBreakTrigger = breakoutAtZone || hasPaBreakoutOrRetest || hasAlignedSweep;
-    const emaChaseLimit = hasStructuralBreakTrigger && !rsiExhausted && !fibOverextended && !vwapOverextended ? 3.40 : 2.15;
+    const emaChaseLimit =
+        isExhaustedLifecycle && isTrendFollowingStrategy
+            ? 1.35
+            : isMatureLifecycle && isTrendFollowingStrategy
+            ? hasStructuralBreakTrigger && !rsiExhausted && !fibOverextended && !vwapOverextended
+                ? 2.75
+                : 1.85
+            : hasStructuralBreakTrigger && !rsiExhausted && !fibOverextended && !vwapOverextended
+            ? 3.40
+            : 2.15;
     const emaOverextended = distFromEma21Atr !== null && distFromEma21Atr > emaChaseLimit;
     let atrExtPts = 0;
     if (atrHealthy) {
@@ -567,6 +609,19 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
         }
     } else {
         volAtrMissing.push("EMA 21 extension check");
+    }
+    if (
+        isEarlyLifecycle &&
+        distFromEma21Atr !== null &&
+        distFromEma21Atr >= -0.5 &&
+        distFromEma21Atr <= 1.35 &&
+        !emaOverextended &&
+        !rsiExhausted
+    ) {
+        volAtrPos.push(`Early trend stage (${lifecycleStage}) offers favorable entry asymmetry`);
+    }
+    if (isExhaustedLifecycle && isTrendFollowingStrategy) {
+        volAtrNeg.push(`Late ${lifecycleStage} trend exhaustion — chasing continuation prohibited`);
     }
     const atrExtScore = clamp(atrExtPts, 0, 7);
     const isChasingPrice = fibOverextended || vwapOverextended || emaOverextended || rsiExhausted;
@@ -776,6 +831,7 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
     const effectiveMtfOk = adaptiveStrategy !== null ? adaptiveMtfAllows : hasMtfConsensus;
     const hardSafetyBlocked = adaptiveStrategy === null && !highAccuracyGatesPassed;
 
+    const exhaustedContinuationBlock = isTrendFollowingStrategy && isExhaustedLifecycle;
     let timingState: SmartEntryTimingState;
     if (!effectiveMtfOk || !coreInputsPresent || obstacleReject || wideSpreadBlocked || poorRr || confirmedOpposingTrap || hardSafetyBlocked) {
         timingState = SmartEntryTimingState.NO_TRADE;
@@ -783,6 +839,8 @@ export function analyzeSmartEntryTiming(input: SmartEntryTimingInput): SmartEntr
         timingState = SmartEntryTimingState.NO_TRADE;
     } else if (totalScore < 50) {
         timingState = SmartEntryTimingState.NO_TRADE;
+    } else if (exhaustedContinuationBlock) {
+        timingState = isChasingPrice ? SmartEntryTimingState.WAIT_PULLBACK : SmartEntryTimingState.NO_TRADE;
     } else if (obstacleWait) {
         timingState = SmartEntryTimingState.WAIT_CONFIRMATION;
     } else if (isChasingPrice) {

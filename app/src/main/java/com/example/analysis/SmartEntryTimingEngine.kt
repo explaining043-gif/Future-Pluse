@@ -128,6 +128,15 @@ object SmartEntryTimingEngine {
             TechnicalAnalyzer.computeEma(closes, 200).lastOrNull()
         } else null
 
+        val isTrendFollowingStrategy = adaptiveStrategy == AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
+            adaptiveStrategy == AdaptiveStrategyType.BEARISH_TREND_FOLLOWING
+        val isEarlyLifecycle = lifecycleStage == TrendLifecycleStage.EARLY_FORMATION ||
+            lifecycleStage == TrendLifecycleStage.EARLY_EXPANSION ||
+            lifecycleStage == TrendLifecycleStage.EARLY_TREND
+        val isMatureLifecycle = lifecycleStage == TrendLifecycleStage.MATURE_TREND
+        val isExhaustedLifecycle = lifecycleStage == TrendLifecycleStage.TREND_EXHAUSTION ||
+            lifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND
+
         // =========================================================================
         // CATEGORY 1: TREND & STRUCTURE ALIGNMENT (0..25 pts)
         // =========================================================================
@@ -190,6 +199,12 @@ object SmartEntryTimingEngine {
                 false -> {
                     if (isAdaptiveCountertrend) {
                         emaNeg.add("Countertrend vs EMA200 baseline (expected for early reversal)")
+                        0
+                    } else if ((lifecycleStage == TrendLifecycleStage.EARLY_FORMATION ||
+                            lifecycleStage == TrendLifecycleStage.EARLY_EXPANSION) &&
+                        (partialStack || reclaimedFastEma)
+                    ) {
+                        emaPos.add("Early trend formation reclaiming EMA21 ahead of EMA 200 baseline")
                         0
                     } else {
                         emaNeg.add("Price counter to EMA 200 macro baseline")
@@ -370,6 +385,12 @@ object SmartEntryTimingEngine {
                     fibNeg.add("Price overextended ${String.format(Locale.US, "%.2f", gp.distanceAtr)}x ATR beyond Fibonacci Golden Pocket")
                     1
                 }
+                (isMatureLifecycle || isExhaustedLifecycle) && isTrendFollowingStrategy &&
+                    distPastSwingAtr > 1.35 && !gp.isPriceInside && gp.distanceAtr > 1.8 -> {
+                    fibOverextended = true
+                    fibNeg.add("Late-trend Fib extension chase (${String.format(Locale.US, "%.2f", gp.distanceAtr)}x ATR from GP)")
+                    1
+                }
                 else -> {
                     fibPos.add("Price within controlled Fib trend corridor (${String.format(Locale.US, "%.2f", gp.distanceAtr)}x ATR from GP)")
                     6
@@ -485,10 +506,12 @@ object SmartEntryTimingEngine {
             0
         } else {
             val sideOk = (!isShort && entryPrice >= vwap.sessionVwap) || (isShort && entryPrice <= vwap.sessionVwap)
+            val vwapSigmaSecondary = if ((isMatureLifecycle || isExhaustedLifecycle) && isTrendFollowingStrategy) 1.95 else 2.2
+            val vwapEmaSecondary = if ((isMatureLifecycle || isExhaustedLifecycle) && isTrendFollowingStrategy) 1.55 else 1.85
             val extAgainstTrend = (!isShort && vwap.sigmaDeviation > 2.60) ||
                 (isShort && vwap.sigmaDeviation < -2.60) ||
-                (((!isShort && vwap.sigmaDeviation > 2.2) || (isShort && vwap.sigmaDeviation < -2.2)) &&
-                    !breakoutAtZone && (distFromEma21Atr ?: 0.0) > 1.85)
+                (((!isShort && vwap.sigmaDeviation > vwapSigmaSecondary) || (isShort && vwap.sigmaDeviation < -vwapSigmaSecondary)) &&
+                    !breakoutAtZone && (distFromEma21Atr ?: 0.0) > vwapEmaSecondary)
             val idealZone = (!isShort && vwap.sigmaDeviation in -0.6..1.7) || (isShort && vwap.sigmaDeviation in -1.7..0.6)
             when {
                 extAgainstTrend -> {
@@ -590,7 +613,13 @@ object SmartEntryTimingEngine {
         val atrHealthy = atrPct in 0.10..5.0
         val hasStructuralBreakTrigger = breakoutAtZone || hasPaBreakoutOrRetest || hasAlignedSweep
 
-        val emaChaseLimit = if (hasStructuralBreakTrigger && !rsiExhausted && !fibOverextended && !vwapOverextended) 3.40 else 2.15
+        val emaChaseLimit = when {
+            isExhaustedLifecycle && isTrendFollowingStrategy -> 1.35
+            isMatureLifecycle && isTrendFollowingStrategy ->
+                if (hasStructuralBreakTrigger && !rsiExhausted && !fibOverextended && !vwapOverextended) 2.75 else 1.85
+            hasStructuralBreakTrigger && !rsiExhausted && !fibOverextended && !vwapOverextended -> 3.40
+            else -> 2.15
+        }
         val emaOverextended = distFromEma21Atr != null && distFromEma21Atr > emaChaseLimit
         val atrExtScore = run {
             var pts = 0
@@ -616,6 +645,12 @@ object SmartEntryTimingEngine {
                 }
             } else {
                 volAtrMissing.add("EMA 21 extension check")
+            }
+            if (isEarlyLifecycle && distFromEma21Atr != null && distFromEma21Atr in -0.5..1.35 && !emaOverextended && !rsiExhausted) {
+                volAtrPos.add("Early trend stage (${lifecycleStage!!.label}) offers favorable entry asymmetry")
+            }
+            if (isExhaustedLifecycle && isTrendFollowingStrategy) {
+                volAtrNeg.add("Late ${lifecycleStage!!.label} trend exhaustion — chasing continuation prohibited")
             }
             pts.coerceIn(0, 7)
         }
@@ -929,6 +964,7 @@ object SmartEntryTimingEngine {
         val effectiveMtfOk = if (adaptiveStrategy != null) adaptiveMtfAllows else hasMtfConsensus
         val hardSafetyBlocked = adaptiveStrategy == null && !highAccuracyGatesPassed
 
+        val exhaustedContinuationBlock = isTrendFollowingStrategy && isExhaustedLifecycle
         val timingState = when {
             !effectiveMtfOk || !coreInputsPresent || obstacleReject || wideSpreadBlocked || poorRr || confirmedOpposingTrap || hardSafetyBlocked -> {
                 SmartEntryTimingState.NO_TRADE
@@ -937,6 +973,7 @@ object SmartEntryTimingEngine {
                 SmartEntryTimingState.NO_TRADE
             }
             totalScore < 50 -> SmartEntryTimingState.NO_TRADE
+            exhaustedContinuationBlock -> if (isChasingPrice) SmartEntryTimingState.WAIT_PULLBACK else SmartEntryTimingState.NO_TRADE
             obstacleWait -> SmartEntryTimingState.WAIT_CONFIRMATION
             isChasingPrice -> SmartEntryTimingState.WAIT_PULLBACK
             opposingTrap || !momentumAligned || volumeTooWeak || orderFlowOpposes || effectiveQualityPct < minEntryQualityScore -> {

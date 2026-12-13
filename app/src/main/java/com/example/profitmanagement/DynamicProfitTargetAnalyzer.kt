@@ -383,7 +383,8 @@ object DynamicProfitTargetAnalyzer {
         } else Double.POSITIVE_INFINITY
 
         val healthyMatureStageRunway = context.trendLifecycleStage == TrendLifecycleStage.MATURE_TREND ||
-            (context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND &&
+            ((context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND ||
+                context.trendLifecycleStage == TrendLifecycleStage.TREND_EXHAUSTION) &&
                 trendHealth.momentumState == "Healthy Expansion" &&
                 reversalAssessment.reversalRiskScore < 30)
 
@@ -392,7 +393,10 @@ object DynamicProfitTargetAnalyzer {
             context.adx14 >= 26.0 &&
             reversalAssessment.reversalRiskScore < 35 &&
             wallDistanceAtr > 1.0 &&
-            (context.trendLifecycleStage == TrendLifecycleStage.EARLY_TREND ||
+            (context.trendLifecycleStage == TrendLifecycleStage.EARLY_FORMATION ||
+                context.trendLifecycleStage == TrendLifecycleStage.EARLY_EXPANSION ||
+                context.trendLifecycleStage == TrendLifecycleStage.EARLY_TREND ||
+                context.trendLifecycleStage == TrendLifecycleStage.TREND_EXPANSION ||
                 context.trendLifecycleStage == TrendLifecycleStage.ACTIVE_TREND ||
                 healthyMatureStageRunway ||
                 context.trendLifecycleStage == null)
@@ -402,7 +406,8 @@ object DynamicProfitTargetAnalyzer {
         val tp1Approaching = tp1Target?.status == TargetExecutionStatus.APPROACHING
         val obstacleVeryClose = wallDistanceAtr <= 0.55 && inNetProfit && metrics.currentRMultiple >= 0.75
         val lateStageWithWeakness = (context.trendLifecycleStage == TrendLifecycleStage.MATURE_TREND ||
-            context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND) &&
+            context.trendLifecycleStage == TrendLifecycleStage.EXHAUSTED_TREND ||
+            context.trendLifecycleStage == TrendLifecycleStage.TREND_EXHAUSTION) &&
             (!trendHealth.emaAlignmentAligned ||
                 trendHealth.momentumState != "Healthy Expansion" ||
                 context.adx14 < 22.0 ||
@@ -543,11 +548,16 @@ object DynamicProfitTargetAnalyzer {
         if (wallDistanceAtr <= 0.65) pct += 10.0
         if (reversalRiskScore >= 40) pct += ((reversalRiskScore - 35) * 0.35)
         pct += when (stage) {
-            TrendLifecycleStage.EARLY_TREND -> -6.0
-            TrendLifecycleStage.ACTIVE_TREND -> -2.0
+            TrendLifecycleStage.EARLY_TREND,
+            TrendLifecycleStage.EARLY_FORMATION,
+            TrendLifecycleStage.EARLY_EXPANSION -> -6.0
+            TrendLifecycleStage.ACTIVE_TREND,
+            TrendLifecycleStage.TREND_EXPANSION -> -2.0
             TrendLifecycleStage.MATURE_TREND -> 6.0
             TrendLifecycleStage.EXHAUSTED_TREND,
-            TrendLifecycleStage.REVERSAL_NEW_TREND -> 12.0
+            TrendLifecycleStage.TREND_EXHAUSTION,
+            TrendLifecycleStage.REVERSAL_NEW_TREND,
+            TrendLifecycleStage.REVERSAL_CONFIRMED -> 12.0
             null -> 0.0
         }
         val roundedStep5 = (pct / 5.0).roundToInt() * 5.0
@@ -611,10 +621,15 @@ object PartialProfitGuidanceEngine {
     fun computeDefaultAllocations(stage: TrendLifecycleStage?): Triple<Double, Double, Double> {
         return when (stage) {
             TrendLifecycleStage.EARLY_TREND,
-            TrendLifecycleStage.ACTIVE_TREND -> Triple(35.0, 35.0, 30.0)
+            TrendLifecycleStage.EARLY_FORMATION,
+            TrendLifecycleStage.EARLY_EXPANSION,
+            TrendLifecycleStage.ACTIVE_TREND,
+            TrendLifecycleStage.TREND_EXPANSION -> Triple(35.0, 35.0, 30.0)
             TrendLifecycleStage.MATURE_TREND -> Triple(45.0, 35.0, 20.0)
             TrendLifecycleStage.EXHAUSTED_TREND,
-            TrendLifecycleStage.REVERSAL_NEW_TREND -> Triple(50.0, 35.0, 15.0)
+            TrendLifecycleStage.TREND_EXHAUSTION,
+            TrendLifecycleStage.REVERSAL_NEW_TREND,
+            TrendLifecycleStage.REVERSAL_CONFIRMED -> Triple(50.0, 35.0, 15.0)
             null -> Triple(40.0, 30.0, 30.0)
         }
     }

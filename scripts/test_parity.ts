@@ -8,7 +8,7 @@ import {
     computeSma,
     type Candle
 } from "../supabase/functions/_shared/indicators.ts";
-import { analyzeMarketStructure, MarketStructureState } from "../supabase/functions/_shared/structure.ts";
+import { analyzeMarketStructure, MarketStructureState, StructureBreakType } from "../supabase/functions/_shared/structure.ts";
 import { calculateFrictionMetrics } from "../supabase/functions/_shared/risk.ts";
 import { validateMarketData, expectedLatestClosedTimeMs } from "../supabase/functions/_shared/validator.ts";
 import { analyzeVwap } from "../supabase/functions/_shared/vwap.ts";
@@ -33,9 +33,10 @@ import {
 } from "../supabase/functions/_shared/fcmPayload.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { classifyMarketRegime, MarketRegime8, StrategyPermission } from "../supabase/functions/_shared/regime.ts";
+import { classifyMarketRegime, contextualPermissionsFor, MarketRegime8, StrategyPermission } from "../supabase/functions/_shared/regime.ts";
 import { analyzeTrendLifecycle } from "../supabase/functions/_shared/trendLifecycle.ts";
 import { evaluateAdaptiveMtf, mtfModeFor, mtfRoleFor } from "../supabase/functions/_shared/adaptiveMtf.ts";
+import { finalizeDecisionReport } from "../supabase/functions/_shared/adaptiveStrategy.ts";
 import { scoreDynamicWeights } from "../supabase/functions/_shared/dynamicWeighting.ts";
 import {
     AdaptiveStrategyType,
@@ -1753,6 +1754,208 @@ assert(
     "RunnerRepair 18.5: Supabase reversal engine refuses confirmedReversal from pure oscillator/VWAP/volume cluster"
 );
 
+// ==========================================
+// 19. EARLY TREND ENTRY & SIGNAL TIMING REPAIR PARITY TESTS
+// ==========================================
+console.log("\n--- 19. Early Trend Entry & Signal Timing Parity Tests ---");
+
+// 19.1 Unified 10-stage lifecycle propagation (TREND_EXHAUSTION & REVERSAL_CONFIRMED)
+const permsTrendExhaustion = contextualPermissionsFor(
+    MarketRegime8.STRONG_BULLISH_TREND,
+    TrendLifecycleStage.TREND_EXHAUSTION,
+    ReversalProgressionState.NONE
+);
+const permsRevConfirmed = contextualPermissionsFor(
+    MarketRegime8.TREND_TRANSITION,
+    TrendLifecycleStage.REVERSAL_CONFIRMED,
+    ReversalProgressionState.CONFIRMED_STRUCTURAL_REVERSAL
+);
+const strongWaitWall = mkLevel(10180, "4h", true);
+const obsActiveWaitCheck = assessStructuralObstacles(
+    false, "15m", 10000, 200, 1.2, obsPlan,
+    mkPa([strongWaitWall]), { "4h": mkPa([strongWaitWall]) },
+    1.5, 1.5, 0.05, 0.03, 0.01,
+    AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+    MarketRegime8.STRONG_BULLISH_TREND,
+    TrendLifecycleStage.ACTIVE_TREND
+);
+const obsTrendExhaustionWaitCheck = assessStructuralObstacles(
+    false, "15m", 10000, 200, 1.2, obsPlan,
+    mkPa([strongWaitWall]), { "4h": mkPa([strongWaitWall]) },
+    1.5, 1.5, 0.05, 0.03, 0.01,
+    AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+    MarketRegime8.STRONG_BULLISH_TREND,
+    TrendLifecycleStage.TREND_EXHAUSTION
+);
+assert(
+    permsTrendExhaustion.includes(StrategyPermission.REVERSAL_CHOCH_SWEEP) &&
+        permsRevConfirmed.includes(StrategyPermission.REVERSAL_CHOCH_SWEEP) &&
+        obsActiveWaitCheck.decision === ObstacleDecision.WAIT &&
+        obsTrendExhaustionWaitCheck.decision === ObstacleDecision.REJECT &&
+        !obsTrendExhaustionWaitCheck.passed,
+    "EarlyEntry 19.1: TREND_EXHAUSTION & REVERSAL_CONFIRMED unlock reversal permissions and block continuation breakout wait clearance"
+);
+
+// 19.2 Early formation/expansion MTF allowance when 4H is NEUTRAL transitioning while opposing 4H still blocks
+const earlyFormationMtf = evaluateAdaptiveMtf({
+    strategy: AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+    candidateIsShort: false,
+    entryTimeframe: "15m",
+    orderedTimeframes: ["1d", "4h", "1h", "15m"],
+    statusesByTimeframe: {
+        "1d": { trendBias: "NEUTRAL", marketStructure: MarketStructureState.RANGING, rsi14: 52, macdHist: 0.05, adx14: 18 },
+        "4h": { trendBias: "NEUTRAL", marketStructure: MarketStructureState.TRANSITION, rsi14: 55, macdHist: 0.12, adx14: 19 },
+        "1h": { trendBias: "BULLISH", marketStructure: MarketStructureState.UPTREND_HH_HL, rsi14: 60, macdHist: 0.25, adx14: 24 },
+        "15m": { trendBias: "BULLISH", marketStructure: MarketStructureState.UPTREND_HH_HL, rsi14: 61, macdHist: 0.18, adx14: 25 }
+    },
+    structuresByTimeframe: {
+        "1h": {
+            state: MarketStructureState.UPTREND_HH_HL,
+            lastEvent: { type: StructureBreakType.BOS_BULLISH, brokenLevel: 100, barIndex: 48, ageBars: 2, closePrice: 101 },
+            latestBos: { type: StructureBreakType.BOS_BULLISH, brokenLevel: 100, barIndex: 48, ageBars: 2, closePrice: 101 },
+            latestChoch: null,
+            lastSwingHigh: 101,
+            lastSwingLow: 98,
+            swingHighCount: 3,
+            swingLowCount: 3,
+            details: []
+        }
+    },
+    liquidityByTimeframe: {},
+    lifecycleReport: {
+        ...r1.adaptiveReport!.lifecycleReport,
+        stage: TrendLifecycleStage.EARLY_FORMATION,
+        blocksNewContinuation: false
+    },
+    hasEntryTrigger: true
+});
+const opposingMainEarlyMtf = evaluateAdaptiveMtf({
+    strategy: AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+    candidateIsShort: false,
+    entryTimeframe: "15m",
+    orderedTimeframes: ["1d", "4h", "1h", "15m"],
+    statusesByTimeframe: {
+        "1d": { trendBias: "NEUTRAL", marketStructure: MarketStructureState.RANGING, rsi14: 50, macdHist: 0, adx14: 18 },
+        "4h": { trendBias: "BEARISH", marketStructure: MarketStructureState.DOWNTREND_LH_LL, rsi14: 41, macdHist: -0.2, adx14: 26 },
+        "1h": { trendBias: "BULLISH", marketStructure: MarketStructureState.UPTREND_HH_HL, rsi14: 60, macdHist: 0.25, adx14: 24 },
+        "15m": { trendBias: "BULLISH", marketStructure: MarketStructureState.UPTREND_HH_HL, rsi14: 61, macdHist: 0.18, adx14: 25 }
+    },
+    structuresByTimeframe: {},
+    liquidityByTimeframe: {},
+    lifecycleReport: {
+        ...r1.adaptiveReport!.lifecycleReport,
+        stage: TrendLifecycleStage.EARLY_FORMATION,
+        blocksNewContinuation: false
+    },
+    hasEntryTrigger: true
+});
+assert(
+    earlyFormationMtf.allowsCandidate === true &&
+        !earlyFormationMtf.conflictBlocksStrategy &&
+        opposingMainEarlyMtf.conflictBlocksStrategy &&
+        !opposingMainEarlyMtf.allowsCandidate,
+    "EarlyEntry 19.2: Early formation permits NEUTRAL 4H transition when 1H BOS aligns, while opposing BEARISH 4H still blocks"
+);
+
+// 19.3 SmartEntryTiming rewards early formation EMA21 reclaim above counter EMA200 without -2 penalty
+const baseEarlyTimingInput = {
+    symbol: f1.symbol,
+    timeframe: "15m",
+    candles: f1["15m"],
+    isShort: false,
+    entryPrice: f1Snap.closePrice,
+    atr: f1Snap.atr14,
+    ema9Val: f1Snap.closePrice * 0.996,
+    ema21Val: f1Snap.closePrice * 0.993,
+    ema50Val: f1Snap.closePrice * 0.995,
+    ema200Val: f1Snap.closePrice * 1.03,
+    entryTrendBias: f1Snap.trendBias,
+    entryAdx14: f1Snap.adx14,
+    fibonacci: null,
+    failedBreakout: null,
+    marketStructure: f1Single.structure,
+    smc: f1Single.smc,
+    vwap: null,
+    netTradePlan: r1.tradePlan!,
+    volumeRatio: f1Snap.volumeRatio,
+    rsi: 56.0,
+    macdHist: Math.abs(f1Snap.macdHist) + 0.001,
+    nowMillis: f1.nowMs,
+    priceAction: f1Single.priceAction,
+    liquidity: f1Single.liquidity,
+    orderFlow: null,
+    obstacleAssessment: baseScoringInput.obstacleAssessment,
+    highAccuracyGatesPassed: true,
+    hasMtfConsensus: true,
+    highAccuracyScorePassed: true,
+    adaptiveStrategy: AdaptiveStrategyType.BULLISH_TREND_FOLLOWING,
+    adaptiveMtfAllows: true
+};
+const earlyTimingResult = analyzeSmartEntryTiming({
+    ...baseEarlyTimingInput,
+    lifecycleStage: TrendLifecycleStage.EARLY_FORMATION
+});
+const matureCounterEma200Result = analyzeSmartEntryTiming({
+    ...baseEarlyTimingInput,
+    lifecycleStage: TrendLifecycleStage.MATURE_TREND
+});
+assert(
+    earlyTimingResult.trendScore > matureCounterEma200Result.trendScore &&
+        earlyTimingResult.positiveFactors.some((p) => p.includes("Early trend formation reclaiming EMA21")) &&
+        earlyTimingResult.positiveFactors.some((p) => p.includes("favorable entry asymmetry")),
+    `EarlyEntry 19.3: Early formation avoids lagging EMA200 penalty (${earlyTimingResult.trendScore} vs ${matureCounterEma200Result.trendScore})`
+);
+
+// 19.4 Exhausted trend continuation is cleanly blocked in both SmartEntryTiming and finalizeDecisionReport
+const exhaustedTimingResult = analyzeSmartEntryTiming({
+    ...baseEarlyTimingInput,
+    ema200Val: f1Snap.closePrice * 0.96,
+    lifecycleStage: TrendLifecycleStage.TREND_EXHAUSTION
+});
+const exhaustedDecisionReport = finalizeDecisionReport({
+    preResult: {
+        ...validAdaptivePreResult,
+        lifecycleReport: {
+            ...validAdaptivePreResult.lifecycleReport,
+            stage: TrendLifecycleStage.TREND_EXHAUSTION,
+            blocksNewContinuation: true
+        }
+    },
+    isSpotFallback: false,
+    noDataIssues: true,
+    candidatePlan: r1.tradePlan!,
+    obstacleAssessment: baseScoringInput.obstacleAssessment,
+    smartEntryTiming: exhaustedTimingResult,
+    trendReversal: null,
+    confirmationConflicts: [],
+    elliottBlocksSignal: false,
+    elliottBlockReason: null,
+    finalOutcome: FinalSignalOutcome.NO_TRADE,
+    missingConfirmations: [],
+    closedCandleTimeMillis: f1.nowMs,
+    entryTimeframe: "15m",
+    minNetRr: 1.5,
+    momentumReport: {
+        ema20: f1Single.ema20Val,
+        ema50: f1Single.ema50Val,
+        rsi14: f1Snap.rsi14,
+        macdHist: f1Snap.macdHist,
+        prevMacdHist: f1Single.prevMacdHist,
+        volumeRatio: f1Snap.volumeRatio,
+        priceVsEma20Pct: f1PriceVsEma20,
+        atrPct: (f1Snap.atr14 / f1Snap.closePrice) * 100.0,
+        rsiDivergence: "NONE"
+    }
+});
+assert(
+    exhaustedTimingResult.timingState !== SmartEntryTimingState.ENTER_NOW &&
+        exhaustedTimingResult.negativeFactors.some((n) => n.includes("TREND_EXHAUSTION")) &&
+        exhaustedDecisionReport.lateEntryDetected === true &&
+        exhaustedDecisionReport.blockReasons.some((b) => b.code === "LATE_ENTRY_EXTENSION_BLOCK"),
+    `EarlyEntry 19.4: TREND_EXHAUSTION continuation blocks ENTER_NOW (${exhaustedTimingResult.timingState}) and emits LATE_ENTRY_EXTENSION_BLOCK`
+);
+
 console.log(`\n=== FINAL PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);
 if (failed > 0) process.exit(1);
+
 

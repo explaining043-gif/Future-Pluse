@@ -546,7 +546,9 @@ object HighAccuracySignalEngine {
                     tfSweepPool == com.example.model.LiquidityPoolType.SELL_SIDE_EQL ||
                     tfSweepPool == com.example.model.LiquidityPoolType.SWING_BSL ||
                     tfSweepPool == com.example.model.LiquidityPoolType.SWING_SSL
-                if (tfLifecycle.stage == com.example.model.TrendLifecycleStage.EXHAUSTED_TREND ||
+                if (tfLifecycle.stage == com.example.model.TrendLifecycleStage.TREND_EXHAUSTION ||
+                    tfLifecycle.stage == com.example.model.TrendLifecycleStage.EXHAUSTED_TREND ||
+                    tfLifecycle.stage == com.example.model.TrendLifecycleStage.REVERSAL_CONFIRMED ||
                     tfLifecycle.stage == com.example.model.TrendLifecycleStage.REVERSAL_NEW_TREND ||
                     (tfLifecycle.exhaustionScore >= 52 && (tfLifecycle.hasChochShift || tfLifecycle.hasRsiOrMacdDivergence || hasStructuralHtfSweep))
                 ) {
@@ -1657,7 +1659,8 @@ object HighAccuracySignalEngine {
 
         val atrPct = if (entryMetrics.closePrice > 0.0) (entry.atr14 / entryMetrics.closePrice) * 100.0 else 0.0
         val extBlockedByLifecycle = (isTrendContinuation && adaptivePreResult.lifecycleReport.blocksNewContinuation) ||
-            ((adaptivePreResult.lifecycleReport.stage == com.example.model.TrendLifecycleStage.EXHAUSTED_TREND ||
+            ((adaptivePreResult.lifecycleReport.stage == com.example.model.TrendLifecycleStage.TREND_EXHAUSTION ||
+                adaptivePreResult.lifecycleReport.stage == com.example.model.TrendLifecycleStage.EXHAUSTED_TREND ||
                 adaptivePreResult.lifecycleReport.stage == com.example.model.TrendLifecycleStage.MATURE_TREND) &&
                 abs(adaptivePreResult.lifecycleReport.extensionAtr) >= 2.2)
         val extAcceptable = !extBlockedByLifecycle && atrPct in 0.15..6.5 && entryMetrics.bbWidthPct <= 14.0

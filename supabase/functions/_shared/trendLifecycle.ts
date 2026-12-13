@@ -357,7 +357,11 @@ export function analyzeTrendLifecycle(params: {
         }
     }
 
+    const totalWindowRangeAtr = curAtr14 > 0.0 ? (winHigh - winLow) / curAtr14 : 0.0;
+    const isLateStageTrend = totalWindowRangeAtr >= 3.2 || absExtensionAtr >= 1.6 || (adx14 >= 36.0 && adxDelta5 < 0.0);
+
     const freshBreakoutReset =
+        !isLateStageTrend &&
         ((dominantBias === DirectionalBias.BULLISH &&
             close > curEma20 &&
             curMacdHist > 0.0 &&
@@ -495,16 +499,25 @@ export function analyzeTrendLifecycle(params: {
     else if (developingReversal) reversalState = ReversalProgressionState.DEVELOPING_REVERSAL;
     else if (cappedExhaustion >= 32 && !freshBreakoutReset) reversalState = ReversalProgressionState.EARLY_EXHAUSTION_WARNING;
 
-    const isEarlyTrend =
+    const isEarlyTrend = (adx14 < 22.0 && absExtensionAtr < 1.2) || regimeReport.regime === MarketRegime8.TREND_TRANSITION;
+
+    const isEarlyFormation =
         dominantBias !== DirectionalBias.NEUTRAL &&
-        adx14 >= 15.0 &&
-        adx14 <= 28.0 &&
+        emaSeparationPct < 1.35 &&
+        ((adx14 >= 11.0 && adx14 <= 23.5 && adxDelta5 >= -0.5) || (chochBull || chochBear || bullSweep || bearSweep || bosBull || bosBear) && absExtensionAtr < 1.1) &&
+        absExtensionAtr < 1.1 &&
+        cappedExhaustion < 24;
+
+    const isEarlyExpansion =
+        dominantBias !== DirectionalBias.NEUTRAL &&
+        adx14 >= 20.0 &&
+        adx14 <= 29.0 &&
         adxDelta5 >= 0.0 &&
-        absExtensionAtr < 1.35 &&
-        emaSeparationPct < 1.8 &&
-        cappedExhaustion < 32 &&
-        ((dominantBias === DirectionalBias.BULLISH && (bosBull || chochBull || regimeReport.dominantPersistencePct < 75.0)) ||
-            (dominantBias === DirectionalBias.BEARISH && (bosBear || chochBear || regimeReport.dominantPersistencePct < 75.0)));
+        absExtensionAtr >= 0.4 &&
+        absExtensionAtr <= 1.6 &&
+        emaSeparationPct >= 0.4 &&
+        emaSeparationPct <= 1.5 &&
+        cappedExhaustion < 28;
 
     const hasStructuralOrTrapClue =
         hasCounterChoch ||
@@ -528,15 +541,21 @@ export function analyzeTrendLifecycle(params: {
         !freshBreakoutReset &&
         ((hasStructuralOrTrapClue && cappedExhaustion >= 48) || (hasRealExhaustionClue && cappedExhaustion >= 62))
     ) {
-        stage = TrendLifecycleStage.EXHAUSTED_TREND;
+        stage = TrendLifecycleStage.TREND_EXHAUSTION;
     } else if (
         reversalState === ReversalProgressionState.DEVELOPING_REVERSAL ||
         cappedExhaustion >= 32 ||
         (regimeReport.dominantPersistencePct >= 78.0 && adx14 >= 26.0 && emaSeparationPct >= 1.2)
     ) {
         stage = TrendLifecycleStage.MATURE_TREND;
+    } else if (isEarlyFormation) {
+        stage = TrendLifecycleStage.EARLY_FORMATION;
+    } else if (isEarlyExpansion) {
+        stage = TrendLifecycleStage.EARLY_EXPANSION;
     } else if (isEarlyTrend || regimeReport.regime === MarketRegime8.TREND_TRANSITION) {
         stage = TrendLifecycleStage.EARLY_TREND;
+    } else if (adx14 >= 28.0 && absExtensionAtr >= 1.2) {
+        stage = TrendLifecycleStage.TREND_EXPANSION;
     }
 
     const isOverextended =
@@ -545,7 +564,10 @@ export function analyzeTrendLifecycle(params: {
         (dominantBias === DirectionalBias.BEARISH && rsi <= 25.0 && absExtensionAtr >= 1.65);
 
     const blocksNewContinuation =
-        (stage === TrendLifecycleStage.EXHAUSTED_TREND || stage === TrendLifecycleStage.REVERSAL_NEW_TREND) &&
+        (stage === TrendLifecycleStage.TREND_EXHAUSTION ||
+            stage === TrendLifecycleStage.EXHAUSTED_TREND ||
+            stage === TrendLifecycleStage.REVERSAL_CONFIRMED ||
+            stage === TrendLifecycleStage.REVERSAL_NEW_TREND) &&
         !freshBreakoutReset &&
         !acceleratingAlignedMomentum;
 

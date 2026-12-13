@@ -230,7 +230,10 @@ object AdaptiveStrategySelector {
         // 2) Fully unblocked & wait-eligible (valid reversal/breakout setting up)
         // 3) Highest normalized score among contextual candidates for transparent reporting
         val trendNotExhausted = !lifecycleReport.blocksNewContinuation &&
+            lifecycleReport.stage != TrendLifecycleStage.TREND_EXHAUSTION &&
             lifecycleReport.stage != TrendLifecycleStage.EXHAUSTED_TREND &&
+            lifecycleReport.stage != TrendLifecycleStage.REVERSAL_CONFIRMED &&
+            lifecycleReport.stage != TrendLifecycleStage.REVERSAL_NEW_TREND &&
             lifecycleReport.reversalState != ReversalProgressionState.CONFIRMED_STRUCTURAL_REVERSAL &&
             lifecycleReport.reversalState != ReversalProgressionState.NEW_TREND_ESTABLISHED
 
@@ -295,7 +298,9 @@ object AdaptiveStrategySelector {
             failedBreakout?.hasActiveBullTrap == true ||
             momentumReport.rsiDivergence.contains("Bear", ignoreCase = true)
 
-        val reversalContextActive = lifecycleReport.stage == TrendLifecycleStage.EXHAUSTED_TREND ||
+        val reversalContextActive = lifecycleReport.stage == TrendLifecycleStage.TREND_EXHAUSTION ||
+            lifecycleReport.stage == TrendLifecycleStage.EXHAUSTED_TREND ||
+            lifecycleReport.stage == TrendLifecycleStage.REVERSAL_CONFIRMED ||
             lifecycleReport.stage == TrendLifecycleStage.REVERSAL_NEW_TREND ||
             lifecycleReport.reversalState == ReversalProgressionState.DEVELOPING_REVERSAL ||
             lifecycleReport.reversalState == ReversalProgressionState.CONFIRMED_STRUCTURAL_REVERSAL ||

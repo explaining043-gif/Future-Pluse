@@ -31,6 +31,7 @@ import com.example.model.TickerSnapshot
 import com.example.model.Timeframe
 import com.example.model.TimeframeTrendStatus
 import com.example.model.TrendLifecycleReport
+import com.example.model.TrendLifecycleStage
 import com.example.model.TrendReversalAnalysis
 import com.example.model.VwapAnalysis
 import com.example.model.ZoneLiquidityReport
@@ -264,17 +265,18 @@ object AdaptiveTrendIntelligenceController {
         }
 
         val absExtAtr = abs(preResult.lifecycleReport.extensionAtr)
+        val lcStage = preResult.lifecycleReport.stage
+        val isTrendFollowing = preResult.selectedStrategy == AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
+            preResult.selectedStrategy == AdaptiveStrategyType.BEARISH_TREND_FOLLOWING
         val lateEntryDetected = smartEntryTiming.timingState == SmartEntryTimingState.WAIT_PULLBACK ||
+            (isTrendFollowing && (lcStage == TrendLifecycleStage.TREND_EXHAUSTION || lcStage == TrendLifecycleStage.EXHAUSTED_TREND)) ||
             (absExtAtr >= 2.4 && abs(momentumReport.priceVsEma20Pct) >= 2.0) ||
             abs(momentumReport.priceVsEma20Pct) >= 3.2
         val lateEntryWarning = if (lateEntryDetected) {
-            "Late/extended entry warning: price ${String.format(Locale.US, "%.2f", absExtAtr)}x ATR (${String.format(Locale.US, "%+.2f", momentumReport.priceVsEma20Pct)}%) from EMA20."
+            "Late/extended entry warning: price ${String.format(Locale.US, "%.2f", absExtAtr)}x ATR (${String.format(Locale.US, "%+.2f", momentumReport.priceVsEma20Pct)}%) from EMA20 [${lcStage.label}]."
         } else null
 
-        if (lateEntryDetected &&
-            (preResult.selectedStrategy == AdaptiveStrategyType.BULLISH_TREND_FOLLOWING ||
-                preResult.selectedStrategy == AdaptiveStrategyType.BEARISH_TREND_FOLLOWING)
-        ) {
+        if (lateEntryDetected && isTrendFollowing) {
             blockReasons += SignalBlockReason(
                 code = "LATE_ENTRY_EXTENSION_BLOCK",
                 category = SignalBlockCategory.QUALITY_CONTROL,

@@ -8,6 +8,7 @@ import com.example.model.DirectionalBias
 import com.example.model.EntryTriggerType
 import com.example.model.FailedBreakoutAnalysis
 import com.example.model.FibonacciAnalysis
+import com.example.model.HistoricalIntelligenceReport
 import com.example.model.LiquidityAnalysis
 import com.example.model.MarketRegime8
 import com.example.model.MarketRegimeReport
@@ -94,7 +95,8 @@ object AdaptiveStrategySelector {
         triggerResolver: (Boolean) -> Pair<EntryTriggerType, String>,
         mainTrendTimeframe: Timeframe? = null,
         confirmTimeframe: Timeframe? = null,
-        exhaustedTimeframes: Set<Timeframe> = emptySet()
+        exhaustedTimeframes: Set<Timeframe> = emptySet(),
+        historicalReport: HistoricalIntelligenceReport? = null
     ): SelectionOutput {
         val candidateSpecs = determineCandidateSpecs(
             regimeReport = regimeReport,
@@ -148,7 +150,8 @@ object AdaptiveStrategySelector {
                 orderFlow = orderFlow,
                 openInterest = openInterest,
                 smartEntryTiming = null,
-                triggerType = triggerType
+                triggerType = triggerType,
+                historicalReport = historicalReport
             )
 
             val blocks = mutableListOf<SignalBlockReason>()
@@ -208,6 +211,11 @@ object AdaptiveStrategySelector {
                 append("${strategy.code}. ${strategy.label} (${if (isShort) "SHORT" else "LONG"})")
                 append(" • Score ${weightProfile.normalizedScore}/100")
                 append(" • ${mtfAssessment.mode.label}")
+                val histImpact = weightProfile.historicalEvidenceImpact
+                if (histImpact != null && histImpact.available) {
+                    val sign = if (histImpact.scoreAdjustment >= 0) "+" else ""
+                    append(" • Hist $sign${String.format(java.util.Locale.US, "%.2f", histImpact.scoreAdjustment)}")
+                }
                 if (blocks.isNotEmpty()) append(" • Blocked: ${blocks.first().code}")
             }
 

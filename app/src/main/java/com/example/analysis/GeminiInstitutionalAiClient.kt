@@ -11,6 +11,7 @@ import com.example.model.CloudInstitutionalScenarioDto
 import com.example.model.ElliottWaveAiInsight
 import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
+import com.example.model.HistoricalReliabilityLevel
 import com.example.model.SignalBlockCategory
 import com.example.model.Timeframe
 import com.google.firebase.Firebase
@@ -424,7 +425,7 @@ class GeminiInstitutionalAiClient(context: Context) {
                 ?: "Quantitative verdict verified via FuturesPulse Adaptive Trend Intelligence Engine while Cloud Gemini AI is unavailable.",
             reasonCodes = mutableListOf("LOCAL_FALLBACK_ACTIVE", "ADAPTIVE_ENGINE_VERIFIED"),
             modelUsed = "futurespulse-adaptive-fallback",
-            promptVersion = "local-fallback-v1",
+            promptVersion = "local-fallback-v1.2-historical",
             cacheHit = false,
             analyzedAtMs = nowMs
         )
@@ -467,7 +468,7 @@ class GeminiInstitutionalAiClient(context: Context) {
         )
     }
 
-    private fun parseBriefingJson(
+    internal fun parseBriefingJson(
         rawJson: String,
         analysis: ChartAnalysis,
         modelUsed: String,
@@ -480,20 +481,42 @@ class GeminiInstitutionalAiClient(context: Context) {
         val stdPlan = analysis.tradePlan
 
         val adaptive = ha?.adaptiveReport ?: ha?.explainableReport?.adaptiveReport
+        val firewallBlocked = if (plan != null && (ha?.decision == HighAccuracyDecision.CONFIRMED_LONG || ha?.decision == HighAccuracyDecision.CONFIRMED_SHORT)) {
+            !RiskManagementEngine.validateAiTradeProposal(
+                RiskManagementEngine.RiskFirewallValidationRequest(
+                    symbol = analysis.symbol,
+                    direction = if (ha.decision == HighAccuracyDecision.CONFIRMED_SHORT) "SHORT" else "LONG",
+                    currentPrice = analysis.ticker.lastPrice,
+                    entryPrice = plan.entryPrice,
+                    stopLoss = plan.stopLoss,
+                    tp1 = plan.takeProfit1,
+                    tp2 = plan.takeProfit2.takeIf { plan.supportedTakeProfitCount >= 2 && it > 0.0 },
+                    tp3 = plan.takeProfit3.takeIf { plan.supportedTakeProfitCount >= 3 && it > 0.0 },
+                    expectedRiskReward = plan.netRiskRewardTp1,
+                    marketDataTimestampMillis = analysis.confirmedClosedCandleTimeMillis,
+                    nowMillis = nowMs
+                )
+            ).passed
+        } else {
+            false
+        }
         val hardSafetyBlocked = adaptive?.blockReasons?.any { it.category == SignalBlockCategory.HARD_SAFETY_GATE } == true ||
             ha?.finalOutcome == FinalSignalOutcome.DATA_UNAVAILABLE ||
-            ha?.finalOutcome == FinalSignalOutcome.INVALID_SETUP
+            ha?.finalOutcome == FinalSignalOutcome.INVALID_SETUP ||
+            firewallBlocked
         val rawFinalDecision = obj.optString("finalDecision", "WAIT").uppercase(Locale.US)
         val rawPreferredAction = obj.optString("preferredAction", "WAIT_FOR_CONFIRMATION").uppercase(Locale.US)
-        // AI cannot override deterministic Hard Safety Gates or invalid setups
+        // AI cannot override deterministic Hard Safety Gates, Risk Firewall, or non-confirmed outcomes
         val finalDecision = when {
             hardSafetyBlocked -> "REJECT"
-            ha?.finalOutcome == FinalSignalOutcome.WAIT && rawFinalDecision == "APPROVE" -> "WAIT"
+            (ha?.finalOutcome == FinalSignalOutcome.WAIT || ha?.finalOutcome == FinalSignalOutcome.NO_TRADE) &&
+                rawFinalDecision == "APPROVE" -> "WAIT"
             else -> rawFinalDecision
         }
         val preferredAction = when {
             hardSafetyBlocked -> "SKIP_TRADE"
-            ha?.finalOutcome == FinalSignalOutcome.WAIT && rawPreferredAction == "EXECUTE_CONFIRMED_SETUP" -> "WAIT_FOR_CONFIRMATION"
+            (ha?.finalOutcome == FinalSignalOutcome.WAIT || ha?.finalOutcome == FinalSignalOutcome.NO_TRADE) &&
+                rawPreferredAction == "EXECUTE_CONFIRMED_SETUP" -> "WAIT_FOR_CONFIRMATION"
             else -> rawPreferredAction
         }
         val marketBias = obj.optString("marketBias", analysis.direction.label)
@@ -603,7 +626,7 @@ class GeminiInstitutionalAiClient(context: Context) {
             reasoning = reasoning,
             reasonCodes = reasonCodes,
             modelUsed = modelUsed,
-            promptVersion = "firebase-ai-live-v1",
+            promptVersion = "firebase-ai-live-v1.2-historical",
             cacheHit = false,
             analyzedAtMs = nowMs
         )
@@ -647,15 +670,18 @@ class GeminiInstitutionalAiClient(context: Context) {
         )
     }
 
-    private fun buildCompactPrompt(analysis: ChartAnalysis): String {
+    internal fun buildCompactPrompt(analysis: ChartAnalysis): String {
         val ha = analysis.highAccuracy
         val inst = ha?.institutionalAnalysis
         val ew = ha?.elliottWave ?: analysis.elliottWave
         val plan = ha?.netTradePlan
         val stdPlan = analysis.tradePlan
+        val hist = analysis.historicalIntelligence ?: ha?.historicalIntelligence
+        val histImpact = ha?.historicalEvidenceImpact ?: ha?.adaptiveReport?.historicalEvidenceImpact
 
         return buildString {
-            appendLine("Analyze this Binance USD-M Perpetual live setup and return strict JSON:")
+            appendLine("Analyze this Binance USD-M Perpetual live setup and return strict JSON.")
+            appendLine("[SECTION 1: LIVE QUANTITATIVE FACTS]")
             appendLine("Symbol: ${analysis.symbol} | EntryTF: ${analysis.timeframe.code} | Last: ${fmt(analysis.ticker.lastPrice)} | Mark: ${fmt(analysis.ticker.markPrice ?: analysis.ticker.lastPrice)}")
             appendLine("24h Change: ${fmt2(analysis.ticker.priceChangePercent24h)}% | Funding: ${analysis.ticker.fundingRate?.let { fmt4(it * 100) + "%" } ?: "N/A"} | Regime: ${analysis.marketRegime}")
             appendLine("Closed-Bar TA: RSI14=${fmt2(analysis.latestRsi)}, MACD_Hist=${fmt4(analysis.latestMacdHist)}, ATR14=${fmt(analysis.latestAtr)}, VolRatio=${fmt2(ha?.volumeRatio ?: analysis.volumeRatio)}x, BBWidth=${fmt2(ha?.bbWidthPct ?: analysis.bbWidthPct)}%")
@@ -724,6 +750,35 @@ class GeminiInstitutionalAiClient(context: Context) {
                 }
                 appendLine("Elliott MTF Alignment: ${ew.mtfAlignment.overallWaveBias.name} (${ew.mtfAlignment.alignmentScore}/100) | Conflicts=${ew.mtfAlignment.conflicts.take(2).joinToString("; ")}")
             }
+
+            appendLine("[SECTION 2: VERIFIED HISTORICAL EVIDENCE (NOT LIVE PRICE)]")
+            if (hist == null || hist.evidenceReliability == HistoricalReliabilityLevel.INSUFFICIENT_DATA) {
+                val usable = hist?.totalHistoricalCandles ?: 0
+                val gaps = hist?.gapsDetectedCount ?: 0
+                appendLine("HistoricalEvidence: INSUFFICIENT_DATA (usableCandles=$usable, gaps=$gaps) — Do NOT claim historical win rate or statistical edge.")
+            } else {
+                val sim = hist.patternSimilarity
+                val out = hist.outcomeValidation
+                appendLine(
+                    "HistoricalDataset: Reliability=${hist.evidenceReliability.name} | Provenance=${hist.dataProvenance} | " +
+                        "Candles=${hist.totalHistoricalCandles} (${hist.coverageDays}d) | Gaps=${hist.gapsDetectedCount} | CorruptFiltered=${hist.corruptCandlesFiltered}"
+                )
+                if (!sim.insufficientData && sim.sampleSize > 0) {
+                    appendLine(
+                        "PatternSimilarity: Matches=${sim.sampleSize} (95% CI ±${fmt2(sim.confidenceIntervalMarginPct)}%) | " +
+                            "BullCont=${fmt2(sim.bullishContinuationProbabilityPct)}% | BearCont=${fmt2(sim.bearishContinuationProbabilityPct)}% | Rev=${fmt2(sim.reversalProbabilityPct)}%"
+                    )
+                }
+                if (out != null && !out.insufficientData && out.totalTradesAnalyzed > 0) {
+                    appendLine(
+                        "WalkForwardOutcomes: Trades=${out.totalTradesAnalyzed} | NetWR=${fmt2(out.winRatePct)}% | Exp=${fmt2(out.expectancyR)}R | PF=${fmt2(out.profitFactor)} | MaxDD=${fmt2(out.maxDrawdownPct)}%"
+                    )
+                }
+                if (histImpact != null && histImpact.available) {
+                    appendLine("BoundedModifier: Adj=${fmt2(histImpact.scoreAdjustment)}pts | Caution=${histImpact.riskCautionFlag} | ${histImpact.explanation}")
+                }
+            }
+            appendLine("[SECTION 3: PROBABILISTIC FORECAST MANDATE — Ground scenarios/invalidation in Section 1 & Section 2 only.]")
         }
     }
 

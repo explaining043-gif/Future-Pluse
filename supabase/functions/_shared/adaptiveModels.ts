@@ -3,6 +3,7 @@ import type { MarketStructureState } from "./structure.ts";
 import type { TrendBiasLevel } from "./mtfStructure.ts";
 import type { EntryTriggerType, FinalSignalOutcome } from "./scoring.ts";
 import type { ReversalDirection, ReversalRiskLevel } from "./reversal.ts";
+import type { HistoricalEvidenceImpact } from "./historicalIntelligenceModels.ts";
 
 export const TrendLifecycleStage = {
     EARLY_FORMATION: "EARLY_FORMATION",
@@ -141,6 +142,7 @@ export interface AdaptiveWeightProfile {
     entries: AdaptiveWeightEntry[];
     missingFactors: string[];
     antiDoubleCountNote: string;
+    historicalEvidenceImpact?: HistoricalEvidenceImpact | null;
 }
 
 export interface TrendLifecycleReport {
@@ -208,6 +210,7 @@ export interface AdaptiveDecisionReport {
     timestampMillis: number;
     timeframe: string;
     summary: string;
+    historicalEvidenceImpact?: HistoricalEvidenceImpact | null;
 }
 
 export interface EvaluatedStrategyCandidate {

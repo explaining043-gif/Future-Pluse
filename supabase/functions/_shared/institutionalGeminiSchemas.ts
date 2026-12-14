@@ -164,6 +164,25 @@ export interface InstitutionalContextMetrics {
         blockCodes: string[];
         summary: string;
     } | null;
+    historicalEvidence?: {
+        evidenceVersion: string;
+        provenance: string;
+        reliability: string;
+        validatedCandlesCount: number;
+        coverageDays: number;
+        gapsDetectedCount: number;
+        missingCandlesCount: number;
+        corruptCandlesFiltered: number;
+        sampleSize: number;
+        bullishContinuationProbPct: number | null;
+        bearishContinuationProbPct: number | null;
+        reversalProbPct: number | null;
+        outcomeWinRatePct: number | null;
+        outcomeExpectancyR: number | null;
+        scoreAdjustment: number | null;
+        riskCautionFlag: boolean;
+        insufficientData: boolean;
+    } | null;
 }
 
 export interface InstitutionalMarketSnapshot {
@@ -293,6 +312,25 @@ export interface InstitutionalMarketSnapshot {
         lateEntryDetected: boolean;
         blockCodes: string[];
         summary: string;
+    } | null;
+    historicalEvidence?: {
+        evidenceVersion: string;
+        provenance: string;
+        reliability: string;
+        validatedCandlesCount: number;
+        coverageDays: number;
+        gapsDetectedCount: number;
+        missingCandlesCount: number;
+        corruptCandlesFiltered: number;
+        sampleSize: number;
+        bullishContinuationProbPct: number | null;
+        bearishContinuationProbPct: number | null;
+        reversalProbPct: number | null;
+        outcomeWinRatePct: number | null;
+        outcomeExpectancyR: number | null;
+        scoreAdjustment: number | null;
+        riskCautionFlag: boolean;
+        insufficientData: boolean;
     } | null;
 }
 
@@ -683,7 +721,58 @@ export function validateAndBuildInstitutionalSnapshot(params: {
                 blockCodes: (ctx.adaptiveIntelligence.blockCodes ?? []).slice(0, 5).map((c) => sanitizeUntrustedText(c, 48)),
                 summary: sanitizeUntrustedText(ctx.adaptiveIntelligence.summary, 180)
             }
-            : null
+            : null,
+        historicalEvidence: (() => {
+            if (ctx?.historicalEvidence) {
+                const he = ctx.historicalEvidence;
+                return {
+                    evidenceVersion: sanitizeUntrustedText(he.evidenceVersion || "hist-v1.1", 24),
+                    provenance: sanitizeUntrustedText(he.provenance || "UNKNOWN", 40),
+                    reliability: sanitizeUntrustedText(he.reliability || "INSUFFICIENT_DATA", 24),
+                    validatedCandlesCount: Math.max(0, Math.round(he.validatedCandlesCount ?? 0)),
+                    coverageDays: Math.max(0, Math.round(he.coverageDays ?? 0)),
+                    gapsDetectedCount: Math.max(0, Math.round(he.gapsDetectedCount ?? 0)),
+                    missingCandlesCount: Math.max(0, Math.round(he.missingCandlesCount ?? 0)),
+                    corruptCandlesFiltered: Math.max(0, Math.round(he.corruptCandlesFiltered ?? 0)),
+                    sampleSize: Math.max(0, Math.round(he.sampleSize ?? 0)),
+                    bullishContinuationProbPct: he.insufficientData ? null : roundFinite(he.bullishContinuationProbPct, 1),
+                    bearishContinuationProbPct: he.insufficientData ? null : roundFinite(he.bearishContinuationProbPct, 1),
+                    reversalProbPct: he.insufficientData ? null : roundFinite(he.reversalProbPct, 1),
+                    outcomeWinRatePct: he.insufficientData ? null : roundFinite(he.outcomeWinRatePct, 1),
+                    outcomeExpectancyR: he.insufficientData ? null : roundFinite(he.outcomeExpectancyR, 2),
+                    scoreAdjustment: roundFinite(he.scoreAdjustment, 2),
+                    riskCautionFlag: Boolean(he.riskCautionFlag),
+                    insufficientData: Boolean(he.insufficientData)
+                };
+            }
+            const hi = analysis.historicalIntelligence;
+            if (!hi) return null;
+            const impact = analysis.historicalEvidenceImpact ?? null;
+            const insuf = hi.evidenceReliability === "INSUFFICIENT_DATA";
+            const out = hi.outcomeValidation ?? null;
+            const sim = hi.patternSimilarity;
+            const outValid = out !== null && !(out.insufficientData ?? out.totalTradesAnalyzed <= 0) && out.totalTradesAnalyzed > 0;
+            const simValid = !(sim.insufficientData ?? false) && sim.sampleSize > 0;
+            return {
+                evidenceVersion: sanitizeUntrustedText(hi.evidenceVersion ?? "hist-v2.0", 24),
+                provenance: sanitizeUntrustedText(hi.dataProvenance ?? "LIVE_BINANCE_FUTURES", 40),
+                reliability: sanitizeUntrustedText(hi.evidenceReliability, 24),
+                validatedCandlesCount: Math.max(0, Math.round(hi.totalHistoricalCandles ?? 0)),
+                coverageDays: Math.max(0, Math.round(hi.coverageDays ?? 0)),
+                gapsDetectedCount: Math.max(0, Math.round(hi.gapsDetectedCount ?? 0)),
+                missingCandlesCount: Math.max(0, Math.round(hi.missingCandlesCount ?? 0)),
+                corruptCandlesFiltered: Math.max(0, Math.round(hi.corruptCandlesFiltered ?? 0)),
+                sampleSize: outValid && out ? Math.max(sim.sampleSize, out.totalTradesAnalyzed) : sim.sampleSize,
+                bullishContinuationProbPct: simValid ? roundFinite(sim.bullishContinuationProbabilityPct, 1) : null,
+                bearishContinuationProbPct: simValid ? roundFinite(sim.bearishContinuationProbabilityPct, 1) : null,
+                reversalProbPct: simValid ? roundFinite(sim.reversalProbabilityPct, 1) : null,
+                outcomeWinRatePct: outValid && out ? roundFinite(out.winRatePct, 1) : null,
+                outcomeExpectancyR: outValid && out ? roundFinite(out.expectancyR, 2) : null,
+                scoreAdjustment: impact ? roundFinite(impact.scoreAdjustment, 2) : null,
+                riskCautionFlag: Boolean(impact?.riskCautionFlag),
+                insufficientData: insuf || (!simValid && !outValid)
+            };
+        })()
     };
 
     return { valid: true, issues: [], snapshot };

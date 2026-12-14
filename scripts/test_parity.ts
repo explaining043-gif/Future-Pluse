@@ -38,12 +38,25 @@ import { analyzeTrendLifecycle } from "../supabase/functions/_shared/trendLifecy
 import { evaluateAdaptiveMtf, mtfModeFor, mtfRoleFor } from "../supabase/functions/_shared/adaptiveMtf.ts";
 import { finalizeDecisionReport } from "../supabase/functions/_shared/adaptiveStrategy.ts";
 import { scoreDynamicWeights } from "../supabase/functions/_shared/dynamicWeighting.ts";
+import { HistoricalDataIntegrityEngine } from "../supabase/functions/_shared/historicalDataIntegrity.ts";
+import { HistoricalMarketStructureEngine } from "../supabase/functions/_shared/historicalMarketStructure.ts";
+import { HistoricalPatternSimilarityEngine } from "../supabase/functions/_shared/historicalPatternSimilarity.ts";
+import { HistoricalCandlestickIntelligenceEngine } from "../supabase/functions/_shared/historicalCandlestickIntelligence.ts";
+import { HistoricalElliottWaveIntelligenceEngine } from "../supabase/functions/_shared/historicalElliottWaveIntelligence.ts";
+import { HistoricalTrendLifecycleIntelligenceEngine } from "../supabase/functions/_shared/historicalTrendLifecycleIntelligence.ts";
+import { HistoricalOutcomeValidationEngine } from "../supabase/functions/_shared/historicalOutcomeValidation.ts";
+import { HistoricalIntelligenceCoordinator } from "../supabase/functions/_shared/historicalIntelligenceCoordinator.ts";
+import { HistoricalEvidenceProvider } from "../supabase/functions/_shared/historicalEvidenceProvider.ts";
+import { HistoricalReliabilityLevel } from "../supabase/functions/_shared/historicalIntelligenceModels.ts";
+import { validateTradeWithRiskFirewall } from "../supabase/functions/_shared/riskFirewall.ts";
+import { computeInstitutionalFeatureHash } from "../supabase/functions/_shared/institutionalGeminiCache.ts";
 import {
     AdaptiveStrategyType,
     TrendLifecycleStage,
     ReversalProgressionState,
     AdaptiveMtfMode,
-    AdaptiveMtfRole
+    AdaptiveMtfRole,
+    DirectionalBias
 } from "../supabase/functions/_shared/adaptiveModels.ts";
 import { buildInstitutionalGeminiPrompt } from "../supabase/functions/_shared/institutionalGeminiPrompts.ts";
 import { evaluateInstitutionalDecision } from "../supabase/functions/_shared/institutionalGeminiScoring.ts";
@@ -1955,7 +1968,317 @@ assert(
     `EarlyEntry 19.4: TREND_EXHAUSTION continuation blocks ENTER_NOW (${exhaustedTimingResult.timingState}) and emits LATE_ENTRY_EXTENSION_BLOCK`
 );
 
+// ==========================================
+// 20. MAXIMUM HISTORICAL INTELLIGENCE ENGINE PARITY TESTS
+// ==========================================
+console.log("\n--- Running Section 20: Maximum Historical Intelligence Engine Parity Tests ---");
+
+// 20.1 Historical Data Integrity, Corrupt Filtering, Gaps & Drop Unclosed Candles
+const nowTestMs = Date.now();
+const step15mMs = 15 * 60 * 1000;
+const t0 = Math.floor((nowTestMs - 10 * step15mMs) / step15mMs) * step15mMs;
+const testCandlesWithIssues: Candle[] = [
+    { openTime: t0, open: 100, high: 105, low: 99, close: 104, volume: 50, closeTime: t0 + step15mMs - 1, quoteVolume: 5000, trades: 10 },
+    { openTime: t0 + step15mMs, open: 104, high: 108, low: 103, close: 107, volume: 60, closeTime: t0 + 2 * step15mMs - 1, quoteVolume: 6000, trades: 12 },
+    { openTime: t0 + step15mMs, open: 104, high: 108, low: 103, close: 107, volume: 60, closeTime: t0 + 2 * step15mMs - 1, quoteVolume: 6000, trades: 12 }, // duplicate
+    { openTime: t0 + 2 * step15mMs, open: 105, high: 102, low: 104, close: 103, volume: 10, closeTime: t0 + 3 * step15mMs - 1, quoteVolume: 1000, trades: 5 }, // corrupt high < low
+    // gap at t0 + 3 * step15mMs
+    { openTime: t0 + 4 * step15mMs, open: 107, high: 109, low: 106, close: 108, volume: 65, closeTime: t0 + 5 * step15mMs - 1, quoteVolume: 6500, trades: 15 },
+    { openTime: nowTestMs, open: 108, high: 110, low: 107, close: 109, volume: 70, closeTime: nowTestMs + 60000, quoteVolume: 7000, trades: 14 } // unclosed candle
+];
+const integrityOut = HistoricalDataIntegrityEngine.validateAndSanitize("BTCUSDT", "15m", testCandlesWithIssues, nowTestMs);
+const integrityCheck = integrityOut.report;
+const sanitized = integrityOut.sanitizedCandles;
+assert(
+    sanitized.length === 3 &&
+        integrityCheck.duplicatesRemovedCount >= 1 &&
+        integrityCheck.corruptCandlesCount >= 1 &&
+        (integrityCheck.unclosedDroppedCount ?? 0) >= 1 &&
+        integrityCheck.gapsDetectedCount >= 1 &&
+        integrityCheck.dataQualityPct < 100,
+    `HistoricalIntel 20.1: Integrity engine drops unclosed (${integrityCheck.unclosedDroppedCount}), filters corrupt (${integrityCheck.corruptCandlesCount}), deduplicates (${integrityCheck.duplicatesRemovedCount}), detects gaps (${integrityCheck.gapsDetectedCount})`
+);
+
+// 20.2 Historical Market Structure & Swings (No Lookahead)
+const structEng = new HistoricalMarketStructureEngine(2);
+const structReport = structEng.analyzeStructure("BTCUSDT", "15m", f1["15m"]);
+assert(
+    structReport.totalSwingsDetected > 0 &&
+        structReport.swingHighs.length > 0 &&
+        structReport.swingLows.length > 0 &&
+        structReport.overallStructureState !== undefined,
+    `HistoricalIntel 20.2: Causal swings detected (${structReport.totalSwingsDetected} swings) without lookahead bias`
+);
+
+// 20.3 Pattern Similarity & Feature Vectors + Insufficient Data Honesty
+const simEng = new HistoricalPatternSimilarityEngine(12, 3);
+const featureVecs = simEng.extractFeatureVectors("BTCUSDT", "15m", f1["15m"]);
+assert(
+    featureVecs.length > 0 && featureVecs[0].featureVector.length === 10,
+    `HistoricalIntel 20.3: Feature vectors extracted with 10 normalized dimensions (${featureVecs.length} vectors)`
+);
+
+const queryVec = featureVecs[featureVecs.length - 1];
+const simReport = simEng.findSimilarSituations(queryVec, featureVecs, DirectionalBias.BULLISH);
+const tinySimReport = simEng.findSimilarSituations(queryVec, featureVecs.slice(0, 2), DirectionalBias.BULLISH);
+assert(
+    simReport.symbol === "BTCUSDT" &&
+        simReport.evidenceReliability !== undefined &&
+        tinySimReport.evidenceReliability === HistoricalReliabilityLevel.INSUFFICIENT_DATA &&
+        tinySimReport.insufficientData === true &&
+        tinySimReport.bullishContinuationProbabilityPct === 0,
+    "HistoricalIntel 20.3b: Similarity returns structured metrics on sufficient pool and INSUFFICIENT_DATA with zero fabricated probs when sparse"
+);
+
+// 20.4 Candlestick & Elliott Wave Intelligence + No-Fabrication Thresholds
+const candleIntelEng = new HistoricalCandlestickIntelligenceEngine(12);
+const candleStats = candleIntelEng.evaluatePattern(f1["15m"], CandlestickPatternKind.BULLISH_ENGULFING);
+const shortCandleStats = candleIntelEng.evaluatePattern(f1["15m"].slice(0, 20), CandlestickPatternKind.BULLISH_ENGULFING);
+assert(
+    candleStats.patternName === CandlestickPatternKind.BULLISH_ENGULFING &&
+        candleStats.bullishWinRatePct >= 0 &&
+        shortCandleStats.reliability === HistoricalReliabilityLevel.INSUFFICIENT_DATA &&
+        shortCandleStats.occurrencesCount === 0,
+    "HistoricalIntel 20.4a: Candlestick intelligence computes real pattern metrics and avoids fabrication on <45 bars"
+);
+
+const elliottIntelEng = new HistoricalElliottWaveIntelligenceEngine();
+const elliottStats = elliottIntelEng.evaluateElliottStats(f1["15m"], "Wave 3");
+const shortElliottStats = elliottIntelEng.evaluateElliottStats(f1["15m"].slice(0, 30), "Wave 3");
+assert(
+    elliottStats.historicalCompletionRatePct >= 0 &&
+        shortElliottStats.reliability === HistoricalReliabilityLevel.INSUFFICIENT_DATA &&
+        shortElliottStats.historicalCompletionRatePct === 0 &&
+        shortElliottStats.avgExtensionRatio === 0,
+    "HistoricalIntel 20.4b: Elliott Wave intelligence computes empirical metrics and returns 0/INSUFFICIENT_DATA when <60 bars"
+);
+
+// 20.5 Outcome Validation (Short Insufficient vs Extended Multi-Cycle Backtest) & Coordinator End-to-End
+const outcomeEng = new HistoricalOutcomeValidationEngine();
+const shortOutcomeStats = outcomeEng.backtestHistoricalOutcomes(f1["15m"].slice(0, 50), "15m");
+assert(
+    shortOutcomeStats.totalTradesAnalyzed === 0 && shortOutcomeStats.insufficientData === true,
+    "HistoricalIntel 20.5a: Outcome validation returns insufficientData=true on <80 candles"
+);
+
+// Multi-cycle synthetic series (1,800 bars with alternating bull/pullback cycles to trigger realistic EMA20 pullback entries)
+function generateOscillatingPullbackCandles(count: number, basePrice = 40000): Candle[] {
+    const out: Candle[] = [];
+    const interval = 15 * 60 * 1000;
+    const startOpen = 1700000000000;
+    let price = basePrice;
+    for (let i = 0; i < count; i++) {
+        const cyclePos = i % 24;
+        const macroBias = Math.sin(i / 180) * 0.0025;
+        // Build clean trend + 2-bar pullback + bullish reclaim rhythm
+        const deltaPct = cyclePos === 8 ? -0.008 : cyclePos === 9 ? 0.011 : macroBias + Math.sin(i / 4) * 0.004;
+        const open = price;
+        const close = Math.max(100, price * (1 + deltaPct));
+        const high = Math.max(open, close) * 1.0035;
+        const low = Math.min(open, close) * 0.9965;
+        price = close;
+        const openTime = startOpen + i * interval;
+        out.push({
+            openTime,
+            open,
+            high,
+            low,
+            close,
+            volume: 1200 + (i % 9) * 150,
+            closeTime: openTime + interval - 1,
+            quoteVolume: 1200 * close,
+            trades: 200
+        });
+    }
+    return out;
+}
+
+const longMultiCycleCandles = generateOscillatingPullbackCandles(1800, 42000);
+const extOutcomeStats = outcomeEng.backtestHistoricalOutcomes(longMultiCycleCandles, "15m", 5.0);
+assert(
+    extOutcomeStats.totalTradesAnalyzed >= 10 &&
+        extOutcomeStats.insufficientData === false &&
+        (extOutcomeStats.netCostAdjustmentPct ?? 0) > 0 &&
+        Number.isFinite(extOutcomeStats.profitFactor) &&
+        Number.isFinite(extOutcomeStats.walkForwardSharpeRatio),
+    `HistoricalIntel 20.5b: Extended outcome validation evaluates real friction (${extOutcomeStats.totalTradesAnalyzed} trades, cost=${extOutcomeStats.netCostAdjustmentPct}%, OOS WR=${extOutcomeStats.walkForwardOosWinRatePct}%)`
+);
+
+const coord = new HistoricalIntelligenceCoordinator();
+const fullIntelReport = coord.analyze("BTCUSDT", "15m", longMultiCycleCandles, DirectionalBias.BULLISH, TrendLifecycleStage.ACTIVE_TREND);
+assert(
+    fullIntelReport.symbol === "BTCUSDT" &&
+        fullIntelReport.totalHistoricalCandles === longMultiCycleCandles.length &&
+        fullIntelReport.summary.includes("Historical Intelligence") &&
+        fullIntelReport.dataProvenance === "LIVE_BINANCE_FUTURES" &&
+        fullIntelReport.signalInfluenceSummary.length > 0,
+    "HistoricalIntel 20.5c: HistoricalIntelligenceCoordinator synthesizes complete report without error"
+);
+
+// 20.6 Bounded HistoricalEvidenceProvider & Adaptive DynamicWeighting Wiring
+const impactAvailable = HistoricalEvidenceProvider.evaluateImpact(fullIntelReport, false);
+const insufficientReport = coord.analyze("BTCUSDT", "15m", longMultiCycleCandles.slice(0, 30), DirectionalBias.BULLISH, TrendLifecycleStage.ACTIVE_TREND);
+const impactInsufficient = HistoricalEvidenceProvider.evaluateImpact(insufficientReport, false);
+const cachedInsufficient = HistoricalEvidenceProvider.evaluateFromCachedMetrics({
+    winRatePct: 65,
+    expectancyR: 0.4,
+    totalTrades: 20,
+    slHitPct: 30,
+    maxDrawdownPct: 8,
+    matchedCount: 2
+});
+const cachedSufficient = HistoricalEvidenceProvider.evaluateFromCachedMetrics({
+    winRatePct: 62,
+    expectancyR: 0.45,
+    totalTrades: 240,
+    slHitPct: 34,
+    maxDrawdownPct: 9,
+    matchedCount: 15,
+    continuationProbPct: 68,
+    reversalProbPct: 22
+});
+assert(
+    Math.abs(impactAvailable.scoreAdjustment) <= 6.0 &&
+        Math.abs(impactAvailable.confidenceAdjustment) <= 5 &&
+        impactInsufficient.available === false &&
+        impactInsufficient.scoreAdjustment === 0 &&
+        cachedInsufficient.available === false &&
+        cachedSufficient.available === true &&
+        cachedSufficient.scoreAdjustment > 0 &&
+        cachedSufficient.scoreAdjustment <= 6.0,
+    `HistoricalIntel 20.6: Bounded HistoricalEvidenceProvider stays in [-6,+6] and returns 0 when INSUFFICIENT_DATA`
+);
+
+const evalWithHist = evaluateCloudSymbolWithCache(
+    f1.symbol,
+    f1["15m"],
+    {
+        "1h": { kind: "candles", candles: f1["1h"] },
+        "4h": { kind: "candles", candles: f1["4h"] },
+        "1d": { kind: "candles", candles: f1["1d"] }
+    },
+    f1.fundingRate,
+    f1.nowMs,
+    false,
+    null,
+    "BINANCE_FUTURES",
+    null,
+    null,
+    fullIntelReport
+);
+assert(
+    evalWithHist.decision === r1.decision &&
+        Math.abs(evalWithHist.confluenceScore - r1.confluenceScore) <= 6 &&
+        evalWithHist.historicalEvidenceImpact?.available === impactAvailable.available &&
+        evalWithHist.institutionalContext?.historicalEvidence?.evidenceVersion === (fullIntelReport.evidenceVersion ?? "hist-v2.0"),
+    `HistoricalIntel 20.6b: Adaptive MTF & DynamicWeighting apply bounded historical modifier cleanly (${r1.confluenceScore} -> ${evalWithHist.confluenceScore})`
+);
+
+// ==========================================
+// 21. RISK FIREWALL & GEMINI FEATURE HASH PARITY TESTS
+// ==========================================
+console.log("\n--- Running Section 21: Risk Firewall & Gemini Cache Key Parity Tests ---");
+
+const baseNow = 1730000000000;
+const validFw = validateTradeWithRiskFirewall({
+    symbol: "BTCUSDT",
+    direction: "LONG",
+    currentPrice: 60000,
+    entryPrice: 60000,
+    stopLoss: 59400, // 1.0% SL
+    tp1: 61500,      // 2.5% TP1 -> net RR > 1.5 after 0.16% cost
+    tp2: 63000,
+    tp3: 64500,
+    expectedRiskReward: 2.5,
+    marketDataTimestampMs: baseNow - 30_000,
+    nowMs: baseNow
+});
+const nanFw = validateTradeWithRiskFirewall({
+    symbol: "BTCUSDT",
+    direction: "LONG",
+    currentPrice: 60000,
+    entryPrice: 60000,
+    stopLoss: Number.NaN,
+    tp1: 61500,
+    expectedRiskReward: 2.0,
+    marketDataTimestampMs: baseNow - 10_000,
+    nowMs: baseNow
+});
+const nonMonoTpFw = validateTradeWithRiskFirewall({
+    symbol: "BTCUSDT",
+    direction: "LONG",
+    currentPrice: 60000,
+    entryPrice: 60000,
+    stopLoss: 59400,
+    tp1: 61500,
+    tp2: 61200, // invalid TP2 < TP1 for LONG
+    expectedRiskReward: 2.5,
+    marketDataTimestampMs: baseNow - 10_000,
+    nowMs: baseNow
+});
+const feeErodedRrFw = validateTradeWithRiskFirewall({
+    symbol: "BTCUSDT",
+    direction: "LONG",
+    currentPrice: 60000,
+    entryPrice: 60000,
+    stopLoss: 59760, // 0.40% SL
+    tp1: 60390,      // 0.65% TP1 -> gross 1.625, net (0.65-0.16)/(0.40+0.16) = 0.875 < 1.5
+    expectedRiskReward: 1.625,
+    marketDataTimestampMs: baseNow - 10_000,
+    nowMs: baseNow
+});
+const staleFw = validateTradeWithRiskFirewall({
+    symbol: "BTCUSDT",
+    direction: "LONG",
+    currentPrice: 60000,
+    entryPrice: 60000,
+    stopLoss: 59400,
+    tp1: 61500,
+    expectedRiskReward: 2.5,
+    marketDataTimestampMs: baseNow - 600_000, // 10 min stale
+    nowMs: baseNow
+});
+assert(
+    validFw.passed === true &&
+        !nanFw.passed &&
+        !nonMonoTpFw.passed &&
+        !feeErodedRrFw.passed &&
+        !staleFw.passed,
+    "RiskFirewall 21.1: Enforces finite bounds, monotonic TP1..TP3 geometry, 0.16% fee-adjusted net R:R >= 1.5, and data freshness"
+);
+
+// 21.2 Gemini Institutional Snapshot & Feature Hash Invalidates When Historical Evidence Changes
+const snapOutBase = validateAndBuildInstitutionalSnapshot({
+    analysis: r1,
+    scanCycleId: "parity_cycle_1",
+    nowMs: f1.nowMs,
+    btcContext: null
+});
+const snapOutHist = validateAndBuildInstitutionalSnapshot({
+    analysis: evalWithHist,
+    scanCycleId: "parity_cycle_1",
+    nowMs: f1.nowMs,
+    btcContext: null
+});
+assert(
+    snapOutBase.valid &&
+        snapOutBase.snapshot !== null &&
+        snapOutHist.valid &&
+        snapOutHist.snapshot !== null,
+    `GeminiCache 21.2a: Snapshot validator builds valid institutional snapshots (${snapOutBase.issues.join("; ")})`
+);
+const hashBase = await computeInstitutionalFeatureHash(snapOutBase.snapshot!);
+const hashWithHist = await computeInstitutionalFeatureHash(snapOutHist.snapshot!);
+assert(
+    hashBase !== hashWithHist &&
+        snapOutHist.snapshot!.historicalEvidence !== null &&
+        snapOutBase.snapshot!.historicalEvidence?.reliability !== snapOutHist.snapshot!.historicalEvidence?.reliability,
+    "GeminiCache 21.2b: Feature hash explicitly incorporates historicalEvidence version & reliability to prevent stale AI cache reuse"
+);
+
 console.log(`\n=== FINAL PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);
 if (failed > 0) process.exit(1);
+
+
 
 

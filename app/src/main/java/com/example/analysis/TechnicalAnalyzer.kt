@@ -442,6 +442,23 @@ object TechnicalAnalyzer {
             )
         }
 
+        val histIntel = try {
+            HistoricalIntelligenceCoordinator().analyze(
+                symbol = symbol,
+                timeframe = timeframe.label,
+                rawCandles = closedCandles,
+                currentBias = when (direction) {
+                    SignalDirection.LONG, SignalDirection.STRONG_LONG -> com.example.model.DirectionalBias.BULLISH
+                    SignalDirection.SHORT, SignalDirection.STRONG_SHORT -> com.example.model.DirectionalBias.BEARISH
+                    else -> com.example.model.DirectionalBias.NEUTRAL
+                },
+                nowMillis = nowMillis,
+                provenance = if (isSpotFallback) "BINANCE_VISION_SPOT_FALLBACK" else "LIVE_BINANCE_FUTURES"
+            )
+        } catch (_: Exception) {
+            null
+        }
+
         val closedTime = closedCandles.last().closeTime
         return ChartAnalysis(
             symbol = symbol,
@@ -477,7 +494,8 @@ object TechnicalAnalyzer {
                     nowMillis = nowMillis,
                     allowStaleHistorical = allowStaleHistorical
                 )
-            } else null
+            } else null,
+            historicalIntelligence = histIntel
         )
     }
 

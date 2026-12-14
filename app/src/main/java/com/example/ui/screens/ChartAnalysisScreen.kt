@@ -95,6 +95,7 @@ import com.example.ui.components.CoinLogo
 import com.example.ui.components.ElliottWaveIntelligenceCard
 import com.example.ui.components.ExplainableAnalysisCard
 import com.example.ui.components.HighAccuracyChecklistCard
+import com.example.ui.components.HistoricalIntelligenceCard
 import com.example.ui.components.HighAccuracyModeBadge
 import com.example.ui.components.HighAccuracyVerdictCard
 import com.example.ui.components.InteractiveFuturesChart
@@ -631,6 +632,15 @@ fun ChartAnalysisScreen(
                                 )
                             }
 
+                            analysis.historicalIntelligence?.let { histRep ->
+                                item(key = "historical_intelligence_card", contentType = "historical_intelligence") {
+                                    HistoricalIntelligenceCard(
+                                        report = histRep,
+                                        evidenceImpact = haEval.historicalEvidenceImpact ?: histRep.evidenceImpact
+                                    )
+                                }
+                            }
+
                             item(key = "high_acc_checklist", contentType = "ha_checklist") {
                                 HighAccuracyChecklistCard(eval = haEval)
                             }
@@ -658,6 +668,12 @@ fun ChartAnalysisScreen(
                                     cloudAiInsight = matchingCloudSignal?.elliottAiInsight,
                                     localAiInsight = localWaveAiInsight
                                 )
+                            }
+
+                            analysis.historicalIntelligence?.let { histRep ->
+                                item(key = "historical_intelligence_card_std", contentType = "historical_intelligence") {
+                                    HistoricalIntelligenceCard(report = histRep)
+                                }
                             }
                         }
 

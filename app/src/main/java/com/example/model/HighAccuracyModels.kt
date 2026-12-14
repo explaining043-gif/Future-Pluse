@@ -350,7 +350,9 @@ data class HighAccuracyEvaluation(
     },
     val signalVersion: Int = 1,
     val marketCategory: String = "Futures Perpetual",
-    val optionalTimingNote: String? = null
+    val optionalTimingNote: String? = null,
+    val historicalIntelligence: HistoricalIntelligenceReport? = null,
+    val historicalEvidenceImpact: HistoricalEvidenceImpact? = null
 )
 
 enum class BacktestRegime(val label: String) {

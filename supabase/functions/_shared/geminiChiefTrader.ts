@@ -7,6 +7,7 @@
 import { GEMINI_TOOL_DECLARATIONS } from "./geminiToolDeclarations.ts";
 import { executeGeminiTool, type ToolCallLog, type ToolExecutionContext } from "./geminiToolExecutor.ts";
 import type { CloudAnalysisResult } from "./mtfEngine.ts";
+import { validateTradeWithRiskFirewall } from "./riskFirewall.ts";
 
 export interface PredictiveEntryZone {
     symbol: string;
@@ -113,13 +114,20 @@ export async function runGeminiChiefTraderAnalysis(params: {
     const modelsToTry = primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel];
     let lastFailureReason = "Gemini AI request unavailable";
 
+    const hist = params.analysisResult?.historicalIntelligence;
+    const histLine = hist
+        ? (hist.evidenceReliability === "INSUFFICIENT_DATA"
+            ? `\nHISTORICAL EVIDENCE: INSUFFICIENT_DATA (${hist.totalHistoricalCandles ?? 0} candles, ${hist.gapsDetectedCount ?? 0} gaps) — do NOT invent historical win rates.`
+            : `\nHISTORICAL EVIDENCE [${hist.evidenceReliability}]: candles=${hist.totalHistoricalCandles ?? 0}, spanDays=${hist.coverageDays ?? 0}, simSamples=${hist.patternSimilarity.sampleSize}, bullCont=${hist.patternSimilarity.bullishContinuationProbabilityPct.toFixed(1)}%, bearCont=${hist.patternSimilarity.bearishContinuationProbabilityPct.toFixed(1)}%, outWR=${hist.outcomeValidation?.winRatePct?.toFixed(1) ?? "N/A"}%, outExp=${hist.outcomeValidation?.expectancyR?.toFixed(2) ?? "N/A"}R. Separate Fact vs Historical Evidence vs Probabilistic Forecast.`)
+        : "\nHISTORICAL EVIDENCE: Not provided — do NOT fabricate historical statistics.";
+
     for (const activeModel of modelsToTry) {
         const conversationHistory: any[] = [
             {
                 role: "user",
                 parts: [
                     {
-                        text: `Analyze ${symbol} at current price ${params.currentPrice}. Conduct a rigorous institutional analysis using your available tools. Build explicit Bullish and Bearish scenarios, select the evidence-backed predictive entry zone, and output your structured forecast.`
+                        text: `Analyze ${symbol} at current price ${params.currentPrice}. Conduct a rigorous institutional analysis using your available tools. Build explicit Bullish and Bearish scenarios, select the evidence-backed predictive entry zone, and output your structured forecast.${histLine}`
                     }
                 ]
             }
@@ -234,7 +242,7 @@ export async function runGeminiChiefTraderAnalysis(params: {
         }
 
         if (finalJsonResponse) {
-            return parseForecastFromJson(finalJsonResponse, symbol, params.currentPrice, nowMs, toolLogs, activeModel);
+            return parseForecastFromJson(finalJsonResponse, symbol, params.currentPrice, nowMs, toolLogs, activeModel, params.analysisResult);
         }
         if (!modelFailedWithRetryable) {
             return buildFallbackForecast(symbol, params.currentPrice, nowMs, toolLogs, params.analysisResult);
@@ -302,7 +310,7 @@ function buildAiUnavailableForecast(
         predictiveEntryZone: null,
         toolCallLogs: [],
         modelUsed: "none",
-        promptVersion: "v4-chief-trader",
+        promptVersion: "v5-chief-trader-historical",
         finalDecision: "AI_UNAVAILABLE",
         decisionReason: reason,
         isAiApproved: false
@@ -316,77 +324,107 @@ function buildFallbackForecast(
     logs: ToolCallLog[],
     analysisResult?: CloudAnalysisResult | null
 ): GeminiChiefTraderForecast {
-    const isBull = analysisResult?.decision === "LONG" || analysisResult?.decision === "STRONG_LONG";
-    const isBear = analysisResult?.decision === "SHORT" || analysisResult?.decision === "STRONG_SHORT";
+    const isBull = analysisResult?.decision === "CONFIRMED_LONG";
+    const isBear = analysisResult?.decision === "CONFIRMED_SHORT";
     const dir: "LONG" | "SHORT" | "NO_TRADE" = isBull ? "LONG" : isBear ? "SHORT" : "NO_TRADE";
 
-    const entryZoneLow = analysisResult?.entryZoneLow ?? (isBull ? currentPrice * 0.995 : currentPrice * 1.002);
-    const entryZoneHigh = analysisResult?.entryZoneHigh ?? (isBull ? currentPrice * 0.998 : currentPrice * 1.005);
-    const prefEntry = (entryZoneLow + entryZoneHigh) / 2;
-    const sl = analysisResult?.stopLoss ?? (isBull ? prefEntry * 0.985 : prefEntry * 1.015);
-    const tp1 = analysisResult?.tp1 ?? (isBull ? prefEntry * 1.02 : prefEntry * 0.98);
+    const tradePlan = analysisResult?.tradePlan ?? null;
+    const entryZoneLow = analysisResult?.entryZoneLow ?? tradePlan?.entryZoneLow ?? currentPrice;
+    const entryZoneHigh = analysisResult?.entryZoneHigh ?? tradePlan?.entryZoneHigh ?? currentPrice;
+    const prefEntry = tradePlan?.entryPrice ?? (entryZoneLow + entryZoneHigh) / 2;
+    const sl = tradePlan?.stopLoss ?? analysisResult?.stopLoss ?? 0;
+    const tp1 = tradePlan?.takeProfit1 ?? analysisResult?.tp1 ?? 0;
+    const tp2 = tradePlan?.takeProfit2 ?? analysisResult?.tp2 ?? 0;
+    const tp3 = tradePlan?.takeProfit3 ?? analysisResult?.tp3 ?? 0;
+    const dataTimestampMs = analysisResult?.candleConfirmationTime ?? nowMs;
 
-    const entryZone: PredictiveEntryZone | null = dir !== "NO_TRADE" ? {
-        symbol,
-        direction: dir,
-        entryZoneLow,
-        entryZoneHigh,
-        preferredEntryPrice: prefEntry,
-        structuralStopLoss: sl,
-        tp1,
-        tp2: analysisResult?.tp2 ?? (isBull ? prefEntry * 1.035 : prefEntry * 0.965),
-        tp3: analysisResult?.tp3 ?? (isBull ? prefEntry * 1.055 : prefEntry * 0.945),
-        expectedRiskReward: analysisResult?.netRrTp1 ?? 1.8,
-        confirmationConditions: ["15m closed candle in zone", "No opposing liquidity sweep", "RSI divergence confirmation"],
-        invalidationPrice: sl,
-        expiresAtMs: nowMs + 4 * 60 * 60 * 1000,
-        supportingEvidence: ["Multi-timeframe structure alignment", "Order block confluence"],
-        opposingEvidence: ["Higher timeframe resistance"],
-        setupStatus: "WATCHING_ZONE"
-    } : null;
+    let entryZone: PredictiveEntryZone | null = null;
+    let firewallPassed = false;
+    let firewallReason = analysisResult?.signalReason ?? "No confirmed quantitative trade setup";
+
+    if (dir !== "NO_TRADE" && tradePlan !== null) {
+        const fw = validateTradeWithRiskFirewall({
+            symbol,
+            direction: dir,
+            currentPrice,
+            entryPrice: prefEntry,
+            stopLoss: sl,
+            tp1,
+            tp2: tp2 > 0 ? tp2 : undefined,
+            tp3: tp3 > 0 ? tp3 : undefined,
+            expectedRiskReward: analysisResult?.netRrTp1 ?? 0,
+            marketDataTimestampMs: dataTimestampMs,
+            nowMs
+        });
+        firewallPassed = fw.passed;
+        if (fw.passed) {
+            entryZone = {
+                symbol,
+                direction: dir,
+                entryZoneLow: Math.min(entryZoneLow, entryZoneHigh),
+                entryZoneHigh: Math.max(entryZoneLow, entryZoneHigh),
+                preferredEntryPrice: prefEntry,
+                structuralStopLoss: sl,
+                tp1,
+                tp2,
+                tp3,
+                expectedRiskReward: fw.riskMetrics.netRr,
+                confirmationConditions: [analysisResult?.waitCondition ?? "15m closed candle confirmation in zone"],
+                invalidationPrice: sl,
+                expiresAtMs: nowMs + 4 * 60 * 60 * 1000,
+                supportingEvidence: analysisResult?.signalReason ? [analysisResult.signalReason] : [],
+                opposingEvidence: analysisResult?.rejectionReasons ?? [],
+                setupStatus: "WATCHING_ZONE"
+            };
+        } else {
+            firewallReason = `Risk Firewall veto: ${fw.rejectionReasons.join("; ")}`;
+        }
+    }
+
+    const ewLabel = analysisResult?.elliottWave?.primaryCount?.currentWaveLabel ?? "No verified Elliott count";
 
     return {
         forecastId: `forecast_fallback_${nowMs}`,
         symbol,
         createdAtMs: nowMs,
-        marketDataTimestampMs: nowMs,
+        marketDataTimestampMs: dataTimestampMs,
         currentPrice,
-        marketRegime: analysisResult?.regime ?? "RANGING",
+        marketRegime: analysisResult?.regime ?? "UNKNOWN",
         macroBias: isBull ? "BULLISH" : isBear ? "BEARISH" : "NEUTRAL",
         primaryScenario: {
-            direction: isBull ? "LONG" : "NEUTRAL",
-            rationale: "Quantitative tool fallback baseline",
-            supportingStructure: "Key support retest",
+            direction: isBull ? "LONG" : isBear ? "SHORT" : "NEUTRAL",
+            rationale: firewallReason,
+            supportingStructure: analysisResult?.timeframeSummary || "Closed-candle MTF evaluation",
             keySupport: entryZoneLow,
-            keyResistance: tp1,
-            liquidityTargets: ["BSL pool"],
-            fibonacciConfluence: "0.618 Golden Pocket",
-            elliottWaveInterpretation: "Wave 3 impulse progression",
-            confirmationConditions: ["Reclaim of entry zone with closed 15m candle"],
-            invalidationLevel: sl,
-            targetAreas: [String(tp1)]
+            keyResistance: tp1 > 0 ? tp1 : entryZoneHigh,
+            liquidityTargets: [],
+            fibonacciConfluence: "Derived strictly from validated quant swing structure",
+            elliottWaveInterpretation: ewLabel,
+            confirmationConditions: [analysisResult?.waitCondition ?? "Await confirmed entry trigger"],
+            invalidationLevel: sl > 0 ? sl : currentPrice,
+            targetAreas: tp1 > 0 ? [String(tp1)] : []
         },
         alternativeScenario: {
-            direction: isBear ? "SHORT" : "NEUTRAL",
-            rationale: "Bearish failure alternative",
-            supportingStructure: "Breakdown below support",
-            keySupport: sl,
+            direction: isBull ? "SHORT" : isBear ? "LONG" : "NEUTRAL",
+            rationale: "Counter-scenario on structural invalidation",
+            supportingStructure: analysisResult?.invalidationCondition || "Break of key invalidation level",
+            keySupport: sl > 0 ? sl : currentPrice,
             keyResistance: entryZoneHigh,
-            liquidityTargets: ["SSL pool"],
-            fibonacciConfluence: "0.786 Extension",
-            elliottWaveInterpretation: "Corrective wave C expansion",
-            confirmationConditions: ["Close below entry zone low"],
-            invalidationLevel: entryZoneHigh * 1.01,
-            targetAreas: [String(sl)]
+            liquidityTargets: [],
+            fibonacciConfluence: "Unavailable",
+            elliottWaveInterpretation: "Alternative count active on invalidation",
+            confirmationConditions: ["Confirmed closed-candle structural break"],
+            invalidationLevel: entryZoneHigh,
+            targetAreas: []
         },
         selectedDirection: dir,
         predictiveEntryZone: entryZone,
         toolCallLogs: logs,
         modelUsed: "gemini-fallback-quant",
-        promptVersion: "v4-chief-trader",
-        finalDecision: entryZone ? "WATCHING_ZONE" : "WAIT",
-        decisionReason: "Formulated predictive setup waiting for zone arrival",
-        isAiApproved: Boolean(entryZone)
+        promptVersion: "v5-chief-trader-historical",
+        finalDecision: entryZone && firewallPassed ? "WATCHING_ZONE" : (dir === "NO_TRADE" ? "WAIT" : "REJECT_SETUP"),
+        decisionReason: firewallReason,
+        isAiApproved: Boolean(entryZone && firewallPassed)
     };
 }
 
@@ -396,88 +434,116 @@ function parseForecastFromJson(
     currentPrice: number,
     nowMs: number,
     logs: ToolCallLog[],
-    model: string
+    model: string,
+    analysisResult?: CloudAnalysisResult | null
 ): GeminiChiefTraderForecast {
     const dirRaw = String(json.selected_direction || json.direction || "NO_TRADE").toUpperCase();
     const dir: "LONG" | "SHORT" | "NO_TRADE" = dirRaw.includes("LONG") ? "LONG" : dirRaw.includes("SHORT") ? "SHORT" : "NO_TRADE";
 
     const zoneRaw = json.predictive_entry_zone || json.entry_zone || {};
     let predictiveZone: PredictiveEntryZone | null = null;
+    let firewallVetoReason: string | null = null;
+    const dataTimestampMs = analysisResult?.candleConfirmationTime ?? nowMs;
 
-    if (dir !== "NO_TRADE" && (zoneRaw.entry_zone_low || zoneRaw.low)) {
-        const low = Number(zoneRaw.entry_zone_low || zoneRaw.low || currentPrice * 0.99);
-        const high = Number(zoneRaw.entry_zone_high || zoneRaw.high || currentPrice * 1.01);
-        const pref = Number(zoneRaw.preferred_entry_price || zoneRaw.preferred || (low + high) / 2);
-        const sl = Number(zoneRaw.structural_stop_loss || zoneRaw.stop_loss || (dir === "LONG" ? low * 0.99 : high * 1.01));
-        const tp1 = Number(zoneRaw.tp1 || zoneRaw.take_profit_1 || (dir === "LONG" ? high * 1.02 : low * 0.98));
-        const tp2 = Number(zoneRaw.tp2 || zoneRaw.take_profit_2 || (dir === "LONG" ? high * 1.04 : low * 0.96));
-        const tp3 = Number(zoneRaw.tp3 || zoneRaw.take_profit_3 || (dir === "LONG" ? high * 1.06 : low * 0.94));
-        const rr = Number(zoneRaw.expected_risk_reward || 2.0);
+    if (dir !== "NO_TRADE" && (zoneRaw.entry_zone_low !== undefined || zoneRaw.low !== undefined)) {
+        const low = Number(zoneRaw.entry_zone_low ?? zoneRaw.low);
+        const high = Number(zoneRaw.entry_zone_high ?? zoneRaw.high);
+        const pref = Number(zoneRaw.preferred_entry_price ?? zoneRaw.preferred ?? ((low + high) / 2));
+        const sl = Number(zoneRaw.structural_stop_loss ?? zoneRaw.stop_loss);
+        const tp1 = Number(zoneRaw.tp1 ?? zoneRaw.take_profit_1);
+        const tp2 = zoneRaw.tp2 ?? zoneRaw.take_profit_2;
+        const tp3 = zoneRaw.tp3 ?? zoneRaw.take_profit_3;
+        const rr = Number(zoneRaw.expected_risk_reward ?? 0);
 
-        predictiveZone = {
+        const fw = validateTradeWithRiskFirewall({
             symbol,
             direction: dir,
-            entryZoneLow: Math.min(low, high),
-            entryZoneHigh: Math.max(low, high),
-            preferredEntryPrice: pref,
-            structuralStopLoss: sl,
+            currentPrice,
+            entryPrice: pref,
+            stopLoss: sl,
             tp1,
-            tp2,
-            tp3,
+            tp2: tp2 !== undefined ? Number(tp2) : undefined,
+            tp3: tp3 !== undefined ? Number(tp3) : undefined,
             expectedRiskReward: rr,
-            confirmationConditions: Array.isArray(zoneRaw.confirmation_conditions) ? zoneRaw.confirmation_conditions : ["Closed 15m candle in zone"],
-            invalidationPrice: Number(zoneRaw.invalidation_price || sl),
-            expiresAtMs: nowMs + 4 * 60 * 60 * 1000,
-            supportingEvidence: Array.isArray(json.supporting_evidence) ? json.supporting_evidence : [],
-            opposingEvidence: Array.isArray(json.opposing_evidence) ? json.opposing_evidence : [],
-            setupStatus: "WATCHING_ZONE"
-        };
+            marketDataTimestampMs: dataTimestampMs,
+            nowMs
+        });
+
+        if (fw.passed && Number.isFinite(low) && Number.isFinite(high)) {
+            predictiveZone = {
+                symbol,
+                direction: dir,
+                entryZoneLow: Math.min(low, high),
+                entryZoneHigh: Math.max(low, high),
+                preferredEntryPrice: pref,
+                structuralStopLoss: sl,
+                tp1,
+                tp2: tp2 !== undefined && Number.isFinite(Number(tp2)) ? Number(tp2) : 0,
+                tp3: tp3 !== undefined && Number.isFinite(Number(tp3)) ? Number(tp3) : 0,
+                expectedRiskReward: fw.riskMetrics.netRr,
+                confirmationConditions: Array.isArray(zoneRaw.confirmation_conditions) ? zoneRaw.confirmation_conditions : ["Closed 15m candle in zone"],
+                invalidationPrice: Number.isFinite(Number(zoneRaw.invalidation_price)) ? Number(zoneRaw.invalidation_price) : sl,
+                expiresAtMs: nowMs + 4 * 60 * 60 * 1000,
+                supportingEvidence: Array.isArray(json.supporting_evidence) ? json.supporting_evidence : [],
+                opposingEvidence: Array.isArray(json.opposing_evidence) ? json.opposing_evidence : [],
+                setupStatus: "WATCHING_ZONE"
+            };
+        } else {
+            firewallVetoReason = `Risk Firewall vetoed Gemini zone: ${fw.rejectionReasons.join("; ")}`;
+        }
     }
 
     const prim = json.primary_scenario || {};
     const alt = json.alternative_scenario || {};
 
+    const finalDecision: GeminiChiefTraderForecast["finalDecision"] =
+        firewallVetoReason !== null
+            ? "REJECT_SETUP"
+            : predictiveZone
+            ? "WATCHING_ZONE"
+            : "WAIT";
+
     return {
         forecastId: `forecast_${symbol}_${nowMs}`,
         symbol,
         createdAtMs: nowMs,
-        marketDataTimestampMs: nowMs,
+        marketDataTimestampMs: dataTimestampMs,
         currentPrice,
-        marketRegime: String(json.market_regime || "TRENDING"),
+        marketRegime: String(json.market_regime || analysisResult?.regime || "UNKNOWN"),
         macroBias: String(json.macro_bias || "NEUTRAL"),
         primaryScenario: {
             direction: String(prim.direction || dir).toUpperCase() as any,
-            rationale: String(prim.rationale || "Primary market scenario based on structure"),
-            supportingStructure: String(prim.supporting_structure || "Confirmed BOS"),
-            keySupport: Number(prim.key_support || currentPrice * 0.98),
-            keyResistance: Number(prim.key_resistance || currentPrice * 1.02),
+            rationale: String(prim.rationale || ""),
+            supportingStructure: String(prim.supporting_structure || ""),
+            keySupport: Number.isFinite(Number(prim.key_support)) ? Number(prim.key_support) : 0,
+            keyResistance: Number.isFinite(Number(prim.key_resistance)) ? Number(prim.key_resistance) : 0,
             liquidityTargets: Array.isArray(prim.liquidity_targets) ? prim.liquidity_targets : [],
-            fibonacciConfluence: String(prim.fibonacci_confluence || "0.618 Golden Pocket"),
-            elliottWaveInterpretation: String(prim.elliott_wave_interpretation || "Impulsive Wave 3"),
+            fibonacciConfluence: String(prim.fibonacci_confluence || ""),
+            elliottWaveInterpretation: String(prim.elliott_wave_interpretation || ""),
             confirmationConditions: Array.isArray(prim.confirmation_conditions) ? prim.confirmation_conditions : [],
-            invalidationLevel: Number(prim.invalidation_level || currentPrice * 0.97),
+            invalidationLevel: Number.isFinite(Number(prim.invalidation_level)) ? Number(prim.invalidation_level) : 0,
             targetAreas: Array.isArray(prim.target_areas) ? prim.target_areas : []
         },
         alternativeScenario: {
-            direction: String(alt.direction || (dir === "LONG" ? "SHORT" : "LONG")).toUpperCase() as any,
-            rationale: String(alt.rationale || "Alternative failure scenario"),
-            supportingStructure: String(alt.supporting_structure || "Breakdown of key support"),
-            keySupport: Number(alt.key_support || currentPrice * 0.96),
-            keyResistance: Number(alt.key_resistance || currentPrice * 1.04),
+            direction: String(alt.direction || "NEUTRAL").toUpperCase() as any,
+            rationale: String(alt.rationale || ""),
+            supportingStructure: String(alt.supporting_structure || ""),
+            keySupport: Number.isFinite(Number(alt.key_support)) ? Number(alt.key_support) : 0,
+            keyResistance: Number.isFinite(Number(alt.key_resistance)) ? Number(alt.key_resistance) : 0,
             liquidityTargets: Array.isArray(alt.liquidity_targets) ? alt.liquidity_targets : [],
-            fibonacciConfluence: String(alt.fibonacci_confluence || "0.786 retracement"),
-            elliottWaveInterpretation: String(alt.elliott_wave_interpretation || "Complex correction"),
+            fibonacciConfluence: String(alt.fibonacci_confluence || ""),
+            elliottWaveInterpretation: String(alt.elliott_wave_interpretation || ""),
             confirmationConditions: Array.isArray(alt.confirmation_conditions) ? alt.confirmation_conditions : [],
-            invalidationLevel: Number(alt.invalidation_level || currentPrice * 1.03),
+            invalidationLevel: Number.isFinite(Number(alt.invalidation_level)) ? Number(alt.invalidation_level) : 0,
             targetAreas: Array.isArray(alt.target_areas) ? alt.target_areas : []
         },
-        selectedDirection: dir,
+        selectedDirection: predictiveZone ? dir : "NO_TRADE",
         predictiveEntryZone: predictiveZone,
         toolCallLogs: logs,
         modelUsed: model,
-        promptVersion: "v4-chief-trader",
-        finalDecision: predictiveZone ? "WATCHING_ZONE" : "WAIT",
-        decisionReason: String(json.reasoning || "Predictive entry zone planned; awaiting price arrival in zone"),
-        isAiApproved: Boolean(predictiveZone)
+        promptVersion: "v5-chief-trader-historical",
+        finalDecision,
+        decisionReason: firewallVetoReason ?? String(json.reasoning || "Predictive entry zone planned; awaiting price arrival in zone"),
+        isAiApproved: Boolean(predictiveZone && firewallVetoReason === null)
     };
 }

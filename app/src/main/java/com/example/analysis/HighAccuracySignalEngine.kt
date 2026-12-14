@@ -17,6 +17,7 @@ import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
 import com.example.model.HighAccuracyEvaluation
 import com.example.model.HighAccuracySignalState
+import com.example.model.HistoricalIntelligenceReport
 import com.example.model.InstitutionalAnalysisBundle
 import com.example.model.LiquidityAnalysis
 import com.example.model.MarketFeedSource
@@ -108,7 +109,11 @@ object HighAccuracySignalEngine {
             if (swingTimingTf != null && swingTimingTf != effectiveEntryTf) {
                 roles[swingTimingTf] = "Entry Timing (Opt)"
             }
-            val required = listOf(Timeframe.H4, Timeframe.H1, effectiveEntryTf).distinct()
+            val required = if (config.mtfOptionalTimingEnabled && swingTimingTf != null) {
+                listOfNotNull(Timeframe.H4, Timeframe.H1, effectiveEntryTf, swingTimingTf).distinct()
+            } else {
+                listOf(Timeframe.H4, Timeframe.H1, effectiveEntryTf).distinct()
+            }
             val allTfs = listOfNotNull(Timeframe.H4, Timeframe.H1, effectiveEntryTf, swingTimingTf).distinct()
             return ResolvedMtfStack(
                 isIntradayStack = false,
@@ -209,7 +214,8 @@ object HighAccuracySignalEngine {
         allowStaleHistorical: Boolean = false,
         orderFlowInput: OrderFlowEngine.OrderFlowInput? = null,
         openInterestInput: OpenInterestEngine.OpenInterestInput? = null,
-        previousReversalState: PersistedReversalStateRecord? = null
+        previousReversalState: PersistedReversalStateRecord? = null,
+        historicalReport: HistoricalIntelligenceReport? = null
     ): HighAccuracyEvaluation {
         val cleanSymbol = symbol.trim().uppercase()
         val stack = resolveMtfStack(entryTimeframe, candlesByTimeframe, config)
@@ -557,6 +563,26 @@ object HighAccuracySignalEngine {
             }
         }
 
+        val effectiveHistoricalReport = historicalReport ?: if (closedEntryCandles.size >= 60) {
+            runCatching {
+                HistoricalIntelligenceCoordinator().analyze(
+                    symbol = cleanSymbol,
+                    timeframe = effectiveEntryTf.label,
+                    rawCandles = closedEntryCandles,
+                    currentBias = com.example.model.DirectionalBias.NEUTRAL,
+                    nowMillis = nowMillis,
+                    provenance = if (isSpotFallback) "BINANCE_VISION_SPOT_FALLBACK" else "LIVE_BINANCE_FUTURES"
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+        val historicalContextForAdaptive = if (config.enableHistoricalEvidenceModifier) {
+            effectiveHistoricalReport
+        } else {
+            null
+        }
+
         // FuturePlus Adaptive Trend Intelligence Coordinator: selects Strategy (A-G) & directional bias
         val adaptivePreResult = AdaptiveTrendIntelligenceController.selectStrategyAndAssess(
             AdaptiveTrendIntelligenceController.ContextInput(
@@ -601,7 +627,8 @@ object HighAccuracySignalEngine {
                 },
                 mainTrendTimeframe = stack.mainTrendTf,
                 confirmTimeframe = stack.confirmTf,
-                exhaustedTimeframes = exhaustedHtfSet
+                exhaustedTimeframes = exhaustedHtfSet,
+                historicalReport = historicalContextForAdaptive
             )
         )
 
@@ -1156,7 +1183,9 @@ object HighAccuracySignalEngine {
             elliottWave = elliottWaveAnalysis,
             adaptiveReport = adaptiveDecisionReport,
             lifecycleDecision = lifecycleDecision,
-            optionalTimingNote = optionalTimingNote
+            optionalTimingNote = optionalTimingNote,
+            historicalIntelligence = effectiveHistoricalReport,
+            historicalEvidenceImpact = adaptiveDecisionReport.historicalEvidenceImpact
         )
     }
 

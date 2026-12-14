@@ -67,7 +67,7 @@ object MarketStructureEngine {
 
         val current = candles[evalIndex]
         val safeAtr = atr.coerceAtLeast(current.close * 0.001)
-        val minInternalBuffer = max(safeAtr * 0.05, current.close * 0.0003)
+        val minInternalBuffer = max(safeAtr * 0.03, current.close * 0.00015)
         val minExternalBuffer = max(safeAtr * 0.12, current.close * 0.0006)
 
         val internal = runCausalStructure(
@@ -277,8 +277,10 @@ object MarketStructureEngine {
             (extBull && intBear) || (extBear && intBull) -> StructureConfirmationState.MIXED
             extBull && intBull -> StructureConfirmationState.BULLISH_CONFIRMED
             extBear && intBear -> StructureConfirmationState.BEARISH_CONFIRMED
-            intBull && externalState != MarketStructureState.DOWNTREND_LH_LL -> StructureConfirmationState.BULLISH_CONFIRMED
-            intBear && externalState != MarketStructureState.UPTREND_HH_HL -> StructureConfirmationState.BEARISH_CONFIRMED
+            internalState == MarketStructureState.UPTREND_HH_HL && externalState != MarketStructureState.DOWNTREND_LH_LL ->
+                StructureConfirmationState.BULLISH_CONFIRMED
+            internalState == MarketStructureState.DOWNTREND_LH_LL && externalState != MarketStructureState.UPTREND_HH_HL ->
+                StructureConfirmationState.BEARISH_CONFIRMED
             else -> StructureConfirmationState.UNCONFIRMED
         }
     }

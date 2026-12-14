@@ -20,6 +20,8 @@ import {
     type AdaptiveWeightProfile,
     type TrendLifecycleReport
 } from "./adaptiveModels.ts";
+import { HistoricalEvidenceProvider } from "./historicalEvidenceProvider.ts";
+import type { HistoricalIntelligenceReport } from "./historicalIntelligenceModels.ts";
 
 export interface MomentumVolumeSnapshot {
     ema20: number;
@@ -362,6 +364,7 @@ export function scoreDynamicWeights(params: {
     openInterest: OpenInterestAnalysis | null;
     smartEntryTiming: SmartEntryTimingAnalysis | null;
     triggerType: EntryTriggerType;
+    historicalReport?: HistoricalIntelligenceReport | null;
 }): AdaptiveWeightProfile {
     const {
         strategy,
@@ -380,7 +383,8 @@ export function scoreDynamicWeights(params: {
         orderFlow,
         openInterest,
         smartEntryTiming,
-        triggerType
+        triggerType,
+        historicalReport = null
     } = params;
 
     const wantBull = !candidateIsShort;
@@ -482,12 +486,20 @@ export function scoreDynamicWeights(params: {
         };
     });
 
+    const historicalImpact = historicalReport
+        ? HistoricalEvidenceProvider.evaluateImpact(historicalReport, candidateIsShort)
+        : null;
+    if (historicalImpact && historicalImpact.available) {
+        weightedSum += historicalImpact.scoreAdjustment;
+    }
+
     return {
         strategyType: strategy,
         normalizedScore: clamp(Math.round(weightedSum), 0, 100),
         entries,
         missingFactors: Array.from(new Set(missingFactors)),
         antiDoubleCountNote:
-            "Orthogonal buckets prevent double-counting overlapping BOS, sweep, and momentum signals; missing feeds contribute 0 positive score."
+            "Orthogonal buckets prevent double-counting overlapping BOS, sweep, and momentum signals; missing feeds contribute 0 positive score.",
+        historicalEvidenceImpact: historicalImpact
     };
 }

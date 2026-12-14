@@ -91,6 +91,15 @@ interface BinanceFuturesApi {
         @Query("endTime") endTime: Long? = null
     ): List<List<Any>>
 
+    @GET("fapi/v1/klines")
+    suspend fun getKlinesWithStart(
+        @Query("symbol") symbol: String,
+        @Query("interval") interval: String,
+        @Query("limit") limit: Int = 250,
+        @Query("endTime") endTime: Long? = null,
+        @Query("startTime") startTime: Long? = null
+    ): List<List<Any>> = getKlines(symbol, interval, limit, endTime)
+
     @GET("fapi/v1/ticker/24hr")
     suspend fun getTicker24hr(
         @Query("symbol") symbol: String
@@ -153,6 +162,15 @@ interface BinanceVisionMirrorApi {
         @Query("limit") limit: Int = 250,
         @Query("endTime") endTime: Long? = null
     ): List<List<Any>>
+
+    @GET("api/v3/klines")
+    suspend fun getKlinesWithStart(
+        @Query("symbol") symbol: String,
+        @Query("interval") interval: String,
+        @Query("limit") limit: Int = 250,
+        @Query("endTime") endTime: Long? = null,
+        @Query("startTime") startTime: Long? = null
+    ): List<List<Any>> = getKlines(symbol, interval, limit, endTime)
 
     @GET("api/v3/ticker/24hr")
     suspend fun getTicker24hr(

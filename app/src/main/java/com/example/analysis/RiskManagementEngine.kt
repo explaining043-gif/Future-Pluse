@@ -960,4 +960,117 @@ object RiskManagementEngine {
         val isFinal = newRemaining <= 0.0 || milestone.uppercase() == "TP3"
         return PartialTranche(milestone, clampedTranche, newRemaining, isFinal)
     }
+
+    data class RiskFirewallValidationRequest(
+        val symbol: String,
+        val direction: String,
+        val currentPrice: Double,
+        val entryPrice: Double,
+        val stopLoss: Double,
+        val tp1: Double,
+        val tp2: Double? = null,
+        val tp3: Double? = null,
+        val expectedRiskReward: Double,
+        val marketDataTimestampMillis: Long,
+        val nowMillis: Long = System.currentTimeMillis()
+    )
+
+    data class RiskFirewallResult(
+        val passed: Boolean,
+        val rejectionReasons: List<String>,
+        val netRr: Double,
+        val slDistancePct: Double,
+        val maxLeveragePermitted: Int,
+        val vetoEnforced: Boolean
+    )
+
+    private val SYMBOL_REGEX = Regex("^[A-Z0-9_-]{3,24}$")
+
+    fun validateAiTradeProposal(req: RiskFirewallValidationRequest): RiskFirewallResult {
+        val reasons = mutableListOf<String>()
+        val cleanSym = req.symbol.trim().uppercase(Locale.US)
+        if (!SYMBOL_REGEX.matches(cleanSym) || !cleanSym.endsWith("USDT")) {
+            reasons += "Symbol is not a valid Binance USD-M USDT perpetual contract"
+        }
+
+        val numbersValid = req.currentPrice.isFinite() && req.currentPrice > 0.0 &&
+            req.entryPrice.isFinite() && req.entryPrice > 0.0 &&
+            req.stopLoss.isFinite() && req.stopLoss > 0.0 &&
+            req.tp1.isFinite() && req.tp1 > 0.0 &&
+            req.expectedRiskReward.isFinite()
+        if (!numbersValid) {
+            reasons += "Non-finite or non-positive price/R:R levels rejected"
+        }
+
+        val dataAgeMs = req.nowMillis - req.marketDataTimestampMillis
+        val isDataFresh = req.marketDataTimestampMillis > 0L && dataAgeMs in 0L..300_000L
+        if (!isDataFresh) {
+            reasons += "Market data is stale or invalid (age: ${dataAgeMs / 1000L}s)"
+        }
+
+        val dirUpper = req.direction.trim().uppercase(Locale.US)
+        val isLong = dirUpper == "LONG" || dirUpper == "CONFIRMED_LONG"
+        val isShort = dirUpper == "SHORT" || dirUpper == "CONFIRMED_SHORT"
+        if (!isLong && !isShort) {
+            reasons += "Invalid trade direction: ${req.direction}"
+        }
+
+        if (numbersValid && (isLong || isShort)) {
+            val slValidDir = if (isLong) req.stopLoss < req.entryPrice else req.stopLoss > req.entryPrice
+            if (!slValidDir) {
+                reasons += "Stop-loss geometry is inverted for ${req.direction}"
+            }
+            var tpValidDir = if (isLong) req.tp1 > req.entryPrice else req.tp1 < req.entryPrice
+            req.tp2?.let { t2 ->
+                if (!t2.isFinite() || t2 <= 0.0 || (if (isLong) t2 <= req.tp1 else t2 >= req.tp1)) {
+                    tpValidDir = false
+                }
+            }
+            req.tp3?.let { t3 ->
+                val prev = req.tp2 ?: req.tp1
+                if (!t3.isFinite() || t3 <= 0.0 || (if (isLong) t3 <= prev else t3 >= prev)) {
+                    tpValidDir = false
+                }
+            }
+            if (!tpValidDir) {
+                reasons += "Take-profit geometry is inverted or non-monotonic for ${req.direction}"
+            }
+        }
+
+        val riskDist = if (numbersValid) abs(req.entryPrice - req.stopLoss) else 0.0
+        val rewardDist = if (numbersValid) abs(req.tp1 - req.entryPrice) else 0.0
+        val frictionDist = if (numbersValid) req.entryPrice * 0.0016 else 0.0
+        val netRisk = riskDist + frictionDist
+        val netReward = max(0.0, rewardDist - frictionDist)
+        val netRr = if (netRisk > 0.0) netReward / netRisk else 0.0
+        val slDistPct = if (numbersValid) (riskDist / req.entryPrice) * 100.0 else 0.0
+
+        if (slDistPct < 0.30) {
+            reasons += "Stop-loss distance ${String.format(Locale.US, "%.2f", slDistPct)}% below 0.30% minimum"
+        }
+        if (slDistPct > 5.0) {
+            reasons += "Stop-loss distance ${String.format(Locale.US, "%.2f", slDistPct)}% exceeds 5.00% maximum"
+        }
+        if (!netRr.isFinite() || netRr < 1.5) {
+            reasons += "Net R:R ${String.format(Locale.US, "%.2f", if (netRr.isFinite()) netRr else 0.0)} below 1.50 minimum"
+        }
+
+        val maxLeverage = if (slDistPct > 0.0) {
+            floor(100.0 / (slDistPct * 2.5)).toInt().coerceIn(1, 20)
+        } else 1
+        val estLiqDistPct = (100.0 / maxLeverage) - 0.5
+        if (slDistPct > 0.0 && estLiqDistPct <= slDistPct * 1.1) {
+            reasons += "Estimated liquidation distance too close to SL"
+        }
+
+        val passed = reasons.isEmpty()
+        return RiskFirewallResult(
+            passed = passed,
+            rejectionReasons = reasons,
+            netRr = if (netRr.isFinite()) (round(netRr * 100.0) / 100.0) else 0.0,
+            slDistancePct = if (slDistPct.isFinite()) (round(slDistPct * 100.0) / 100.0) else 0.0,
+            maxLeveragePermitted = maxLeverage,
+            vetoEnforced = !passed
+        )
+    }
 }

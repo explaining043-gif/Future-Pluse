@@ -36,6 +36,7 @@ import {
 import { evaluateAdaptiveMtf, type MtfStatusLite } from "./adaptiveMtf.ts";
 import { scoreDynamicWeights, type MomentumVolumeSnapshot } from "./dynamicWeighting.ts";
 import { analyzeTrendLifecycle, type PreviousReversalStateRecord } from "./trendLifecycle.ts";
+import type { HistoricalIntelligenceReport } from "./historicalIntelligenceModels.ts";
 
 function isBullish(b: string): boolean {
     return b === "BULLISH" || b === "STRONG_BULLISH";
@@ -226,6 +227,7 @@ export function selectStrategyAndAssess(params: {
     mainTrendTimeframe?: string | null;
     confirmTimeframe?: string | null;
     exhaustedTimeframes?: Set<string>;
+    historicalReport?: HistoricalIntelligenceReport | null;
 }): AdaptivePreTimingResult {
     const evalIndex = params.evalIndex ?? params.closedEntryCandles.length - 1;
 
@@ -304,7 +306,8 @@ export function selectStrategyAndAssess(params: {
             orderFlow: params.orderFlow,
             openInterest: params.openInterest,
             smartEntryTiming: null,
-            triggerType
+            triggerType,
+            historicalReport: params.historicalReport ?? null
         });
 
         const blocks: SignalBlockReason[] = [];
@@ -355,7 +358,11 @@ export function selectStrategyAndAssess(params: {
             });
         }
 
-        const rationale = `${meta.code}. ${meta.label} (${isShort ? "SHORT" : "LONG"}) • Score ${weightProfile.normalizedScore}/100 • ${mtfAssessment.mode}${blocks.length > 0 ? ` • Blocked: ${blocks[0].code}` : ""}`;
+        const histImpact = weightProfile.historicalEvidenceImpact;
+        const histNote = histImpact?.available
+            ? ` • Hist ${histImpact.scoreAdjustment >= 0 ? "+" : ""}${histImpact.scoreAdjustment.toFixed(2)}`
+            : "";
+        const rationale = `${meta.code}. ${meta.label} (${isShort ? "SHORT" : "LONG"}) • Score ${weightProfile.normalizedScore}/100 • ${mtfAssessment.mode}${histNote}${blocks.length > 0 ? ` • Blocked: ${blocks[0].code}` : ""}`;
 
         return {
             strategy,
@@ -620,6 +627,7 @@ export function finalizeDecisionReport(params: {
         evaluatedStrategies,
         timestampMillis: closedCandleTimeMillis,
         timeframe: entryTimeframe,
-        summary
+        summary,
+        historicalEvidenceImpact: preResult.weightProfile.historicalEvidenceImpact ?? null
     };
 }

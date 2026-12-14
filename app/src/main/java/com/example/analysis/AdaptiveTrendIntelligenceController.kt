@@ -11,6 +11,8 @@ import com.example.model.FailedBreakoutAnalysis
 import com.example.model.FibonacciAnalysis
 import com.example.model.FinalSignalOutcome
 import com.example.model.HighAccuracyDecision
+import com.example.model.HistoricalEvidenceImpact
+import com.example.model.HistoricalIntelligenceReport
 import com.example.model.LiquidityAnalysis
 import com.example.model.MarketRegime8
 import com.example.model.MarketRegimeReport
@@ -87,7 +89,8 @@ object AdaptiveTrendIntelligenceController {
         val triggerResolver: (Boolean) -> Pair<EntryTriggerType, String>,
         val mainTrendTimeframe: Timeframe? = null,
         val confirmTimeframe: Timeframe? = null,
-        val exhaustedTimeframes: Set<Timeframe> = emptySet()
+        val exhaustedTimeframes: Set<Timeframe> = emptySet(),
+        val historicalReport: HistoricalIntelligenceReport? = null
     )
 
     data class PreTimingPlanResult(
@@ -100,7 +103,8 @@ object AdaptiveTrendIntelligenceController {
         val contextualRegimeReport: MarketRegimeReport,
         val strategyConfirmationBlocks: List<SignalBlockReason>,
         val entryTriggerType: EntryTriggerType,
-        val entryTriggerDetail: String
+        val entryTriggerDetail: String,
+        val historicalEvidenceImpact: HistoricalEvidenceImpact? = null
     )
 
     fun selectStrategyAndAssess(input: ContextInput): PreTimingPlanResult {
@@ -148,7 +152,8 @@ object AdaptiveTrendIntelligenceController {
             triggerResolver = input.triggerResolver,
             mainTrendTimeframe = input.mainTrendTimeframe,
             confirmTimeframe = input.confirmTimeframe,
-            exhaustedTimeframes = input.exhaustedTimeframes
+            exhaustedTimeframes = input.exhaustedTimeframes,
+            historicalReport = input.historicalReport
         )
 
         val sel = selection.selected
@@ -164,7 +169,8 @@ object AdaptiveTrendIntelligenceController {
             contextualRegimeReport = contextualRegime,
             strategyConfirmationBlocks = sel.blockReasons,
             entryTriggerType = triggerType,
-            entryTriggerDetail = triggerDetail
+            entryTriggerDetail = triggerDetail,
+            historicalEvidenceImpact = sel.weightProfile.historicalEvidenceImpact
         )
     }
 
@@ -333,7 +339,8 @@ object AdaptiveTrendIntelligenceController {
             evaluatedStrategies = preResult.evaluatedStrategies.map { it.toReport() },
             timestampMillis = closedCandleTimeMillis,
             timeframe = entryTimeframe,
-            summary = summary
+            summary = summary,
+            historicalEvidenceImpact = preResult.historicalEvidenceImpact
         )
     }
 }

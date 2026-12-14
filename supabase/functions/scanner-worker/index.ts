@@ -37,6 +37,14 @@ import {
     type CanonicalDecisionSnapshot,
     type LifecycleEventType
 } from "../_shared/signalLifecycle.ts";
+import { DirectionalBias } from "../_shared/adaptiveModels.ts";
+import {
+    HistoricalReliabilityLevel,
+    type HistoricalIntelligenceReport,
+    type HistoricalOutcomeStats,
+    type HistoricalSimilarityReport
+} from "../_shared/historicalIntelligenceModels.ts";
+import { HistoricalEvidenceProvider } from "../_shared/historicalEvidenceProvider.ts";
 
 const COOLDOWN_MS = 30 * 60 * 1000;
 const BATCH_LEASE_SECONDS = 120;
@@ -63,12 +71,169 @@ function isValidCachedPayload(payload: any): payload is TfCachedPayload {
     );
 }
 
+async function loadCachedHistoricalReports(
+    supabase: any,
+    symbols: string[],
+    nowMs: number,
+    timeoutMs: number = 1200
+): Promise<Map<string, HistoricalIntelligenceReport>> {
+    const out = new Map<string, HistoricalIntelligenceReport>();
+    if (symbols.length === 0) return out;
+    try {
+        const queryPromise = Promise.allSettled([
+            supabase
+                .from("historical_validation_results")
+                .select("symbol, timeframe, total_trades, win_rate_pct, profit_factor, net_profit_r, max_drawdown_pct, avg_reward_risk, mfe_avg_pct, mae_avg_pct, tp1_hit_rate_pct, sl_hit_rate_pct, metrics_json, walk_forward_oos_win_rate_pct, walk_forward_oos_expectancy_r, ambiguous_same_candle_count, breakeven_count, start_time, end_time")
+                .in("symbol", symbols)
+                .eq("timeframe", "15m")
+                .order("created_at", { ascending: false })
+                .limit(symbols.length * 2),
+            supabase
+                .from("historical_pattern_matches")
+                .select("symbol, timeframe, query_candle_time, matches_count, avg_similarity_score, bullish_outcome_pct, bearish_outcome_pct, avg_mfe_pct, avg_mae_pct, tp1_hit_rate_pct, sl_hit_rate_pct, evidence_reliability, summary")
+                .in("symbol", symbols)
+                .eq("timeframe", "15m")
+                .order("created_at", { ascending: false })
+                .limit(symbols.length * 2)
+        ]);
+        const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));
+        const settled = await Promise.race([queryPromise, timeoutPromise]);
+        if (!settled) return out;
+
+        const valBySym = new Map<string, any>();
+        if (settled[0].status === "fulfilled" && Array.isArray(settled[0].value?.data)) {
+            for (const row of settled[0].value.data) {
+                if (row?.symbol && !valBySym.has(row.symbol)) {
+                    valBySym.set(row.symbol, row);
+                }
+            }
+        }
+        const matchBySym = new Map<string, any>();
+        if (settled[1].status === "fulfilled" && Array.isArray(settled[1].value?.data)) {
+            for (const row of settled[1].value.data) {
+                if (row?.symbol && !matchBySym.has(row.symbol)) {
+                    matchBySym.set(row.symbol, row);
+                }
+            }
+        }
+
+        for (const sym of symbols) {
+            const v = valBySym.get(sym);
+            const m = matchBySym.get(sym);
+            const totalTrades = Number(v?.total_trades ?? 0);
+            const matchesCount = Number(m?.matches_count ?? 0);
+            if (totalTrades < 80 && matchesCount < 5) continue;
+
+            const metricsJson = (v?.metrics_json && typeof v.metrics_json === "object") ? v.metrics_json : {};
+            const expectancyR = Number(metricsJson.expectancyR ?? v?.net_profit_r ?? 0);
+            const slHitPct = Number(v?.sl_hit_rate_pct ?? 0);
+            const maxDrawdownPct = Number(v?.max_drawdown_pct ?? 0);
+            const winRatePct = Number(v?.win_rate_pct ?? 0);
+            const bullPct = Number(m?.bullish_outcome_pct ?? 0);
+            const bearPct = Number(m?.bearish_outcome_pct ?? 0);
+            const revPct = Math.max(0, 100 - Math.max(bullPct, bearPct));
+
+            const reliability = totalTrades >= 200
+                ? HistoricalReliabilityLevel.HIGH
+                : totalTrades >= 80
+                ? HistoricalReliabilityLevel.MEDIUM
+                : HistoricalReliabilityLevel.LOW;
+
+            const simReport: HistoricalSimilarityReport = {
+                symbol: sym,
+                timeframe: "15m",
+                queryCandleTime: Number(m?.query_candle_time ?? nowMs),
+                matchesFoundCount: matchesCount,
+                avgSimilarityScore: Number(m?.avg_similarity_score ?? 0),
+                bullishContinuationProbabilityPct: bullPct,
+                bearishContinuationProbabilityPct: bearPct,
+                reversalProbabilityPct: matchesCount >= 5 ? revPct : 0,
+                avgMfePct: Number(m?.avg_mfe_pct ?? v?.mfe_avg_pct ?? 0),
+                avgMaePct: Number(m?.avg_mae_pct ?? v?.mae_avg_pct ?? 0),
+                expectedRewardToRisk: Number(v?.avg_reward_risk ?? 0),
+                tp1HitRatePct: Number(m?.tp1_hit_rate_pct ?? v?.tp1_hit_rate_pct ?? 0),
+                tp2HitRatePct: 0,
+                slHitRatePct: Number(m?.sl_hit_rate_pct ?? slHitPct),
+                medianBarsToOutcome: 0,
+                sampleSize: matchesCount,
+                confidenceIntervalMarginPct: matchesCount > 0 ? Math.round((196 / Math.sqrt(matchesCount)) * 10) / 10 : 0,
+                evidenceReliability: matchesCount >= 5 ? reliability : HistoricalReliabilityLevel.INSUFFICIENT_DATA,
+                summary: String(m?.summary ?? "Cached Supabase historical validation snapshot."),
+                topMatches: [],
+                insufficientData: matchesCount < 5
+            };
+
+            const outcomeStats: HistoricalOutcomeStats | null = totalTrades >= 80
+                ? {
+                    totalTradesAnalyzed: totalTrades,
+                    winRatePct,
+                    profitFactor: Number(v?.profit_factor ?? 0),
+                    expectancyR,
+                    maxDrawdownPct,
+                    avgFavorableExcursionR: Number(metricsJson.avgFavorableExcursionR ?? 0),
+                    avgAdverseExcursionR: Number(metricsJson.avgAdverseExcursionR ?? 0),
+                    tp1AchievementPct: Number(v?.tp1_hit_rate_pct ?? 0),
+                    tp2AchievementPct: Number(metricsJson.tp2AchievementPct ?? 0),
+                    tp3AchievementPct: Number(metricsJson.tp3AchievementPct ?? 0),
+                    slHitPct,
+                    medianBarsHeld: Number(metricsJson.medianBarsHeld ?? 0),
+                    walkForwardSharpeRatio: Number(metricsJson.walkForwardSharpeRatio ?? 0),
+                    ambiguousSameCandleCount: Number(v?.ambiguous_same_candle_count ?? 0),
+                    breakevenCount: Number(v?.breakeven_count ?? 0),
+                    walkForwardOosWinRatePct: Number(v?.walk_forward_oos_win_rate_pct ?? 0),
+                    walkForwardOosExpectancyR: Number(v?.walk_forward_oos_expectancy_r ?? 0),
+                    insufficientData: false
+                }
+                : null;
+
+            const cachedImpact = HistoricalEvidenceProvider.evaluateFromCachedMetrics({
+                winRatePct,
+                expectancyR,
+                totalTrades,
+                slHitPct,
+                maxDrawdownPct,
+                matchedCount: matchesCount,
+                continuationProbPct: Math.max(bullPct, bearPct),
+                reversalProbPct: matchesCount >= 5 ? revPct : 0
+            });
+
+            out.set(sym, {
+                symbol: sym,
+                timeframe: "15m",
+                earliestDataAvailableMs: v?.start_time ? Number(v.start_time) : null,
+                latestSynchronizedAtMs: v?.end_time ? Number(v.end_time) : nowMs,
+                totalHistoricalCandles: Math.max(totalTrades, matchesCount),
+                coverageDays: v?.start_time && v?.end_time
+                    ? Math.max(1, Math.round((Number(v.end_time) - Number(v.start_time)) / 86_400_000))
+                    : 0,
+                dataCompletenessPct: 100.0,
+                trendContext: bullPct > bearPct ? DirectionalBias.BULLISH : bearPct > bullPct ? DirectionalBias.BEARISH : DirectionalBias.NEUTRAL,
+                patternSimilarity: simReport,
+                candlestickIntelligence: null,
+                elliottWaveIntelligence: null,
+                trendLifecycleIntelligence: null,
+                outcomeValidation: outcomeStats,
+                evidenceReliability: reliability,
+                summary: `Cached Historical [${reliability}]: ${totalTrades} trades, WR ${winRatePct.toFixed(1)}%, Exp ${expectancyR.toFixed(2)}R`,
+                signalInfluenceSummary: cachedImpact.explanation,
+                evidenceVersion: "hist-v2.0-cache",
+                dataProvenance: "SUPABASE_HISTORICAL_CACHE",
+                evidenceImpact: cachedImpact
+            });
+        }
+    } catch {
+        // Non-blocking: return partial/empty map on DB error or missing table
+    }
+    return out;
+}
+
 async function processSymbol(
     symbol: string,
     fundingRate: number | null,
     cachedRowsByTf: Map<string, any>,
     nowMs: number,
-    expectedClosed: Record<"1h" | "4h" | "1d", number>
+    expectedClosed: Record<"1h" | "4h" | "1d", number>,
+    cachedHistoricalReport: HistoricalIntelligenceReport | null = null
 ) {
     const htfSources: Partial<Record<"1h" | "4h" | "1d", HtfEvaluationSource>> = {};
     const fetchList: Array<{ tf: "1h" | "4h" | "1d"; limit: number }> = [];
@@ -97,7 +262,19 @@ async function processSymbol(
         htfSources[item.tf] = { kind: "candles", candles: fetchedHtf[idx] };
     });
 
-    const analysis = evaluateCloudSymbolWithCache(symbol, c15m, htfSources, fundingRate, nowMs, false);
+    const analysis = evaluateCloudSymbolWithCache(
+        symbol,
+        c15m,
+        htfSources,
+        fundingRate,
+        nowMs,
+        false,
+        null,
+        "BINANCE_FUTURES",
+        null,
+        null,
+        cachedHistoricalReport
+    );
     return { analysis, reusedHtfCount };
 }
 
@@ -251,7 +428,8 @@ Deno.serve(async (req) => {
             { data: symRows, error: symReadErr },
             { data: tfRows, error: tfReadErr },
             { data: recentSignals, error: sigReadErr },
-            { data: activeSignalRows, error: activeSigReadErr }
+            { data: activeSignalRows, error: activeSigReadErr },
+            cachedHistoricalMap
         ] = await Promise.all([
             supabase.from("scanner_symbols").select("symbol, funding_rate, unified_decision, unified_score").in("symbol", symbols),
             supabase.from("scanner_tf_state")
@@ -265,8 +443,10 @@ Deno.serve(async (req) => {
             supabase.from("trading_signals")
                 .select("signal_id, symbol, direction, entry_timeframe, entry_price, entry_zone_low, entry_zone_high, stop_loss, tp1, tp2, tp3, candle_confirmation_time_ms, expires_at_ms, lifecycle_status, warning_reason, setup_fingerprint, decision_snapshot")
                 .in("symbol", symbols)
-                .in("lifecycle_status", ["ACTIVE", "WARNING", "TP1_HIT", "TP2_HIT"])
+                .in("lifecycle_status", ["ACTIVE", "WARNING", "TP1_HIT", "TP2_HIT"]),
+            loadCachedHistoricalReports(supabase, symbols, nowMs, 1200)
         ]);
+        const historicalCacheHits = cachedHistoricalMap.size;
         if (symReadErr) {
             logger.warn("load_scanner_symbols", "SYMBOL_READ_WARN", symReadErr.message, {
                 retryCount: batchRetryCount,
@@ -373,7 +553,8 @@ Deno.serve(async (req) => {
                         fundingMap.get(sym) ?? null,
                         tfCacheBySymbol.get(sym) ?? new Map(),
                         nowMs,
-                        expectedClosed
+                        expectedClosed,
+                        cachedHistoricalMap.get(sym) ?? null
                     )
                 )
             );
@@ -793,7 +974,8 @@ Deno.serve(async (req) => {
                         timeframe_summary: {
                             summary: analysis.timeframeSummary,
                             snapshots: analysis.tfSnapshots,
-                            adaptive: analysis.institutionalContext?.adaptiveIntelligence ?? null
+                            adaptive: analysis.institutionalContext?.adaptiveIntelligence ?? null,
+                            historicalEvidenceImpact: analysis.historicalEvidenceImpact ?? null
                         },
                         elliott_wave_summary: analysis.elliottWaveSummary ?? null,
                         elliott_ai_insight: elliottAiInsight,
@@ -1090,6 +1272,7 @@ Deno.serve(async (req) => {
                 batchId: claimedBatchId,
                 successCount,
                 failCount,
+                historicalCacheHits,
                 signalsInserted: insertedSignalIds.length,
                 outboxEnqueued,
                 chainedNextWorker: chained
@@ -1106,6 +1289,7 @@ Deno.serve(async (req) => {
             successCount,
             failCount,
             reusedHtfCount: totalReusedHtf,
+            historicalCacheHits,
             cooldownSkippedCount,
             geminiCallsUsed,
             aiCacheHits,

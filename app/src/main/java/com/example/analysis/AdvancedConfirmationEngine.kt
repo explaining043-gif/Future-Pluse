@@ -331,18 +331,22 @@ object AdvancedConfirmationEngine {
         }
 
         val sweepDir = if (sweep.isBullishReclaim) ModuleDirection.BULLISH else ModuleDirection.BEARISH
-        // Sweeps require reclaim close + either fresh displacement or structure confirmation; sweeps alone are neutral events.
+        // Sweeps require reclaim close + either fresh displacement or structure confirmation; recent reclaims (3..4 bars) remain supportive.
         val confirmedWithStructure = sweep.confirmedByClose && (sweep.sweepBarAge <= 2 || hasRecentStructureFollowThrough)
+        val recentConfirmedReclaim = sweep.confirmedByClose && sweep.sweepBarAge <= 4
         val rawScore = when {
             !sweep.confirmedByClose -> 0
             sweepDir == ModuleDirection.BULLISH && confirmedWithStructure -> 80
             sweepDir == ModuleDirection.BEARISH && confirmedWithStructure -> -80
+            sweepDir == ModuleDirection.BULLISH && recentConfirmedReclaim -> 55
+            sweepDir == ModuleDirection.BEARISH && recentConfirmedReclaim -> -55
             else -> 0
         }
 
         val status = when {
             !sweep.confirmedByClose -> ConfirmationStatus.NEUTRAL
             sweepDir == want && confirmedWithStructure -> ConfirmationStatus.CONFIRMED
+            sweepDir == want && recentConfirmedReclaim -> ConfirmationStatus.SUPPORTIVE
             sweepDir != want && sweep.confirmedByClose && sweep.sweepBarAge <= 2 -> ConfirmationStatus.REJECTED
             sweepDir != want && sweep.confirmedByClose -> ConfirmationStatus.CONFLICTING
             else -> ConfirmationStatus.NEUTRAL

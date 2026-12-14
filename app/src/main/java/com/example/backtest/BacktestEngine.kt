@@ -65,7 +65,7 @@ object BacktestEngine {
         val fullCandlesByTf = linkedMapOf<Timeframe, List<Candle>>()
         fullCandlesByTf[effectiveEntryTf] = rawEntry
 
-        for (tf in initialPlan.requiredTimeframes) {
+        for (tf in initialPlan.allTimeframes) {
             if (tf == effectiveEntryTf) continue
             val provided = sanitizedInputs[tf].orEmpty()
             if (provided.isNotEmpty()) {
@@ -91,7 +91,7 @@ object BacktestEngine {
             config = config
         )
 
-        val auxCursors = resolvedPlan.requiredTimeframes
+        val auxCursors = resolvedPlan.allTimeframes
             .filter { it != effectiveEntryTf }
             .associateWith { 0 }
             .toMutableMap()

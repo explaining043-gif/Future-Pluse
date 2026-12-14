@@ -45,11 +45,14 @@ import {
 import {
     ADAPTIVE_STRATEGY_META,
     AdaptiveStrategyType,
+    DirectionalBias,
     ReversalProgressionState,
     TrendLifecycleStage,
     type AdaptiveDecisionReport,
     type TrendLifecycleReport
 } from "./adaptiveModels.ts";
+import { HistoricalIntelligenceCoordinator } from "./historicalIntelligenceCoordinator.ts";
+import type { HistoricalEvidenceImpact, HistoricalIntelligenceReport } from "./historicalIntelligenceModels.ts";
 import { analyzeTrendLifecycle, isStructuralOrSignificantSweepPool, type PreviousReversalStateRecord } from "./trendLifecycle.ts";
 import { finalizeDecisionReport, selectStrategyAndAssess } from "./adaptiveStrategy.ts";
 import type { MtfStatusLite } from "./adaptiveMtf.ts";
@@ -158,6 +161,8 @@ export interface CloudAnalysisResult {
     scoreSummary: string;
     timeframeSummary: string;
     optionalTimingNote?: string | null;
+    historicalIntelligence?: HistoricalIntelligenceReport | null;
+    historicalEvidenceImpact?: HistoricalEvidenceImpact | null;
 }
 
 interface AnalyzedTimeframeFull {
@@ -576,7 +581,8 @@ export function evaluateCloudSymbolWithCache(
     openInterest: number | null = null,
     feedSource: "BINANCE_FUTURES" | "BINANCE_VISION_MIRROR" = "BINANCE_FUTURES",
     previousReversalState: PreviousReversalStateRecord | null = null,
-    optionalCandles5mRaw: Candle[] | null = null
+    optionalCandles5mRaw: Candle[] | null = null,
+    historicalReport: HistoricalIntelligenceReport | null = null
 ): CloudAnalysisResult {
     const cleanSymbol = symbol.trim().toUpperCase();
     const isSpotFallback = feedSource === "BINANCE_VISION_MIRROR";
@@ -890,6 +896,24 @@ export function evaluateCloudSymbolWithCache(
         rsiDivergence: String(a15m.rsiDivergence)
     };
 
+    let effectiveHistoricalReport: HistoricalIntelligenceReport | null = historicalReport;
+    if (!effectiveHistoricalReport && closedEntryCandles.length >= 60) {
+        try {
+            effectiveHistoricalReport = new HistoricalIntelligenceCoordinator().analyze(
+                cleanSymbol,
+                "15m",
+                closedEntryCandles,
+                DirectionalBias.NEUTRAL,
+                TrendLifecycleStage.ACTIVE_TREND,
+                undefined,
+                nowMillis,
+                isSpotFallback ? "BINANCE_VISION_SPOT_FALLBACK" : "LIVE_BINANCE_FUTURES"
+            );
+        } catch {
+            effectiveHistoricalReport = null;
+        }
+    }
+
     const chartPatterns = a15m.patternReport.chartPatterns;
     const adaptivePreResult = selectStrategyAndAssess({
         entryTimeframe: "15m",
@@ -944,7 +968,8 @@ export function evaluateCloudSymbolWithCache(
         },
         mainTrendTimeframe: "4h",
         confirmTimeframe: "1h",
-        exhaustedTimeframes
+        exhaustedTimeframes,
+        historicalReport: effectiveHistoricalReport
     });
 
     const selectedStrategy = adaptivePreResult.selectedStrategy;
@@ -1609,7 +1634,36 @@ export function evaluateCloudSymbolWithCache(
             lateEntryDetected: adaptiveReport.lateEntryDetected,
             blockCodes: adaptiveReport.blockReasons.map(b => b.code),
             summary: adaptiveReport.summary
-        }
+        },
+        historicalEvidence: effectiveHistoricalReport
+            ? (() => {
+                const sim = effectiveHistoricalReport.patternSimilarity;
+                const out = effectiveHistoricalReport.outcomeValidation ?? null;
+                const impact = adaptiveReport.historicalEvidenceImpact ?? null;
+                const insuf = effectiveHistoricalReport.evidenceReliability === "INSUFFICIENT_DATA";
+                const outValid = out !== null && !(out.insufficientData ?? out.totalTradesAnalyzed <= 0) && out.totalTradesAnalyzed > 0;
+                const simValid = !(sim.insufficientData ?? false) && sim.sampleSize > 0;
+                return {
+                    evidenceVersion: effectiveHistoricalReport.evidenceVersion ?? "hist-v2.0",
+                    provenance: effectiveHistoricalReport.dataProvenance ?? "LIVE_BINANCE_FUTURES",
+                    reliability: effectiveHistoricalReport.evidenceReliability,
+                    validatedCandlesCount: effectiveHistoricalReport.totalHistoricalCandles,
+                    coverageDays: effectiveHistoricalReport.coverageDays,
+                    gapsDetectedCount: effectiveHistoricalReport.gapsDetectedCount ?? 0,
+                    missingCandlesCount: effectiveHistoricalReport.missingCandlesCount ?? 0,
+                    corruptCandlesFiltered: effectiveHistoricalReport.corruptCandlesFiltered ?? 0,
+                    sampleSize: outValid && out ? Math.max(sim.sampleSize, out.totalTradesAnalyzed) : sim.sampleSize,
+                    bullishContinuationProbPct: simValid ? sim.bullishContinuationProbabilityPct : null,
+                    bearishContinuationProbPct: simValid ? sim.bearishContinuationProbabilityPct : null,
+                    reversalProbPct: simValid ? sim.reversalProbabilityPct : null,
+                    outcomeWinRatePct: outValid && out ? out.winRatePct : null,
+                    outcomeExpectancyR: outValid && out ? out.expectancyR : null,
+                    scoreAdjustment: impact ? impact.scoreAdjustment : null,
+                    riskCautionFlag: Boolean(impact?.riskCautionFlag),
+                    insufficientData: insuf || (!simValid && !outValid)
+                };
+            })()
+            : null
     };
 
     return {
@@ -1649,6 +1703,8 @@ export function evaluateCloudSymbolWithCache(
         invalidationCondition,
         scoreSummary,
         timeframeSummary,
-        optionalTimingNote
+        optionalTimingNote,
+        historicalIntelligence: effectiveHistoricalReport,
+        historicalEvidenceImpact: adaptiveReport.historicalEvidenceImpact ?? null
     };
 }

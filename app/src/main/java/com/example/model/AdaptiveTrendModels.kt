@@ -112,7 +112,8 @@ data class AdaptiveWeightProfile(
     val normalizedScore: Int, // 0..100
     val entries: List<AdaptiveWeightEntry>,
     val missingFactors: List<String>,
-    val antiDoubleCountNote: String = "Orthogonal buckets prevent double-counting overlapping BOS, sweep, and momentum signals; missing feeds contribute 0 positive score."
+    val antiDoubleCountNote: String = "Orthogonal buckets prevent double-counting overlapping BOS, sweep, and momentum signals; missing feeds contribute 0 positive score.",
+    val historicalEvidenceImpact: HistoricalEvidenceImpact? = null
 )
 
 enum class SignalBlockCategory(val label: String) {
@@ -191,7 +192,8 @@ data class AdaptiveDecisionReport(
     val evaluatedStrategies: List<StrategyCandidateReport>,
     val timestampMillis: Long,
     val timeframe: Timeframe,
-    val summary: String
+    val summary: String,
+    val historicalEvidenceImpact: HistoricalEvidenceImpact? = null
 )
 
 data class RegimePerformanceReport(

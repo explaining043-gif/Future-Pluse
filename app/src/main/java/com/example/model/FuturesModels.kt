@@ -211,7 +211,8 @@ data class ChartAnalysis(
     val confirmedClosedCandleTimeMillis: Long = candles.lastOrNull()?.closeTime ?: analyzedAtMillis,
     val droppedUnclosedCandle: Boolean = false,
     val feedWarning: String? = null,
-    val elliottWave: ElliottWaveAnalysis? = null
+    val elliottWave: ElliottWaveAnalysis? = null,
+    val historicalIntelligence: HistoricalIntelligenceReport? = null
 )
 
 data class BotConfig(
@@ -265,7 +266,8 @@ data class BotConfig(
     val exchangeApiKey: String = "",
     val exchangeApiSecret: String = "",
     val autoTradingEnabled: Boolean = true,
-    val autoTradingTestnet: Boolean = true
+    val autoTradingTestnet: Boolean = true,
+    val enableHistoricalEvidenceModifier: Boolean = true
 ) {
     companion object {
         val DEFAULT_WATCHLIST = listOf(

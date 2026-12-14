@@ -137,17 +137,22 @@ fun resolveInstitutionalAiStatusColors(rawStatus: String?): AiStatusColors {
         norm == "AI WAITING" || norm == "WAIT" -> AiStatusColors(
             fg = BinanceGold,
             bg = BinanceGoldContainer,
-            label = "WAITING FOR ENTRY"
+            label = if (norm == "WAIT") "WAIT" else "WAITING FOR ENTRY"
         )
         norm == "AI REJECTED" || norm == "REJECTED" || norm == "REJECT" || norm == "REJECT_SETUP" -> AiStatusColors(
             fg = BearCrimson,
             bg = BearCrimsonContainer,
-            label = "SIGNAL NOT CONFIRMED"
+            label = if (norm == "REJECTED") "REJECTED" else "SIGNAL NOT CONFIRMED"
         )
         norm == "SIGNAL INVALIDATED" || norm == "INVALIDATED" || norm == "INVALIDATE_SETUP" || norm == "SAFETY BLOCKED" -> AiStatusColors(
             fg = Color(0xFFE53935),
             bg = Color(0xFF381010),
-            label = "SIGNAL INVALIDATED"
+            label = if (norm == "INVALIDATED") "INVALIDATED" else "SIGNAL INVALIDATED"
+        )
+        norm == "AI UNAVAILABLE" || norm == "QUOTA_LIMITED" -> AiStatusColors(
+            fg = OrangeEma,
+            bg = Color(0xFF2E1A0B),
+            label = "AI UNAVAILABLE"
         )
         norm == "DATA UNAVAILABLE" || norm == "INSUFFICIENT_DATA" -> AiStatusColors(
             fg = OrangeEma,

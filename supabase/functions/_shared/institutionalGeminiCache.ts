@@ -24,6 +24,10 @@ export function buildFeatureHashPayload(snapshot: InstitutionalMarketSnapshot) {
     return {
         promptVersion: INSTITUTIONAL_PROMPT_VERSION,
         symbol: snapshot.identification.symbol,
+        timeframe: snapshot.identification.entryTimeframe,
+        candleCloseTimestamp: snapshot.identification.dataTimestampMs,
+        marketStructureVersion: "ms-v1.1-causal",
+        historicalEvidenceVersion: snapshot.historicalEvidence?.evidenceVersion ?? "hist-none",
         candleTimestamps: snapshot.candles.timeframeTimestampsMs,
         indicators: {
             d1: snapshot.indicators["1d"]
@@ -106,7 +110,17 @@ export function buildFeatureHashPayload(snapshot: InstitutionalMarketSnapshot) {
             allGatesPassed: snapshot.deterministicDecision.allGatesPassed,
             score: snapshot.deterministicDecision.quantitativeScore,
             regime: snapshot.deterministicDecision.regime
-        }
+        },
+        historicalEvidence: snapshot.historicalEvidence
+            ? {
+                version: snapshot.historicalEvidence.evidenceVersion,
+                reliability: snapshot.historicalEvidence.reliability,
+                sampleSize: snapshot.historicalEvidence.sampleSize,
+                insufficientData: snapshot.historicalEvidence.insufficientData,
+                scoreAdjustment: snapshot.historicalEvidence.scoreAdjustment,
+                riskCautionFlag: snapshot.historicalEvidence.riskCautionFlag
+            }
+            : null
     };
 }
 

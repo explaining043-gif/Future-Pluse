@@ -1,6 +1,6 @@
 import type { InstitutionalMarketSnapshot } from "./institutionalGeminiSchemas.ts";
 
-export const INSTITUTIONAL_PROMPT_VERSION = "inst-gemini-v1.1";
+export const INSTITUTIONAL_PROMPT_VERSION = "inst-gemini-v1.2-historical";
 
 export const INSTITUTIONAL_GEMINI_RESPONSE_SCHEMA = {
     type: "OBJECT",
@@ -165,6 +165,8 @@ export function buildInstitutionalGeminiPrompt(snapshot: InstitutionalMarketSnap
         "- NEVER invent prices, candles, order flow, liquidation clusters, wave pivots, or external news not present in MARKET_SNAPSHOT_JSON.",
         "- NEVER override failed quantitative safety gates, invalidation levels, or missing data with APPROVE.",
         "- Prefer WAIT over chasing an extended/late move even if higher timeframes agree.",
+        "- Distinguish live QUANTITATIVE FACTS (indicators, structure, deterministicDecision), VERIFIED HISTORICAL EVIDENCE (historicalEvidence), and PROBABILISTIC FORECAST (scenarios, counter-arguments).",
+        "- If historicalEvidence is null or historicalEvidence.insufficientData is true or reliability is INSUFFICIENT_DATA, NEVER claim historical win rates, expectancy, or statistical edge; explicitly state historical evidence is insufficient.",
         "- Distinguish confirmed liquidity sweeps/CHoCH/divergences from unconfirmed warnings.",
         "- Require multiple agreeing factors before declaring EXHAUSTED_TREND or CONFIRMED_REVERSAL.",
         "ANALYTICAL CHECKLIST:",
@@ -173,8 +175,9 @@ export function buildInstitutionalGeminiPrompt(snapshot: InstitutionalMarketSnap
         "3. Institutional Liquidity & SMC: Assess sweeps, failed breakouts, order blocks, FVG, VWAP, OI/funding without inventing order flow.",
         "4. Elliott Wave: Interpret primary vs alternative wave counts & respect mathematical invalidation.",
         "5. Smart Entry & Late-Entry Protection: Check ATR distance from EMA21, obstacles/S&R room, pullback/retest validity.",
-        "6. Mandatory Counter-Argument: Argue BOTH bullish_case and bearish_case and identify strongest_opposing_evidence. If strong opposing evidence or late extension exists, return WAIT or REJECT.",
-        "7. Scenarios: Define PRIMARY_SCENARIO, ALTERNATIVE_SCENARIO, and thesis invalidation anchored to supplied levels.",
+        "6. Historical Evidence Discipline: Review historicalEvidence (validatedCandlesCount, sampleSize, continuation/reversal rates, winRatePct, expectancyR, riskCautionFlag) separately from live price action. Cite stats ONLY when insufficientData is false.",
+        "7. Mandatory Counter-Argument: Argue BOTH bullish_case and bearish_case and identify strongest_opposing_evidence. If strong opposing evidence or late extension exists, return WAIT or REJECT.",
+        "8. Scenarios: Define PRIMARY_SCENARIO, ALTERNATIVE_SCENARIO, and thesis invalidation anchored to supplied levels.",
         `PROMPT_VERSION=${INSTITUTIONAL_PROMPT_VERSION}`,
         "MARKET_SNAPSHOT_JSON:",
         JSON.stringify(snapshot)

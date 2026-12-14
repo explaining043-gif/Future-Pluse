@@ -8,6 +8,7 @@ import com.example.model.BreakoutDirection
 import com.example.model.EntryTriggerType
 import com.example.model.FailedBreakoutAnalysis
 import com.example.model.FibonacciAnalysis
+import com.example.model.HistoricalIntelligenceReport
 import com.example.model.LiquidityAnalysis
 import com.example.model.MarketRegime8
 import com.example.model.MarketRegimeReport
@@ -54,7 +55,8 @@ object DynamicWeightingEngine {
         orderFlow: OrderFlowAnalysis?,
         openInterest: OpenInterestAnalysis?,
         smartEntryTiming: SmartEntryTimingAnalysis?,
-        triggerType: EntryTriggerType
+        triggerType: EntryTriggerType,
+        historicalReport: HistoricalIntelligenceReport? = null
     ): AdaptiveWeightProfile {
         val wantBull = !candidateIsShort
         val missingFactors = mutableListOf<String>()
@@ -135,11 +137,22 @@ object DynamicWeightingEngine {
             )
         }
 
+        val historicalImpact = historicalReport?.let {
+            HistoricalEvidenceProvider.evaluateImpact(
+                report = it,
+                candidateIsShort = candidateIsShort
+            )
+        }
+        if (historicalImpact != null && historicalImpact.available) {
+            weightedSum += historicalImpact.scoreAdjustment
+        }
+
         return AdaptiveWeightProfile(
             strategyType = strategy,
             normalizedScore = weightedSum.roundToInt().coerceIn(0, 100),
             entries = entries,
-            missingFactors = missingFactors.distinct()
+            missingFactors = missingFactors.distinct(),
+            historicalEvidenceImpact = historicalImpact
         )
     }
 

@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const projectRef = (process.env.SUPABASE_PROJECT_REF || "lfvwimnopnjprtexdsga").trim();
+const projectRef = (process.env.SUPABASE_PROJECT_REF || "uxmnryqyfawlqskwsqxo").trim();
 const accessToken = (process.env.SUPABASE_ACCESS_TOKEN || "").trim();
+const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 const migrationsDir = path.resolve(process.cwd(), "supabase/migrations");
 
 if (!accessToken) {
@@ -198,6 +199,33 @@ async function main() {
     }
 
     console.log(`Supabase Management API migration sync complete (${appliedCount} newly applied, ${files.length} total).`);
+
+    if (serviceRoleKey) {
+        const safeUrl = `https://${projectRef}.supabase.co`.replace(/'/g, "''");
+        const safeKey = serviceRoleKey.replace(/'/g, "''");
+        await runSqlQuery(`
+            DO $$
+            DECLARE
+                v_url_id UUID;
+                v_key_id UUID;
+            BEGIN
+                SELECT id INTO v_url_id FROM vault.secrets WHERE name = 'supabase_url' LIMIT 1;
+                IF v_url_id IS NULL THEN
+                    PERFORM vault.create_secret('${safeUrl}', 'supabase_url', 'Supabase project URL for pg_cron');
+                ELSE
+                    PERFORM vault.update_secret(v_url_id, '${safeUrl}', 'supabase_url', 'Supabase project URL for pg_cron');
+                END IF;
+
+                SELECT id INTO v_key_id FROM vault.secrets WHERE name = 'service_role_key' LIMIT 1;
+                IF v_key_id IS NULL THEN
+                    PERFORM vault.create_secret('${safeKey}', 'service_role_key', 'Supabase service role key for pg_cron');
+                ELSE
+                    PERFORM vault.update_secret(v_key_id, '${safeKey}', 'service_role_key', 'Supabase service role key for pg_cron');
+                END IF;
+            END $$;
+        `);
+        console.log(`Configured Vault secrets (supabase_url & service_role_key) for ${projectRef}.`);
+    }
 }
 
 main().catch((err) => {

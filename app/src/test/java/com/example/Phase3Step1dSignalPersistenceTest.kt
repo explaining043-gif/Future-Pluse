@@ -15,10 +15,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.analysis.HighAccuracySignalEngine
 import com.example.analysis.SignalStabilityPersistence
 import com.example.analysis.SignalStabilityTracker
-import com.example.analysis.TradeTrackingEngine
 import com.example.data.BotPreferencesStore
+import com.example.data.ProfitGuidanceStore
 import com.example.data.SignalStabilityStore
-import com.example.data.TrackedTradesStore
+import com.example.profitmanagement.TradeGuidanceCoordinator
 import com.example.model.AlertPreferences
 import com.example.model.AnalysisMode
 import com.example.model.BotConfig
@@ -28,13 +28,16 @@ import com.example.model.CandlePatternType
 import com.example.model.HighAccuracyDecision
 import com.example.model.HighAccuracyEvaluation
 import com.example.model.HighAccuracySignalState
+import com.example.model.ManualPositionDraft
 import com.example.model.MarketFeedSource
 import com.example.model.MarketStructureState
 import com.example.model.NetTradePlan
 import com.example.model.PersistedSignalCooldown
 import com.example.model.PersistedSignalRecord
 import com.example.model.PersistedSignalStabilitySnapshot
+import com.example.model.PositionOriginKind
 import com.example.model.PriceActionSetup
+import com.example.model.ProfitPositionSide
 import com.example.model.SignalGateResult
 import com.example.model.SignalQuality
 import com.example.model.SignalStabilityLoadResult
@@ -43,8 +46,6 @@ import com.example.model.SrReactionType
 import com.example.model.TickerSnapshot
 import com.example.model.Timeframe
 import com.example.model.TimeframeTrendStatus
-import com.example.model.TradeEntryMethod
-import com.example.model.TradeNotificationPreferences
 import com.example.model.TrendBias
 import com.example.notifications.SignalAlertEngine
 import kotlinx.coroutines.CoroutineScope
@@ -831,27 +832,33 @@ class Phase3Step1dSignalPersistenceTest {
     fun test09_activeTrackedTradesAndBotPreferencesRemainIndependentOfSignalPersistence() : Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefsStore = BotPreferencesStore(context)
-        val tradesStore = TrackedTradesStore(context)
+        val profitStore = ProfitGuidanceStore(context)
         val signalStore = SignalStabilityStore(context)
+        val coordinator = TradeGuidanceCoordinator()
+        profitStore.saveSnapshot(com.example.model.ProfitGuidancePersistedSnapshot())
 
-        // Save user BotConfig & an active TrackedTradeRecord in their existing DataStores
+        // Save user BotConfig & an active Manual Position in their DataStores
         prefsStore.updateConfig { it.copy(selectedSymbol = "SOLUSDT", leverage = 12, highAccuracyScoreThreshold = 82) }
         val t0 = 1_700_000_000_000L
         val eval = buildEvaluation("SOLUSDT", Timeframe.M15, HighAccuracyDecision.CONFIRMED_LONG, 150.0, t0, t0)
-        val draft = TradeTrackingEngine.createDraftFromHighAccuracy(eval, null, BotConfig(leverage = 12))!!
-        val confirmedTrade = TradeTrackingEngine.confirmEntry(
-            draft = draft,
-            entryMethod = TradeEntryMethod.METHOD_A_AUTO_FILLED,
-            actualEntryPrice = 150.0,
-            quantity = draft.initialQuantity,
-            leverage = 12,
-            stopLoss = draft.stopLoss,
-            tp1 = draft.tp1,
-            tp2 = draft.tp2,
-            tp3 = draft.tp3,
-            prefs = TradeNotificationPreferences()
-        ).updatedTrade
-        tradesStore.saveTrades(listOf(confirmedTrade))
+        val created = coordinator.openManualPosition(
+            context = context,
+            store = profitStore,
+            repository = null,
+            config = BotConfig(leverage = 12),
+            draft = ManualPositionDraft(
+                symbol = "SOLUSDT",
+                side = ProfitPositionSide.LONG,
+                entryPrice = 150.0,
+                quantity = 5.0,
+                leverage = 12.0,
+                stopLoss = 144.0,
+                takeProfit = 165.0,
+                originKind = PositionOriginKind.FUTUREPLUS_SIGNAL,
+                matchedSignalId = "sig-sol-1"
+            ),
+            nowMillis = t0
+        ).getOrThrow()
 
         // Save & then invalidate & clear signal stability state in SignalStabilityStore
         val tracker = SignalStabilityTracker(signalStore, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
@@ -866,12 +873,12 @@ class Phase3Step1dSignalPersistenceTest {
         tracker.flushPersistence()
         signalStore.clear()
 
-        // Tracked trade & BotConfig must be completely untouched and still active!
-        val persistedTrades = tradesStore.getTradesSnapshot()
+        // Unified active position & BotConfig must be completely untouched and still active!
+        val persistedPositions = profitStore.getSnapshot().activePositions
         val persistedConfig = prefsStore.configFlow.first()
-        assertEquals(1, persistedTrades.size)
-        assertEquals(confirmedTrade.tradeId, persistedTrades.first().tradeId)
-        assertTrue(persistedTrades.first().lifecycleState.isLiveTrackable)
+        assertEquals(1, persistedPositions.size)
+        assertEquals(created.lifecycleId, persistedPositions.first().lifecycleId)
+        assertFalse(persistedPositions.first().lifecycleState.isTerminal)
         assertEquals("SOLUSDT", persistedConfig.selectedSymbol)
         assertEquals(12, persistedConfig.leverage)
         assertEquals(82, persistedConfig.highAccuracyScoreThreshold)

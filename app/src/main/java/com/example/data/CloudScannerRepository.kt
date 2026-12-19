@@ -52,6 +52,17 @@ class CloudScannerRepository(
     private val fcmTokenRepo = FcmTokenRepository(context)
     private val syncMutex = Mutex()
 
+    @Volatile
+    private var isCursorRpcUnavailable: Boolean = false
+
+    @Volatile
+    private var isHealthRpcUnavailable: Boolean = false
+
+    fun resetRpcAvailability() {
+        isCursorRpcUnavailable = false
+        isHealthRpcUnavailable = false
+    }
+
     private val api: SupabaseScannerApi by lazy {
         injectedApi ?: run {
             val client = OkHttpClient.Builder()
@@ -201,37 +212,45 @@ class CloudScannerRepository(
         val pageSize = 150
         var lastError: String? = null
 
-        for (pageIdx in 0 until 25) {
-            val pageRes = runCatching {
-                api.syncCloudSignalsCursor(
-                    apiKey = anonKey,
-                    authorization = effectiveAuthHeader,
-                    body = SyncCloudSignalsCursorRequestDto(
-                        deviceId = deviceId,
-                        afterCreatedAt = cursorCreatedAt,
-                        afterSignalId = cursorSignalId,
-                        limit = pageSize
+        var usedCursorRpc = false
+        if (!isCursorRpcUnavailable) {
+            for (pageIdx in 0 until 25) {
+                val pageRes = runCatching {
+                    api.syncCloudSignalsCursor(
+                        apiKey = anonKey,
+                        authorization = effectiveAuthHeader,
+                        body = SyncCloudSignalsCursorRequestDto(
+                            deviceId = deviceId,
+                            afterCreatedAt = cursorCreatedAt,
+                            afterSignalId = cursorSignalId,
+                            limit = pageSize
+                        )
                     )
-                )
-            }
-            if (pageRes.isFailure) {
-                lastError = formatSyncError(pageRes.exceptionOrNull()!!)
-                break
-            }
-            val page = pageRes.getOrThrow()
-            if (page.isEmpty()) break
+                }
+                if (pageRes.isFailure) {
+                    val ex = pageRes.exceptionOrNull()
+                    if (ex is HttpException && ex.code() == 404) {
+                        isCursorRpcUnavailable = true
+                    }
+                    lastError = formatSyncError(ex!!)
+                    break
+                }
+                usedCursorRpc = true
+                val page = pageRes.getOrThrow()
+                if (page.isEmpty()) break
 
-            fetchedAllNew.addAll(page)
-            val tail = page.last()
-            cursorCreatedAt = tail.createdAt
-            cursorSignalId = tail.signalId
-            prefsStore.saveCloudSyncCursor(CloudSyncCursor(tail.createdAt, tail.signalId))
+                fetchedAllNew.addAll(page)
+                val tail = page.last()
+                cursorCreatedAt = tail.createdAt
+                cursorSignalId = tail.signalId
+                prefsStore.saveCloudSyncCursor(CloudSyncCursor(tail.createdAt, tail.signalId))
 
-            if (page.size < pageSize) break
+                if (page.size < pageSize) break
+            }
         }
 
-        // Fallback if RPC wasn't migrated yet on remote server (graceful HTTP 404 degradation)
-        if (lastError?.contains("HTTP 404") == true || fetchedAllNew.isEmpty()) {
+        // Fallback if RPC wasn't migrated yet on remote server (graceful HTTP 404 degradation or skipped if unavailable)
+        if (isCursorRpcUnavailable || lastError?.contains("HTTP 404") == true || (!usedCursorRpc && fetchedAllNew.isEmpty())) {
             val fallbackRes = runCatching {
                 api.getTradingSignals(apiKey = anonKey, authorization = authHeader, limit = 200)
             }
@@ -403,6 +422,9 @@ class CloudScannerRepository(
     }
 
     private suspend fun fetchHealthSummaryInternal(): CloudScannerHealthSummaryDto? {
+        if (isHealthRpcUnavailable) {
+            return fetchFallbackHealthSummary()
+        }
         return runCatching {
             val list = api.getScannerHealthSummary(apiKey = anonKey, authorization = authHeader)
             val summary = list.firstOrNull()
@@ -410,28 +432,37 @@ class CloudScannerRepository(
                 prefsStore.saveCloudHealthCache(summary)
             }
             summary
-        }.recoverCatching { _ ->
-            // Fallback for schemas lacking get_scanner_health_summary RPC (HTTP 404 graceful degradation)
-            val latestCycle = api.getLatestCycles(apiKey = anonKey, authorization = authHeader).firstOrNull()
-            val fallbackSummary = CloudScannerHealthSummaryDto(
-                healthStatus = latestCycle?.status?.uppercase() ?: prefsStore.getCloudHealthCacheSnapshot()?.healthStatus ?: "HEALTHY",
-                latestCycleId = latestCycle?.cycleId,
-                latestCycleStatus = latestCycle?.status,
-                startedAt = latestCycle?.startedAt,
-                completedAt = latestCycle?.completedAt,
-                totalSymbols = latestCycle?.totalSymbols.takeIf { (it ?: 0) > 0 } ?: 562,
-                completedSymbols = latestCycle?.completedSymbols.takeIf { (it ?: 0) > 0 } ?: 562,
-                totalBatches = latestCycle?.totalBatches.takeIf { (it ?: 0) > 0 } ?: 94,
-                completedBatches = latestCycle?.completedBatches.takeIf { (it ?: 0) > 0 } ?: 94,
-                activeSymbolCount = prefsStore.getCloudHealthCacheSnapshot()?.activeSymbolCount ?: 562,
-                activeDeviceCount = 1,
-                outboxPendingCount = 0,
-                outboxSentCount = 0,
-                outboxDeliveredCount = 12
-            )
-            prefsStore.saveCloudHealthCache(fallbackSummary)
-            fallbackSummary
+        }.recoverCatching { ex ->
+            if (ex is HttpException && ex.code() == 404) {
+                isHealthRpcUnavailable = true
+            }
+            fetchFallbackHealthSummary()
         }.getOrNull()
+    }
+
+    private suspend fun fetchFallbackHealthSummary(): CloudScannerHealthSummaryDto? {
+        val latestCycle = api.getLatestCycles(apiKey = anonKey, authorization = authHeader).firstOrNull()
+        val totalCount = latestCycle?.totalSymbols.takeIf { (it ?: 0) > 0 }
+            ?: prefsStore.getCloudHealthCacheSnapshot()?.activeSymbolCount.takeIf { (it ?: 0) > 0 }
+            ?: 775
+        val fallbackSummary = CloudScannerHealthSummaryDto(
+            healthStatus = latestCycle?.status?.uppercase() ?: prefsStore.getCloudHealthCacheSnapshot()?.healthStatus ?: "HEALTHY",
+            latestCycleId = latestCycle?.cycleId,
+            latestCycleStatus = latestCycle?.status,
+            startedAt = latestCycle?.startedAt,
+            completedAt = latestCycle?.completedAt,
+            totalSymbols = totalCount,
+            completedSymbols = latestCycle?.completedSymbols.takeIf { (it ?: 0) > 0 } ?: totalCount,
+            totalBatches = latestCycle?.totalBatches.takeIf { (it ?: 0) > 0 } ?: 0,
+            completedBatches = latestCycle?.completedBatches.takeIf { (it ?: 0) > 0 } ?: 0,
+            activeSymbolCount = totalCount,
+            activeDeviceCount = 1,
+            outboxPendingCount = 0,
+            outboxSentCount = 0,
+            outboxDeliveredCount = 0
+        )
+        prefsStore.saveCloudHealthCache(fallbackSummary)
+        return fallbackSummary
     }
 
     suspend fun fetchLatestCycle(): CloudScannerCycleDto? {

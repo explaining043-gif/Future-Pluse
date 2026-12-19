@@ -1,4 +1,4 @@
-project_id = "lfvwimnopnjprtexdsga"
+project_id = "uxmnryqyfawlqskwsqxo"
 
 [functions.scanner-dispatcher]
 verify_jwt = false
@@ -16,4 +16,10 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.price-watcher]
+verify_jwt = false
+
+[functions.archive-manager]
+verify_jwt = false
+
+[functions.archive-query]
 verify_jwt = false

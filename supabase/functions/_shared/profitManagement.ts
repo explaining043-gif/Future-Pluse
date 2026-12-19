@@ -700,3 +700,225 @@ export function classifyBreakEvenTierParity(params: {
     return BreakEvenTierTs.NONE;
 }
 
+export const GivebackActionTs = {
+    HOLD: "HOLD",
+    PROTECT_PROFIT: "PROTECT_PROFIT",
+    PARTIAL_BOOKING: "PARTIAL_BOOKING",
+    MOVE_TO_BREAK_EVEN: "MOVE_TO_BREAK_EVEN",
+    TIGHTEN_TRAILING_STOP: "TIGHTEN_TRAILING_STOP",
+    CLOSE_REMAINING_POSITION: "CLOSE_REMAINING_POSITION"
+} as const;
+export type GivebackActionTs = (typeof GivebackActionTs)[keyof typeof GivebackActionTs];
+
+export const ProgressiveExitActionTs = {
+    HOLD_REMAINING_POSITION: "HOLD_REMAINING_POSITION",
+    RECOMMEND_PARTIAL_EXIT: "RECOMMEND_PARTIAL_EXIT",
+    RECOMMEND_PROFIT_PROTECTION: "RECOMMEND_PROFIT_PROTECTION",
+    RECOMMEND_BREAK_EVEN: "RECOMMEND_BREAK_EVEN",
+    RECOMMEND_TRAILING_ADJUSTMENT: "RECOMMEND_TRAILING_ADJUSTMENT",
+    RECOMMEND_CLOSE_REMAINING_POSITION: "RECOMMEND_CLOSE_REMAINING_POSITION",
+    WAIT_FOR_RELIABLE_DATA: "WAIT_FOR_RELIABLE_DATA"
+} as const;
+export type ProgressiveExitActionTs = (typeof ProgressiveExitActionTs)[keyof typeof ProgressiveExitActionTs];
+
+export const ROI_MILESTONE_CHECKPOINTS = [20, 30, 50, 100, 150, 200, 300] as const;
+
+export function calculateProfitGivebackParity(params: {
+    maxAchievedRoiPct: number;
+    currentRoiPct: number;
+    trendStrengthScore: number;
+    emaAligned: boolean;
+    adx14: number;
+    atrPct: number;
+    leverage: number;
+    reversalTier: ReversalExitTier;
+    reversalRiskScore: number;
+    alreadyProtectedAtBreakEven: boolean;
+    breakEvenEligible: boolean;
+    shouldTightenTrailing: boolean;
+    hasExchangeSl: boolean;
+    matureOrExhaustedStage?: boolean;
+}): {
+    maxAchievedRoiPct: number;
+    givebackRoiPct: number;
+    givebackRatioPct: number;
+    adaptiveToleranceRatioPct: number;
+    recommendedAction: GivebackActionTs;
+} {
+    const maxRoi = Math.max(0, params.maxAchievedRoiPct, params.currentRoiPct);
+    const givebackRoi = maxRoi > params.currentRoiPct ? Math.max(0, maxRoi - params.currentRoiPct) : 0;
+    const givebackRatioPct = maxRoi > 0 ? Math.min(200, Math.max(0, (givebackRoi / maxRoi) * 100)) : 0;
+
+    let toleranceRatioPct = 28;
+    if (params.trendStrengthScore >= 72 && params.emaAligned) toleranceRatioPct += 8;
+    else if (params.trendStrengthScore < 50) toleranceRatioPct -= 6;
+    if (params.atrPct >= 1.5) toleranceRatioPct += 5;
+    if (params.adx14 >= 28) toleranceRatioPct += 4;
+    else if (params.adx14 < 18) toleranceRatioPct -= 4;
+    if (params.matureOrExhaustedStage) toleranceRatioPct -= 5;
+    if (params.reversalTier !== ReversalExitTier.NORMAL_PULLBACK) toleranceRatioPct -= 5;
+    if (maxRoi >= 150) toleranceRatioPct -= 4;
+    else if (maxRoi >= 80) toleranceRatioPct -= 2;
+    toleranceRatioPct = Math.max(16, Math.min(42, toleranceRatioPct));
+
+    const leveragedAtrRoi = params.atrPct * Math.max(1, params.leverage);
+    const toleranceRoiPct = Math.max(
+        maxRoi * (toleranceRatioPct / 100),
+        Math.max(6, Math.min(40, leveragedAtrRoi * 1.15))
+    );
+    const isEarlyProfit = maxRoi < 15;
+    const givebackExceeded = !isEarlyProfit && (givebackRatioPct >= toleranceRatioPct || givebackRoi >= toleranceRoiPct);
+
+    const strongConfirmedReversal =
+        params.reversalTier === ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED ||
+        (params.reversalTier === ReversalExitTier.REVERSAL_CONFIRMED && (params.reversalRiskScore >= 72 || givebackExceeded));
+
+    let action: GivebackActionTs = GivebackActionTs.HOLD;
+    if (strongConfirmedReversal) {
+        // Never from ROI giveback alone; requires confirmed structural reversal/invalidation
+        action = GivebackActionTs.CLOSE_REMAINING_POSITION;
+    } else if (isEarlyProfit) {
+        action = !params.hasExchangeSl && params.currentRoiPct >= 10
+            ? GivebackActionTs.PROTECT_PROFIT
+            : GivebackActionTs.HOLD;
+    } else if (givebackExceeded && !params.alreadyProtectedAtBreakEven && params.breakEvenEligible) {
+        action = GivebackActionTs.MOVE_TO_BREAK_EVEN;
+    } else if (
+        givebackExceeded &&
+        params.currentRoiPct > 0 &&
+        maxRoi >= 30 &&
+        (params.reversalTier !== ReversalExitTier.NORMAL_PULLBACK || !params.emaAligned || givebackRatioPct >= toleranceRatioPct * 1.25)
+    ) {
+        action = GivebackActionTs.PARTIAL_BOOKING;
+    } else if (givebackExceeded && params.shouldTightenTrailing) {
+        action = GivebackActionTs.TIGHTEN_TRAILING_STOP;
+    } else if (givebackExceeded) {
+        action = GivebackActionTs.PROTECT_PROFIT;
+    }
+
+    return {
+        maxAchievedRoiPct: maxRoi,
+        givebackRoiPct: givebackRoi,
+        givebackRatioPct,
+        adaptiveToleranceRatioPct: toleranceRatioPct,
+        recommendedAction: action
+    };
+}
+
+export function evaluateProgressiveExitParity(params: {
+    isDataReliable: boolean;
+    maxAchievedRoiPct: number;
+    currentRoiPct: number;
+    trendStrengthScore: number;
+    emaAligned: boolean;
+    adx14: number;
+    reversalTier: ReversalExitTier;
+    reversalRiskScore: number;
+    givebackAction: GivebackActionTs;
+    breakEvenTriggered: boolean;
+    shouldTightenTrailing: boolean;
+    bookedCheckpointKeys: string[];
+}): {
+    action: ProgressiveExitActionTs;
+    extendedTrendMode: boolean;
+    reversalBeforeProfitMilestone: boolean;
+    duplicateCheckpointBlocked: boolean;
+    activeCheckpointRoiPct: number | null;
+} {
+    const peakRoi = Math.max(0, params.maxAchievedRoiPct, params.currentRoiPct);
+    const extendedTrendMode = peakRoi >= 300 || params.currentRoiPct >= 300;
+    const reached = ROI_MILESTONE_CHECKPOINTS.filter(c => peakRoi >= c);
+    const activeCheckpoint = reached.length > 0 ? reached[reached.length - 1] : null;
+    const checkpointKey = activeCheckpoint !== null ? `CHECKPOINT_${activeCheckpoint}` : null;
+    const alreadyBooked = checkpointKey !== null && params.bookedCheckpointKeys.includes(checkpointKey);
+
+    if (!params.isDataReliable) {
+        return {
+            action: ProgressiveExitActionTs.WAIT_FOR_RELIABLE_DATA,
+            extendedTrendMode,
+            reversalBeforeProfitMilestone: false,
+            duplicateCheckpointBlocked: false,
+            activeCheckpointRoiPct: activeCheckpoint
+        };
+    }
+
+    if (
+        params.reversalTier === ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED ||
+        (params.reversalTier === ReversalExitTier.REVERSAL_CONFIRMED && params.reversalRiskScore >= 70) ||
+        params.givebackAction === GivebackActionTs.CLOSE_REMAINING_POSITION
+    ) {
+        return {
+            action: ProgressiveExitActionTs.RECOMMEND_CLOSE_REMAINING_POSITION,
+            extendedTrendMode,
+            reversalBeforeProfitMilestone: peakRoi < 50,
+            duplicateCheckpointBlocked: false,
+            activeCheckpointRoiPct: activeCheckpoint
+        };
+    }
+
+    const strongTrendIntact =
+        params.trendStrengthScore >= 70 &&
+        params.emaAligned &&
+        params.adx14 >= 24 &&
+        params.reversalTier === ReversalExitTier.NORMAL_PULLBACK &&
+        params.givebackAction === GivebackActionTs.HOLD;
+
+    const wantsPartial =
+        !alreadyBooked &&
+        (params.givebackAction === GivebackActionTs.PARTIAL_BOOKING ||
+            (activeCheckpoint !== null && !strongTrendIntact && params.reversalTier !== ReversalExitTier.NORMAL_PULLBACK));
+
+    if (wantsPartial) {
+        return {
+            action: ProgressiveExitActionTs.RECOMMEND_PARTIAL_EXIT,
+            extendedTrendMode,
+            reversalBeforeProfitMilestone: false,
+            duplicateCheckpointBlocked: false,
+            activeCheckpointRoiPct: activeCheckpoint
+        };
+    }
+
+    const duplicateBlocked =
+        alreadyBooked &&
+        (params.givebackAction === GivebackActionTs.PARTIAL_BOOKING || params.reversalTier !== ReversalExitTier.NORMAL_PULLBACK);
+
+    if (params.breakEvenTriggered || params.givebackAction === GivebackActionTs.MOVE_TO_BREAK_EVEN) {
+        return {
+            action: ProgressiveExitActionTs.RECOMMEND_BREAK_EVEN,
+            extendedTrendMode,
+            reversalBeforeProfitMilestone: false,
+            duplicateCheckpointBlocked: duplicateBlocked,
+            activeCheckpointRoiPct: activeCheckpoint
+        };
+    }
+
+    if (params.shouldTightenTrailing || params.givebackAction === GivebackActionTs.TIGHTEN_TRAILING_STOP) {
+        return {
+            action: ProgressiveExitActionTs.RECOMMEND_TRAILING_ADJUSTMENT,
+            extendedTrendMode,
+            reversalBeforeProfitMilestone: false,
+            duplicateCheckpointBlocked: duplicateBlocked,
+            activeCheckpointRoiPct: activeCheckpoint
+        };
+    }
+
+    if (params.givebackAction === GivebackActionTs.PROTECT_PROFIT) {
+        return {
+            action: ProgressiveExitActionTs.RECOMMEND_PROFIT_PROTECTION,
+            extendedTrendMode,
+            reversalBeforeProfitMilestone: false,
+            duplicateCheckpointBlocked: duplicateBlocked,
+            activeCheckpointRoiPct: activeCheckpoint
+        };
+    }
+
+    return {
+        action: ProgressiveExitActionTs.HOLD_REMAINING_POSITION,
+        extendedTrendMode,
+        reversalBeforeProfitMilestone: false,
+        duplicateCheckpointBlocked: duplicateBlocked,
+        activeCheckpointRoiPct: activeCheckpoint
+    };
+}
+
+

@@ -86,13 +86,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
+import com.example.model.ManualPositionDraft
 import com.example.model.Timeframe
-import com.example.notifications.FuturesMonitorService
 import com.example.notifications.SignalNotificationHelper
+import com.example.ui.ChartUiState
 import com.example.ui.FuturesViewModel
 import com.example.ui.components.AccountAuthSheet
-import com.example.ui.components.TrackedTradeDetailSheet
-import com.example.ui.components.TradeEntryConfirmationSheet
+import com.example.ui.components.ManualPositionEntryDialog
 import com.example.ui.screens.AlertsScreen
 import com.example.ui.screens.BotConfigScreen
 import com.example.ui.screens.ChartAnalysisScreen
@@ -326,13 +326,8 @@ fun FuturesPulseApp(
     val unreadAlertCount by viewModel.unreadAlertCount.collectAsStateWithLifecycle()
     val alertDiagnostics by viewModel.alertDiagnostics.collectAsStateWithLifecycle()
     val backtestState by viewModel.backtestState.collectAsStateWithLifecycle()
-    val trackedTrades by viewModel.trackedTrades.collectAsStateWithLifecycle()
-    val reversalBySymbol by viewModel.reversalBySymbol.collectAsStateWithLifecycle()
     val tradeNotifPrefs by viewModel.tradeNotifPrefs.collectAsStateWithLifecycle()
-    val pendingTradeDraft by viewModel.pendingTradeDraft.collectAsStateWithLifecycle()
-    val selectedTradeDetailId by viewModel.selectedTradeDetailId.collectAsStateWithLifecycle()
     val streamConnectionStatus by viewModel.streamConnectionStatus.collectAsStateWithLifecycle()
-    val backgroundServiceActive by viewModel.backgroundServiceActive.collectAsStateWithLifecycle()
     val fcmSyncState by viewModel.fcmSyncState.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
@@ -347,12 +342,14 @@ fun FuturesPulseApp(
     val cloudScannerError by viewModel.cloudScannerError.collectAsStateWithLifecycle()
     val geminiAiState by viewModel.geminiAiState.collectAsStateWithLifecycle()
     val profitGuidanceSnapshot by viewModel.profitGuidanceSnapshot.collectAsStateWithLifecycle()
-    val profitGuidanceChartAnalyses by viewModel.profitGuidanceChartAnalyses.collectAsStateWithLifecycle()
     val isProfitGuidanceRefreshing by viewModel.isProfitGuidanceRefreshing.collectAsStateWithLifecycle()
     val isProfitActionExecuting by viewModel.isProfitActionExecuting.collectAsStateWithLifecycle()
     val profitGuidanceError by viewModel.profitGuidanceError.collectAsStateWithLifecycle()
-    val activeLiveTradesCount = remember(trackedTrades) {
-        trackedTrades.count { it.lifecycleState.isLiveTrackable && !it.isPaused }
+    var chartManualPositionDraft by remember { mutableStateOf<ManualPositionDraft?>(null) }
+    val activeLiveTradesCount = remember(profitGuidanceSnapshot.activePositions) {
+        profitGuidanceSnapshot.activePositions.count {
+            !it.isPaused && !it.lifecycleState.isTerminal && it.snapshot.size > 0.0
+        }
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -536,12 +533,6 @@ fun FuturesPulseApp(
                             visibleCandlesCount = visibleCandlesCount,
                             allPerpContracts = allPerpContracts,
                             backtestState = backtestState,
-                            trackedTrades = trackedTrades,
-                            reversalBySymbol = reversalBySymbol,
-                            streamConnectionStatus = streamConnectionStatus,
-                            tradeNotifPrefs = tradeNotifPrefs,
-                            pendingTradeDraft = pendingTradeDraft,
-                            selectedTradeDetailId = selectedTradeDetailId,
                             authState = authState,
                             cloudSignals = cloudSignals,
                             selectedCloudSignalId = selectedCloudSignalId,
@@ -556,25 +547,7 @@ fun FuturesPulseApp(
                             onCycleZoom = viewModel::cycleVisibleCandlesCount,
                             onRunBacktest = viewModel::runBacktestForSelectedSymbol,
                             onDismissBacktest = viewModel::dismissBacktest,
-                            onTrackHighAccuracyTrade = { eval, mark, last ->
-                                viewModel.openTradeDraftFromHighAccuracy(eval, mark, last)
-                            },
-                            onTrackStandardTrade = viewModel::openTradeDraftFromStandard,
-                            onConfirmTradeDraft = { method, entry, qty, lev, sl, tp1, tp2, tp3, onErr ->
-                                viewModel.confirmTradeDraft(method, entry, qty, lev, sl, tp1, tp2, tp3, onError = onErr)
-                            },
-                            onDismissTradeDraft = viewModel::dismissTradeDraft,
-                            onOpenTradeDetails = viewModel::openTradeDetails,
-                            onDismissTradeDetails = viewModel::dismissTradeDetails,
-                            onConfirmPartialExit = { id, qty, price, src, milestone, onErr ->
-                                viewModel.confirmPartialExit(id, qty, price, src, milestone, onErr)
-                            },
-                            onEditTrackedTradeLevels = { id, sl, tp1, tp2, tp3, onErr, onOk ->
-                                viewModel.editTrackedTradeLevels(id, sl, tp1, tp2, tp3, onErr, onOk)
-                            },
-                            onTogglePauseTrackedTrade = viewModel::togglePauseTrackedTrade,
-                            onCloseTrackedTradeManually = viewModel::closeTrackedTradeManually,
-                            onDeleteTrackedTrade = viewModel::deleteTrackedTrade,
+                            onTrackPositionDraft = { draft -> chartManualPositionDraft = draft },
                             onToggleElliottWave = {
                                 viewModel.updateBotSettings { cfg ->
                                     cfg.copy(showElliottWave = !cfg.showElliottWave)
@@ -583,39 +556,31 @@ fun FuturesPulseApp(
                         )
 
                         BotDestination.TRADES -> TradesDashboardScreen(
-                            trackedTrades = trackedTrades,
-                            streamConnectionStatus = streamConnectionStatus,
-                            backgroundServiceActive = backgroundServiceActive,
-                            tradeNotifPrefs = tradeNotifPrefs,
-                            reversalBySymbol = reversalBySymbol,
-                            onOpenTradeDetails = viewModel::openTradeDetails,
-                            onTogglePauseTrackedTrade = viewModel::togglePauseTrackedTrade,
-                            onCloseTrackedTradeManually = viewModel::closeTrackedTradeManually,
-                            onDeleteTrackedTrade = viewModel::deleteTrackedTrade,
-                            onOpenSymbolChart = { symbol, tf ->
-                                viewModel.selectSymbol(symbol, tf)
-                                currentTab = BotDestination.CHART
-                            },
-                            onEnsureBackgroundTracking = {
-                                FuturesMonitorService.startSafely(context)
-                            },
-                            onGoToChart = {
-                                currentTab = BotDestination.CHART
-                            },
                             profitGuidanceSnapshot = profitGuidanceSnapshot,
+                            streamConnectionStatus = streamConnectionStatus,
                             isProfitGuidanceRefreshing = isProfitGuidanceRefreshing,
                             profitGuidanceError = profitGuidanceError,
                             hasExchangeCredentials = config.exchangeApiKey.isNotBlank() && config.exchangeApiSecret.isNotBlank(),
+                            allPerpContracts = allPerpContracts,
+                            defaultSymbol = config.selectedSymbol,
+                            defaultPrice = (chartState as? ChartUiState.Success)?.analysis?.ticker?.lastPrice ?: 0.0,
+                            defaultLeverage = config.leverage,
+                            isProfitActionExecuting = isProfitActionExecuting,
                             onRefreshProfitGuidance = { viewModel.refreshProfitGuidance(forceMarketRefresh = true) },
                             onToggleProfitGuidanceAlerts = viewModel::toggleProfitGuidanceAlerts,
-                            onOpenGuidanceSymbolChart = { symbol ->
-                                viewModel.selectSymbol(symbol)
+                            onOpenGuidanceSymbolChart = { symbol, tf ->
+                                viewModel.selectSymbol(symbol, tf)
                                 currentTab = BotDestination.CHART
                             },
-                            chartAnalysesBySymbol = profitGuidanceChartAnalyses,
-                            isProfitActionExecuting = isProfitActionExecuting,
                             onConfirmProfitAction = viewModel::confirmProfitAction,
-                            onRejectProfitAction = viewModel::rejectProfitAction
+                            onRejectProfitAction = viewModel::rejectProfitAction,
+                            onOpenManualPosition = { draft -> viewModel.openManualPosition(draft) },
+                            onRequestManualAction = viewModel::executeManualPositionAction,
+                            onTogglePausePosition = viewModel::togglePausePosition,
+                            onAnalyzePositionWithGemini = { key ->
+                                viewModel.analyzePositionWithGemini(key, forceRefresh = true)
+                            },
+                            onRemoveClosedPosition = viewModel::removeClosedPosition
                         )
 
                         BotDestination.SCANNER -> ScannerScreen(
@@ -680,7 +645,7 @@ fun FuturesPulseApp(
                             fcmSyncState = fcmSyncState,
                             onOpenAccountSheet = { showAccountSheet = true },
                             onUpdateConfig = viewModel::updateBotSettings,
-                            trackedTradesCount = trackedTrades.size,
+                            trackedTradesCount = profitGuidanceSnapshot.activePositions.size + profitGuidanceSnapshot.closedPositions.size,
                             alertRulesCount = alertRules.size,
                             triggeredAlertsCount = triggeredAlerts.size,
                             backupStatusMessage = backupStatusMessage,
@@ -718,31 +683,18 @@ fun FuturesPulseApp(
         )
     }
 
-    pendingTradeDraft?.let { draft ->
-        TradeEntryConfirmationSheet(
-            draft = draft,
-            onConfirm = { method, entry, qty, lev, sl, tp1, tp2, tp3, onErr ->
-                viewModel.confirmTradeDraft(method, entry, qty, lev, sl, tp1, tp2, tp3, onError = onErr)
+    chartManualPositionDraft?.let { draft ->
+        ManualPositionEntryDialog(
+            initialDraft = draft,
+            availableSymbols = remember(allPerpContracts) {
+                allPerpContracts.map { it.symbol }.ifEmpty { listOf("BTCUSDT", "ETHUSDT", "SOLUSDT") }
             },
-            onDismiss = viewModel::dismissTradeDraft
-        )
-    }
-
-    val selectedTrade = trackedTrades.firstOrNull { it.tradeId == selectedTradeDetailId }
-    selectedTrade?.let { trade ->
-        TrackedTradeDetailSheet(
-            trade = trade,
-            targetPriceSource = tradeNotifPrefs.targetPriceSource,
-            onConfirmPartialExit = { qty, price, src, milestone, onErr ->
-                viewModel.confirmPartialExit(trade.tradeId, qty, price, src, milestone, onErr)
+            onSave = { savedDraft ->
+                chartManualPositionDraft = null
+                viewModel.openManualPosition(savedDraft)
+                currentTab = BotDestination.TRADES
             },
-            onEditLevels = { sl, tp1, tp2, tp3, onErr, onOk ->
-                viewModel.editTrackedTradeLevels(trade.tradeId, sl, tp1, tp2, tp3, onErr, onOk)
-            },
-            onTogglePause = { viewModel.togglePauseTrackedTrade(trade.tradeId) },
-            onCloseManually = { closePrice -> viewModel.closeTrackedTradeManually(trade.tradeId, closePrice) },
-            onDelete = { viewModel.deleteTrackedTrade(trade.tradeId) },
-            onDismiss = viewModel::dismissTradeDetails
+            onDismiss = { chartManualPositionDraft = null }
         )
     }
 }

@@ -15,29 +15,22 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
 import com.example.analysis.SignalStabilityTracker
-import com.example.analysis.TradeTrackingEngine
+import com.example.data.ProfitGuidanceStore
+import com.example.model.BotConfig
 import com.example.model.CloudTradingSignalDto
-import com.example.model.ContractSpecification
 import com.example.model.HighAccuracyDecision
-import com.example.model.HighAccuracyEvaluation
-import com.example.model.HighAccuracySignalState
-import com.example.model.NotificationEventPriority
+import com.example.model.ManualPositionDraft
 import com.example.model.NotificationPreferenceCategory
-import com.example.model.OriginalSignalSnapshot
+import com.example.model.PositionOriginKind
+import com.example.model.ProfitPositionSide
 import com.example.model.SignalDirection
 import com.example.model.Timeframe
-import com.example.model.TrackedTradeRecord
 import com.example.model.TradeAlertType
-import com.example.model.TradeDirection
-import com.example.model.TradeEntryMethod
-import com.example.model.TradeLifecycleState
-import com.example.model.TradeNotificationEvent
 import com.example.model.TradeNotificationPreferences
-import com.example.model.TradePriceSource
 import com.example.model.TriggeredAlertEvent
-import com.example.model.VerifiedFinalTradeSummary
 import com.example.notifications.FuturesCoinLogoMapper
 import com.example.notifications.SignalNotificationHelper
+import com.example.profitmanagement.TradeGuidanceCoordinator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -155,99 +148,45 @@ class FuturePlusBrandingAndNotificationsTest {
     // ---------------------------------------------------------
 
     @Test
-    fun categoryC_verifiedFinalTradeSummaryAndLifecycleEventsGateProperly() {
-        val summary = VerifiedFinalTradeSummary(
-            summaryId = "sum-1",
-            tradeId = "trade-sum-1",
-            signalId = "sig-sum-1",
-            symbol = "ETHUSDT",
-            direction = TradeDirection.SHORT,
-            timeframeCode = "15m",
-            entryPrice = 3400.0,
-            averageExitPrice = 3260.0,
-            closedQuantity = 2.0,
-            leverage = 10,
-            grossPnlUsd = 280.0,
-            feesUsd = 6.66,
-            fundingUsd = 1.34,
-            netRealizedPnlUsd = 272.0,
-            roiPct = 40.0,
-            durationMillis = 3_900_000L, // 1h 5m
-            exitReason = "TP2 Protected Trail",
-            finalStatus = "VERIFIED CLOSED",
-            isExchangeVerified = true,
-            closedAtMillis = 1_700_005_000_000L
-        )
-
-        assertTrue(SignalNotificationHelper.postVerifiedFinalTradeSummary(context, summary))
-        val posted = Shadows.shadowOf(notificationManager).allNotifications.single()
-        val expanded = posted.bigContentView!!.apply(context, FrameLayout(context))
-
-        val titleText = expanded.findViewById<TextView>(R.id.notif_title).text.toString()
-        val bodyText = expanded.findViewById<TextView>(R.id.notif_body).text.toString()
-        val metricLeft = expanded.findViewById<TextView>(R.id.notif_metric_left).text.toString()
-        val metricCenter = expanded.findViewById<TextView>(R.id.notif_metric_center).text.toString()
-        val metricRight = expanded.findViewById<TextView>(R.id.notif_metric_right).text.toString()
-        val footerText = expanded.findViewById<TextView>(R.id.notif_footer).text.toString()
-        val badgeText = expanded.findViewById<TextView>(R.id.notif_direction_badge).text.toString()
-
-        assertTrue(titleText.contains("ETHUSDT Closed"))
-        assertTrue(titleText.contains("+$272.00"))
-        assertTrue(bodyText.contains("TP2 Protected Trail"))
-        assertEquals("SHORT", badgeText)
-        assertTrue(metricLeft.contains("+$272.00"))
-        assertTrue(metricCenter.contains("+40.00%"))
-        assertEquals("1h 5m", metricRight)
-        assertTrue(footerText.contains("Gross +$280.00"))
-        assertTrue(footerText.contains("Fees -$6.66"))
-        assertTrue(footerText.contains("VERIFIED CLOSED"))
-
-        // TradeTrackingEngine emits FINAL_TRADE_SUMMARY only when closing to zero remaining quantity
-        val activeTrade = TrackedTradeRecord(
-            tradeId = "trade-sl-1",
-            originalSignal = OriginalSignalSnapshot(
-                signalId = "sig-sl-1",
+    fun categoryC_unifiedManualPositionCloseUpdatesRealizedPnlAndMovesToHistory() = kotlinx.coroutines.runBlocking {
+        val store = ProfitGuidanceStore(context)
+        val coordinator = TradeGuidanceCoordinator()
+        val now = 1_700_005_000_000L
+        val created = coordinator.openManualPosition(
+            context = context,
+            store = store,
+            repository = null,
+            config = BotConfig(),
+            draft = ManualPositionDraft(
                 symbol = "SOLUSDT",
-                direction = TradeDirection.LONG,
-                signalEntryPrice = 150.0,
+                side = ProfitPositionSide.LONG,
+                entryPrice = 150.0,
+                quantity = 10.0,
+                leverage = 5.0,
                 stopLoss = 145.0,
-                tp1 = 156.0,
-                tp2 = 162.0,
-                tp3 = 170.0,
-                suggestedLeverage = 5,
-                suggestedQuantity = 10.0,
-                confidencePct = 85,
-                confluenceScore = 88,
-                timeframeCode = "15m",
-                signalGeneratedAtMillis = 1_700_000_000_000L,
-                sourceModeLabel = "Institutional"
+                takeProfit = 170.0,
+                originKind = PositionOriginKind.MANUAL_TRACKED
             ),
-            entryMethod = TradeEntryMethod.METHOD_A_AUTO_FILLED,
-            actualEntryPrice = 150.0,
-            initialQuantity = 10.0,
-            remainingQuantity = 10.0,
-            leverage = 5,
-            stopLoss = 145.0,
-            tp1 = 156.0,
-            tp2 = 162.0,
-            tp3 = 170.0,
-            contractSpec = ContractSpecification(),
-            lifecycleState = TradeLifecycleState.ACTIVE,
-            createdAtMillis = 1_700_000_000_000L,
-            confirmedAtMillis = 1_700_000_000_000L
-        )
-        val outcome = TradeTrackingEngine.closeManuallyWithOutcome(
-            trade = activeTrade,
-            closePrice = 160.0,
-            prefs = TradeNotificationPreferences(),
-            isExchangeVerified = true,
-            nowMillis = 1_700_001_800_000L
-        )
-        assertEquals(TradeLifecycleState.MANUALLY_CLOSED, outcome.updatedTrade.lifecycleState)
-        assertEquals(0.0, outcome.updatedTrade.remainingQuantity, 0.0001)
-        val finalNotif = outcome.notifications.single { it.alertType == TradeAlertType.FINAL_TRADE_SUMMARY }
-        assertNotNull(finalNotif.finalSummary)
-        assertTrue(finalNotif.finalSummary!!.isExchangeVerified)
+            nowMillis = now
+        ).getOrThrow()
+
+        val conf = coordinator.createManualConfirmation(
+            store = store,
+            positionKey = created.positionKey,
+            actionType = com.example.model.ConfirmationActionType.FULL_POSITION_EXIT,
+            nowMillis = now + 60_000L
+        ).getOrThrow()
+        val outcome = coordinator.confirmAction(
+            context = context,
+            store = store,
+            config = BotConfig(),
+            confirmationId = conf.confirmationId,
+            nowMillis = now + 61_000L
+        ).getOrThrow()
+        assertEquals(0.0, outcome.verifiedPositionAfter!!.size, 0.0001)
+        val postSnap = store.getSnapshot()
+        assertTrue(postSnap.activePositions.none { it.lifecycleId == created.lifecycleId })
+        assertTrue(postSnap.closedPositions.any { it.lifecycleId == created.lifecycleId })
     }
 
     // ---------------------------------------------------------

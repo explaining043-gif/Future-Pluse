@@ -12,15 +12,14 @@ import com.example.analysis.ReversalDetectionEngine
 import com.example.analysis.ReversalLifecycleTracker
 import com.example.analysis.SharedIndicatorEngine
 import com.example.analysis.SignalStabilityTracker
-import com.example.analysis.TradeTrackingEngine
 import com.example.analysis.TrendReversalEngine
 import com.example.data.ReversalStateStore
+import com.example.profitmanagement.TradeGuidanceCoordinator
 import com.example.model.AlertPreferences
 import com.example.model.AnalysisMode
 import com.example.model.BotConfig
 import com.example.model.Candle
 import com.example.model.ConfirmationStatus
-import com.example.model.ContractSpecification
 import com.example.model.FailedBreakoutAnalysis
 import com.example.model.FailedBreakoutDirection
 import com.example.model.FailedBreakoutEvent
@@ -41,9 +40,20 @@ import com.example.model.MarketStructureAnalysis
 import com.example.model.MarketStructureState
 import com.example.model.ModuleDataQuality
 import com.example.model.ModuleDirection
-import com.example.model.OriginalSignalSnapshot
+import com.example.model.ExchangePositionSnapshot
+import com.example.model.ExchangePositionSyncResult
+import com.example.model.IntelligentExitDecision
+import com.example.model.MonitoredPositionState
 import com.example.model.PersistedReversalStateRecord
+import com.example.model.PositionMarketContext
+import com.example.model.PositionOriginKind
 import com.example.model.PriceActionSetup
+import com.example.model.ProfitExitAction
+import com.example.model.ProfitGuidanceAlertType
+import com.example.model.ProfitGuidancePersistedSnapshot
+import com.example.model.ProfitLifecycleState
+import com.example.model.ProfitPositionSide
+import com.example.model.ProgressiveExitAction
 import com.example.model.ReversalDirection
 import com.example.model.ReversalLifecycleState
 import com.example.model.ReversalLoadStatus
@@ -55,12 +65,6 @@ import com.example.model.StructureConfirmationState
 import com.example.model.TickerSnapshot
 import com.example.model.Timeframe
 import com.example.model.TimeframeTrendStatus
-import com.example.model.TrackedTradeRecord
-import com.example.model.TradeAlertType
-import com.example.model.TradeDirection
-import com.example.model.TradeEntryMethod
-import com.example.model.TradeLifecycleState
-import com.example.model.TradeNotificationPreferences
 import com.example.model.TrendBias
 import com.example.model.VwapAnalysis
 import com.example.notifications.SignalAlertEngine
@@ -846,42 +850,62 @@ class Phase3Step4TrendReversalTest {
 
     @Test
     fun testActiveTradeWarningIsStrictlyNonDestructiveAndDeduplicated() {
-        val signal = OriginalSignalSnapshot(
-            signalId = "sig-1",
+        val tOpen = 1_700_040_000_000L
+        val activePos = MonitoredPositionState(
+            lifecycleId = "life-rev-1",
+            positionKey = "MANUAL:BTCUSDT:0:LONG:life-rev-1",
+            exchangeEnvironmentCode = "MANUAL_LOCAL",
             symbol = "BTCUSDT",
-            direction = TradeDirection.LONG,
-            signalEntryPrice = 60_000.0,
-            stopLoss = 58_800.0,
-            tp1 = 61_500.0,
-            tp2 = 63_000.0,
-            tp3 = 65_000.0,
-            suggestedLeverage = 10,
-            suggestedQuantity = 0.1,
-            confidencePct = 86,
-            confluenceScore = 84,
-            timeframeCode = Timeframe.M15.code,
-            signalGeneratedAtMillis = 1_700_040_000_000L,
-            sourceModeLabel = "High Accuracy"
-        )
-        val activeTrade = TrackedTradeRecord(
-            tradeId = "trade-1",
-            originalSignal = signal,
-            entryMethod = TradeEntryMethod.METHOD_A_AUTO_FILLED,
-            actualEntryPrice = 60_000.0,
+            side = ProfitPositionSide.LONG,
+            positionIdx = 0,
+            lifecycleState = ProfitLifecycleState.ACTIVE_MONITORING,
+            snapshot = ExchangePositionSnapshot(
+                positionKey = "MANUAL:BTCUSDT:0:LONG:life-rev-1",
+                exchangeEnvironmentCode = "MANUAL_LOCAL",
+                symbol = "BTCUSDT",
+                side = ProfitPositionSide.LONG,
+                positionIdx = 0,
+                size = 0.1,
+                avgEntryPrice = 60_000.0,
+                markPrice = 61_190.0,
+                lastPrice = 61_200.0,
+                exchangeStopLoss = 58_800.0,
+                exchangeTakeProfit = 65_000.0,
+                leverage = 10.0,
+                originKind = PositionOriginKind.MANUAL_TRACKED,
+                matchedSignalId = "sig-1",
+                createdTimeMillis = tOpen,
+                updatedTimeMillis = tOpen + 1_000L
+            ),
+            metrics = com.example.profitmanagement.ProfitCalculationEngine.calculate(
+                side = ProfitPositionSide.LONG,
+                currentQuantity = 0.1,
+                initialQuantity = 0.1,
+                weightedEntryPrice = 60_000.0,
+                referencePrice = 61_200.0,
+                leverage = 10.0,
+                initialRiskPerUnit = 1_200.0,
+                accumulatedRealizedPnlUsd = 0.0,
+                openedAtMillis = tOpen,
+                nowMillis = tOpen + 1_000L
+            ),
+            exitDecision = IntelligentExitDecision(
+                primaryAction = ProfitExitAction.HOLD,
+                confidencePct = 75,
+                headline = "Hold",
+                explanation = "Tracking active position",
+                evidenceBullets = emptyList(),
+                nextTriggerCondition = "None",
+                isReliableData = true
+            ),
+            originKind = PositionOriginKind.MANUAL_TRACKED,
+            matchedSignalId = "sig-1",
             initialQuantity = 0.1,
-            remainingQuantity = 0.1,
-            leverage = 10,
-            stopLoss = 58_800.0,
-            tp1 = 61_500.0,
-            tp2 = 63_000.0,
-            tp3 = 65_000.0,
-            contractSpec = ContractSpecification(),
-            lifecycleState = TradeLifecycleState.ACTIVE,
-            isPaused = false,
-            createdAtMillis = 1_700_040_000_000L,
-            confirmedAtMillis = 1_700_040_001_000L,
-            lastTradedPrice = 61_200.0,
-            lastMarkPrice = 61_190.0
+            previousObservedQuantity = 0.1,
+            peakFavorablePrice = 61_200.0,
+            worstAdversePrice = 60_000.0,
+            baselineInitialRiskPerUnit = 1_200.0,
+            openedAtMillis = tOpen
         )
 
         val candles = buildUptrendCandles(lastCloseDrop = true)
@@ -904,43 +928,54 @@ class Phase3Step4TrendReversalTest {
         )
         assertTrue(criticalBearish.confirmedReversal)
 
-        val prefs = TradeNotificationPreferences()
-        val firstOutcome = TradeTrackingEngine.evaluateReversalWarning(
-            trade = activeTrade,
-            reversal = criticalBearish,
-            prefs = prefs,
+        val ctx = PositionMarketContext(
+            symbol = "BTCUSDT",
+            currentPrice = 61_200.0,
+            markPrice = 61_190.0,
+            atr14 = 350.0,
+            adx14 = 24.0,
+            rsi14 = 78.0,
+            macdHistogram = -0.1,
+            prevMacdHistogram = 0.3,
+            reversalAnalysis = criticalBearish,
+            isDataReliable = true,
+            candleTimestampMillis = 1_700_055_000_000L,
+            evaluatedAtMillis = 1_700_055_000_000L
+        )
+
+        val firstOutcome = TradeGuidanceCoordinator.evaluateCycle(
+            currentSnapshot = ProfitGuidancePersistedSnapshot(activePositions = listOf(activePos)),
+            syncResult = ExchangePositionSyncResult(isConnected = false, hasCredentials = false, syncedAtMillis = 1_700_055_000_000L),
+            marketContextsBySymbol = mapOf("BTCUSDT" to ctx),
             nowMillis = 1_700_055_000_000L
         )
-        assertEquals(1, firstOutcome.notifications.size)
-        assertEquals(TradeAlertType.REVERSAL_WARNING, firstOutcome.notifications.first().alertType)
-        assertTrue(firstOutcome.updatedTrade.eventHistory.any { it.eventType == TradeAlertType.REVERSAL_WARNING.name })
+        val updated = firstOutcome.updatedSnapshot.activePositions.single()
+        assertTrue(firstOutcome.newlyEmittedNotifications.any { it.alertType == ProfitGuidanceAlertType.EXIT_RECOMMENDED })
+        assertEquals(ProgressiveExitAction.RECOMMEND_CLOSE_REMAINING_POSITION, updated.progressiveExitAssessment?.action)
 
         // STRICT NON-DESTRUCTIVE SAFETY GUARANTEE:
-        assertEquals(activeTrade.stopLoss, firstOutcome.updatedTrade.stopLoss, 0.0)
-        assertEquals(activeTrade.tp1, firstOutcome.updatedTrade.tp1, 0.0)
-        assertEquals(activeTrade.tp2, firstOutcome.updatedTrade.tp2, 0.0)
-        assertEquals(activeTrade.tp3, firstOutcome.updatedTrade.tp3, 0.0)
-        assertEquals(activeTrade.remainingQuantity, firstOutcome.updatedTrade.remainingQuantity, 0.0)
-        assertEquals(TradeLifecycleState.ACTIVE, firstOutcome.updatedTrade.lifecycleState)
+        assertEquals(58_800.0, updated.snapshot.exchangeStopLoss ?: 0.0, 0.0)
+        assertEquals(65_000.0, updated.snapshot.exchangeTakeProfit ?: 0.0, 0.0)
+        assertEquals(0.1, updated.snapshot.size, 0.0)
         assertFalse(criticalBearish.guidance.autoModifiedActiveTrade)
 
-        // Same candle deduplicates notification cleanly
-        val dupOutcome = TradeTrackingEngine.evaluateReversalWarning(
-            trade = firstOutcome.updatedTrade,
-            reversal = criticalBearish,
-            prefs = prefs,
+        // Same setup deduplicates notification cleanly
+        val dupOutcome = TradeGuidanceCoordinator.evaluateCycle(
+            currentSnapshot = firstOutcome.updatedSnapshot,
+            syncResult = ExchangePositionSyncResult(isConnected = false, hasCredentials = false, syncedAtMillis = 1_700_055_010_000L),
+            marketContextsBySymbol = mapOf("BTCUSDT" to ctx),
             nowMillis = 1_700_055_010_000L
         )
-        assertTrue(dupOutcome.notifications.isEmpty())
+        assertTrue(dupOutcome.newlyEmittedNotifications.none { it.alertType == ProfitGuidanceAlertType.EXIT_RECOMMENDED })
 
-        // Paused trade suppresses warning emission
-        val pausedOutcome = TradeTrackingEngine.evaluateReversalWarning(
-            trade = activeTrade.copy(isPaused = true),
-            reversal = criticalBearish,
-            prefs = prefs,
+        // Paused position suppresses confirmation & alert emission
+        val pausedOutcome = TradeGuidanceCoordinator.evaluateCycle(
+            currentSnapshot = ProfitGuidancePersistedSnapshot(activePositions = listOf(activePos.copy(isPaused = true))),
+            syncResult = ExchangePositionSyncResult(isConnected = false, hasCredentials = false, syncedAtMillis = 1_700_055_020_000L),
+            marketContextsBySymbol = mapOf("BTCUSDT" to ctx),
             nowMillis = 1_700_055_020_000L
         )
-        assertTrue(pausedOutcome.notifications.isEmpty())
+        assertTrue(pausedOutcome.newlyEmittedNotifications.isEmpty())
     }
 
     @Test

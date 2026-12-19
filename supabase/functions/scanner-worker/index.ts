@@ -50,6 +50,8 @@ const COOLDOWN_MS = 30 * 60 * 1000;
 const BATCH_LEASE_SECONDS = 120;
 const WORKER_SOFT_BUDGET_MS = 38_000;
 const AI_CALL_CUTOFF_MS = 31_000;
+const MULTI_BATCH_WALL_BUDGET_MS = 20_000;
+const MAX_BATCHES_PER_INVOCATION = 6;
 
 function scheduleBackground(promise: Promise<unknown>) {
     const rt = (globalThis as any).EdgeRuntime;
@@ -371,7 +373,78 @@ Deno.serve(async (req) => {
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
     const workerId = `worker_${crypto.randomUUID().slice(0, 8)}`;
 
+    const callInternal = async (
+        fnName: string,
+        opName: string,
+        payload: Record<string, unknown>,
+        ctxCycleId: string | null,
+        ctxBatchId: string | null,
+        ctxRetryCount: number,
+        options?: { timeoutMs?: number; isAsyncHandoff?: boolean }
+    ) => {
+        try {
+            const resp = await fetch(`${supabaseUrl}/functions/v1/${fnName}`, {
+                method: "POST",
+                headers: buildInternalServiceHeaders(supabaseServiceKey, logger.requestId),
+                body: JSON.stringify(payload),
+                signal: AbortSignal.timeout(options?.timeoutMs ?? 8000)
+            });
+            const text = await resp.text().catch(() => "");
+            if (!resp.ok) {
+                const entry = logger.error(
+                    opName,
+                    "INTERNAL_EDGE_HTTP_ERROR",
+                    `${fnName} returned HTTP ${resp.status}: ${text.slice(0, 240)}`,
+                    {
+                        httpStatus: resp.status,
+                        retryCount: ctxRetryCount,
+                        details: { cycleId: ctxCycleId, batchId: ctxBatchId, targetFunction: fnName }
+                    }
+                );
+                await persistExecutionLog(supabase, { cycleId: ctxCycleId, level: "ERROR", entry });
+            }
+        } catch (fetchErr: any) {
+            const errName = String(fetchErr?.name ?? "");
+            const errMsg = sanitizeLogMessage(fetchErr);
+            const isTimeout = errName === "TimeoutError" || errName === "AbortError" || /timed out|aborted/i.test(errMsg);
+            if (options?.isAsyncHandoff && isTimeout) {
+                logger.info(opName, `${fnName} async handoff still running past client wait window`, {
+                    httpStatus: 202,
+                    retryCount: ctxRetryCount,
+                    details: { cycleId: ctxCycleId, batchId: ctxBatchId, targetFunction: fnName }
+                });
+                return;
+            }
+            const entry = logger.error(
+                opName,
+                "INTERNAL_EDGE_FETCH_FAILED",
+                `${fnName} request failed: ${errMsg}`,
+                {
+                    httpStatus: 502,
+                    retryCount: ctxRetryCount,
+                    details: { cycleId: ctxCycleId, batchId: ctxBatchId, targetFunction: fnName }
+                }
+            );
+            await persistExecutionLog(supabase, { cycleId: ctxCycleId, level: "ERROR", entry });
+        }
+    };
+
+    const backgroundTasks: Promise<unknown>[] = [];
+    let batchesCompletedInInvocation = 0;
+    let totalSymbolsProcessed = 0;
+    let totalSuccessCount = 0;
+    let totalFailCount = 0;
+    let totalReusedHtfAll = 0;
+    let totalHistoricalCacheHits = 0;
+    let totalCooldownSkippedCount = 0;
+    let totalGeminiCallsUsed = 0;
+    let totalAiCacheHits = 0;
+    let totalAiVetoedCount = 0;
+    let totalSignalsInsertedCount = 0;
+    let totalOutboxEnqueued = 0;
+
     let claimedBatchId: string | null = null;
+    let lastBatchIndex: number | null = null;
     let cycleId: string | null = requestedCycleId;
     let batchRetryCount = 0;
     let successCount = 0;
@@ -380,37 +453,53 @@ Deno.serve(async (req) => {
     let batchCompleted = false;
 
     try {
-        // 1. Atomically claim a QUEUED, due RETRY, or lease-expired batch via v2 3-arg RPC
-        const { data: batches, error: claimErr } = await supabase.rpc("claim_scanner_batch", {
-            p_worker_id: workerId,
-            p_lease_seconds: BATCH_LEASE_SECONDS,
-            p_cycle_id: requestedCycleId
-        });
+        while (
+            batchesCompletedInInvocation < MAX_BATCHES_PER_INVOCATION &&
+            (batchesCompletedInInvocation === 0 || (Date.now() - startedMs) < MULTI_BATCH_WALL_BUDGET_MS)
+        ) {
+            const batchStartedMs = Date.now();
+            claimedBatchId = null;
+            batchRetryCount = 0;
+            successCount = 0;
+            failCount = 0;
+            lastError = null;
+            batchCompleted = false;
 
-        if (claimErr) {
-            throw new Error(`claim_scanner_batch RPC failed: ${claimErr.message}`);
-        }
-
-        const batch = Array.isArray(batches) && batches.length > 0 ? batches[0] : null;
-        if (!batch) {
-            logger.info("claim_batch", "No claimable batches found", {
-                httpStatus: 200,
-                details: { cycleId: requestedCycleId, chainDepth }
+            // 1. Atomically claim a QUEUED, due RETRY, or lease-expired batch via v2 3-arg RPC
+            const { data: batches, error: claimErr } = await supabase.rpc("claim_scanner_batch", {
+                p_worker_id: workerId,
+                p_lease_seconds: BATCH_LEASE_SECONDS,
+                p_cycle_id: requestedCycleId
             });
-            return new Response(JSON.stringify({
-                message: "No claimable batches found",
-                cycleId: requestedCycleId,
-                requestId: logger.requestId,
-                executionId: logger.executionId
-            }), {
-                headers: logger.responseHeaders(),
-                status: 200
-            });
-        }
 
-        claimedBatchId = batch.batch_id;
-        cycleId = batch.cycle_id;
-        batchRetryCount = Number(batch.retry_count ?? 0);
+            if (claimErr) {
+                throw new Error(`claim_scanner_batch RPC failed: ${claimErr.message}`);
+            }
+
+            const batch = Array.isArray(batches) && batches.length > 0 ? batches[0] : null;
+            if (!batch) {
+                if (batchesCompletedInInvocation === 0) {
+                    logger.info("claim_batch", "No claimable batches found", {
+                        httpStatus: 200,
+                        details: { cycleId: requestedCycleId, chainDepth }
+                    });
+                    return new Response(JSON.stringify({
+                        message: "No claimable batches found",
+                        cycleId: requestedCycleId,
+                        requestId: logger.requestId,
+                        executionId: logger.executionId
+                    }), {
+                        headers: logger.responseHeaders(),
+                        status: 200
+                    });
+                }
+                break;
+            }
+
+            claimedBatchId = batch.batch_id;
+            lastBatchIndex = Number(batch.batch_index ?? 0);
+            cycleId = batch.cycle_id;
+            batchRetryCount = Number(batch.retry_count ?? 0);
         const symbols: string[] = Array.isArray(batch.symbols) ? batch.symbols : [];
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
@@ -431,7 +520,7 @@ Deno.serve(async (req) => {
             { data: activeSignalRows, error: activeSigReadErr },
             cachedHistoricalMap
         ] = await Promise.all([
-            supabase.from("scanner_symbols").select("symbol, funding_rate, unified_decision, unified_score").in("symbol", symbols),
+            supabase.from("scanner_symbols").select("symbol, base_asset, quote_asset, quote_volume_24h, funding_rate, mark_price, unified_decision, unified_score").in("symbol", symbols),
             supabase.from("scanner_tf_state")
                 .select("symbol, timeframe_code, closed_candle_time, trend_bias, rsi14, payload_json")
                 .in("symbol", symbolsWithBtc)
@@ -475,6 +564,9 @@ Deno.serve(async (req) => {
         }
         const lifecycleNotificationEvents: Array<{ signalId: string; eventType: string }> = [];
 
+        const symMetaMap = new Map<string, any>(
+            (symRows ?? []).map((r: any) => [r.symbol, r])
+        );
         const fundingMap = new Map<string, number | null>(
             (symRows ?? []).map((r: any) => [
                 r.symbol,
@@ -525,18 +617,10 @@ Deno.serve(async (req) => {
 
         // 3. Evaluate deterministic 4-TF quantitative pipeline in bounded concurrency pairs of 2
         for (let i = 0; i < symbols.length; i += 2) {
-            if (i > 0) {
-                await supabase.rpc("heartbeat_scanner_batch", {
-                    p_batch_id: claimedBatchId,
-                    p_worker_id: workerId,
-                    p_lease_seconds: BATCH_LEASE_SECONDS
-                });
-            }
-
-            if (Date.now() - startedMs > WORKER_SOFT_BUDGET_MS) {
+            if (Date.now() - batchStartedMs > 25_000 || Date.now() - startedMs > WORKER_SOFT_BUDGET_MS) {
                 const remaining = symbols.slice(i);
                 failCount += remaining.length;
-                lastError = `Worker exceeded ${WORKER_SOFT_BUDGET_MS}ms budget cleanly at index ${i}/${symbols.length}`;
+                lastError = `Worker exceeded soft budget cleanly at index ${i}/${symbols.length}`;
                 const budgetEntry = logger.warn("worker_soft_budget", "WORKER_SOFT_BUDGET_EXCEEDED", lastError, {
                     retryCount: batchRetryCount,
                     details: { cycleId, batchId: claimedBatchId, batchIndex: batch.batch_index, remaining }
@@ -565,8 +649,14 @@ Deno.serve(async (req) => {
                 if (res.status === "rejected") {
                     failCount++;
                     lastError = res.reason?.message ?? String(res.reason);
+                    const meta = symMetaMap.get(sym);
                     symbolUpdates.push({
                         symbol: sym,
+                        base_asset: meta?.base_asset ?? sym.replace(/USDT$/i, ""),
+                        quote_asset: meta?.quote_asset ?? "USDT",
+                        quote_volume_24h: Number(meta?.quote_volume_24h ?? 0),
+                        funding_rate: Number(meta?.funding_rate ?? 0),
+                        mark_price: Number(meta?.mark_price ?? 0),
                         overall_status: "FAILED",
                         last_error: lastError,
                         updated_at: nowIso
@@ -603,8 +693,9 @@ Deno.serve(async (req) => {
             if (!shortlist.shouldReview) continue;
 
             // Never risk lease expiry for optional AI calls if approaching soft budget
-            const remainingBudgetMs = AI_CALL_CUTOFF_MS - (Date.now() - startedMs);
-            const effectiveBatchCallsUsed = remainingBudgetMs < 3500
+            const remainingBatchMs = AI_CALL_CUTOFF_MS - (Date.now() - batchStartedMs);
+            const remainingWorkerMs = WORKER_SOFT_BUDGET_MS - (Date.now() - startedMs);
+            const effectiveBatchCallsUsed = Math.min(remainingBatchMs, remainingWorkerMs) < 3500
                 ? geminiConfig.maxCallsPerBatch
                 : geminiCallsUsed;
 
@@ -652,12 +743,6 @@ Deno.serve(async (req) => {
                 analysis_payload_json: review.summary,
                 updated_at: nowIso
             });
-
-            await supabase.rpc("heartbeat_scanner_batch", {
-                p_batch_id: claimedBatchId,
-                p_worker_id: workerId,
-                p_lease_seconds: BATCH_LEASE_SECONDS
-            });
         }
 
         // 6. Prepare DB updates & persist confirmed signals gated by InstitutionalDecisionValidator
@@ -696,8 +781,14 @@ Deno.serve(async (req) => {
                         : analysis.decision)
                     : "NO_TRADE";
 
+            const meta = symMetaMap.get(sym);
             symbolUpdates.push({
                 symbol: sym,
+                base_asset: meta?.base_asset ?? sym.replace(/USDT$/i, ""),
+                quote_asset: meta?.quote_asset ?? "USDT",
+                quote_volume_24h: Number(meta?.quote_volume_24h ?? 0),
+                funding_rate: Number(meta?.funding_rate ?? 0),
+                mark_price: Number(meta?.mark_price ?? 0),
                 last_15m_closed_at: analysis.tfSnapshots["15m"]?.closedAtMillis ?? null,
                 last_1h_closed_at: analysis.tfSnapshots["1h"]?.closedAtMillis ?? null,
                 last_4h_closed_at: analysis.tfSnapshots["4h"]?.closedAtMillis ?? null,
@@ -1004,14 +1095,15 @@ Deno.serve(async (req) => {
             }
         }
 
-        // 7. Persist symbol statuses, HTF cache payloads, Elliott Wave telemetry, and Institutional AI reviews
-        for (const symUpd of symbolUpdates) {
-            const { symbol, ...fields } = symUpd;
-            const { error: symUpdErr } = await supabase.from("scanner_symbols").update(fields).eq("symbol", symbol);
+        // 7. Persist symbol statuses in a single bulk upsert, plus HTF cache payloads, Elliott Wave telemetry, and Institutional AI reviews
+        if (symbolUpdates.length > 0) {
+            const { error: symUpdErr } = await supabase
+                .from("scanner_symbols")
+                .upsert(symbolUpdates, { onConflict: "symbol" });
             if (symUpdErr) {
-                logger.warn("update_scanner_symbol", "SYMBOL_UPDATE_WARN", `${symbol}: ${symUpdErr.message}`, {
+                logger.warn("update_scanner_symbol", "SYMBOL_UPDATE_WARN", symUpdErr.message, {
                     retryCount: batchRetryCount,
-                    details: { cycleId, batchId: claimedBatchId, symbol }
+                    details: { cycleId, batchId: claimedBatchId, count: symbolUpdates.length }
                 });
             }
         }
@@ -1121,14 +1213,28 @@ Deno.serve(async (req) => {
             }
         }
         if (entrySetupInserts.length > 0) {
-            const { error: setupErr } = await supabase
-                .from("ai_entry_setups")
-                .insert(entrySetupInserts);
-            if (setupErr) {
-                logger.warn("insert_entry_setups", "ENTRY_SETUP_INSERT_WARN", setupErr.message, {
-                    retryCount: batchRetryCount,
-                    details: { cycleId, batchId: claimedBatchId }
-                });
+            const candidateForecastIds = entrySetupInserts.map((item) => item.forecast_id).filter(Boolean);
+            const existingForecastSet = new Set<string>();
+            if (candidateForecastIds.length > 0) {
+                const { data: existingSetups } = await supabase
+                    .from("ai_entry_setups")
+                    .select("forecast_id")
+                    .in("forecast_id", candidateForecastIds);
+                for (const row of (existingSetups ?? [])) {
+                    if (row?.forecast_id) existingForecastSet.add(String(row.forecast_id));
+                }
+            }
+            const freshSetupInserts = entrySetupInserts.filter((item) => !existingForecastSet.has(item.forecast_id));
+            if (freshSetupInserts.length > 0) {
+                const { error: setupErr } = await supabase
+                    .from("ai_entry_setups")
+                    .insert(freshSetupInserts);
+                if (setupErr) {
+                    logger.warn("insert_entry_setups", "ENTRY_SETUP_INSERT_WARN", setupErr.message, {
+                        retryCount: batchRetryCount,
+                        details: { cycleId, batchId: claimedBatchId }
+                    });
+                }
             }
         }
 
@@ -1145,49 +1251,7 @@ Deno.serve(async (req) => {
         }
         batchCompleted = true;
 
-        const callInternal = async (
-            fnName: string,
-            opName: string,
-            payload: Record<string, unknown>
-        ) => {
-            try {
-                const resp = await fetch(`${supabaseUrl}/functions/v1/${fnName}`, {
-                    method: "POST",
-                    headers: buildInternalServiceHeaders(supabaseServiceKey, logger.requestId),
-                    body: JSON.stringify(payload),
-                    signal: AbortSignal.timeout(8000)
-                });
-                const text = await resp.text().catch(() => "");
-                if (!resp.ok) {
-                    const entry = logger.error(
-                        opName,
-                        "INTERNAL_EDGE_HTTP_ERROR",
-                        `${fnName} returned HTTP ${resp.status}: ${text.slice(0, 240)}`,
-                        {
-                            httpStatus: resp.status,
-                            retryCount: batchRetryCount,
-                            details: { cycleId, batchId: claimedBatchId, targetFunction: fnName }
-                        }
-                    );
-                    await persistExecutionLog(supabase, { cycleId, level: "ERROR", entry });
-                }
-            } catch (fetchErr) {
-                const entry = logger.error(
-                    opName,
-                    "INTERNAL_EDGE_FETCH_FAILED",
-                    `${fnName} request failed: ${sanitizeLogMessage(fetchErr)}`,
-                    {
-                        httpStatus: 502,
-                        retryCount: batchRetryCount,
-                        details: { cycleId, batchId: claimedBatchId, targetFunction: fnName }
-                    }
-                );
-                await persistExecutionLog(supabase, { cycleId, level: "ERROR", entry });
-            }
-        };
-
         // 9. Persist durable notification_outbox rows BEFORE triggering fcm-notifier
-        const backgroundTasks: Promise<unknown>[] = [];
         let outboxEnqueued = 0;
         if (insertedSignalIds.length > 0) {
             const { data: enqueueCount, error: enqueueErr } = await supabase.rpc("enqueue_signal_outbox_events", {
@@ -1210,13 +1274,27 @@ Deno.serve(async (req) => {
             }
 
             backgroundTasks.push(
-                callInternal("fcm-notifier", "trigger_fcm_notifier", { signalIds: insertedSignalIds })
+                callInternal("fcm-notifier", "trigger_fcm_notifier", { signalIds: insertedSignalIds }, cycleId, claimedBatchId, batchRetryCount)
             );
         }
 
-        // 10. Self-chain to next QUEUED or due RETRY batch within this cycle
+        batchesCompletedInInvocation++;
+        totalSymbolsProcessed += symbols.length;
+        totalSuccessCount += successCount;
+        totalFailCount += failCount;
+        totalReusedHtfAll += totalReusedHtf;
+        totalHistoricalCacheHits += historicalCacheHits;
+        totalCooldownSkippedCount += cooldownSkippedCount;
+        totalGeminiCallsUsed += geminiCallsUsed;
+        totalAiCacheHits += aiCacheHits;
+        totalAiVetoedCount += aiVetoedCount;
+        totalSignalsInsertedCount += insertedSignalIds.length;
+        totalOutboxEnqueued += outboxEnqueued;
+        } // end multi-batch while loop
+
+        // 10. Self-chain once if QUEUED or due RETRY batches still remain within this cycle
         let chained = false;
-        if (chainDepth < 150) {
+        if (cycleId && chainDepth < 80) {
             const checkNowIso = new Date().toISOString();
             const [
                 { count: queuedCount, error: qErr },
@@ -1253,7 +1331,7 @@ Deno.serve(async (req) => {
                     callInternal("scanner-worker", "self_chain_worker", {
                         cycleId,
                         chainDepth: chainDepth + 1
-                    })
+                    }, cycleId, claimedBatchId, batchRetryCount, { timeoutMs: 30_000, isAsyncHandoff: true })
                 );
             }
         }
@@ -1264,38 +1342,40 @@ Deno.serve(async (req) => {
             await Promise.race([joined, new Promise((r) => setTimeout(r, 900))]);
         }
 
-        logger.info("complete_batch", `Processed batch ${batch.batch_index} (${successCount}/${symbols.length} ok)`, {
+        logger.info("complete_batch", `Processed ${batchesCompletedInInvocation} batch(es), ${totalSuccessCount}/${totalSymbolsProcessed} symbols ok`, {
             httpStatus: 200,
             retryCount: batchRetryCount,
             details: {
                 cycleId,
-                batchId: claimedBatchId,
-                successCount,
-                failCount,
-                historicalCacheHits,
-                signalsInserted: insertedSignalIds.length,
-                outboxEnqueued,
+                batchesCompleted: batchesCompletedInInvocation,
+                lastBatchId: claimedBatchId,
+                successCount: totalSuccessCount,
+                failCount: totalFailCount,
+                historicalCacheHits: totalHistoricalCacheHits,
+                signalsInserted: totalSignalsInsertedCount,
+                outboxEnqueued: totalOutboxEnqueued,
                 chainedNextWorker: chained
             }
         });
 
         return new Response(JSON.stringify({
             success: true,
+            batchesCompleted: batchesCompletedInInvocation,
             batchId: claimedBatchId,
             cycleId,
-            batchIndex: batch.batch_index,
+            batchIndex: lastBatchIndex,
             retryCount: batchRetryCount,
-            symbolsProcessed: symbols.length,
-            successCount,
-            failCount,
-            reusedHtfCount: totalReusedHtf,
-            historicalCacheHits,
-            cooldownSkippedCount,
-            geminiCallsUsed,
-            aiCacheHits,
-            aiVetoedCount,
-            signalsInserted: insertedSignalIds.length,
-            outboxEnqueued,
+            symbolsProcessed: totalSymbolsProcessed,
+            successCount: totalSuccessCount,
+            failCount: totalFailCount,
+            reusedHtfCount: totalReusedHtfAll,
+            historicalCacheHits: totalHistoricalCacheHits,
+            cooldownSkippedCount: totalCooldownSkippedCount,
+            geminiCallsUsed: totalGeminiCallsUsed,
+            aiCacheHits: totalAiCacheHits,
+            aiVetoedCount: totalAiVetoedCount,
+            signalsInserted: totalSignalsInsertedCount,
+            outboxEnqueued: totalOutboxEnqueued,
             chainedNextWorker: chained,
             durationMs: Date.now() - startedMs,
             requestId: logger.requestId,

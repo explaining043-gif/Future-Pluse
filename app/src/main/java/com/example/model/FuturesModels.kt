@@ -265,7 +265,7 @@ data class BotConfig(
     val exchangeType: String = "BYBIT_DEMO",
     val exchangeApiKey: String = "",
     val exchangeApiSecret: String = "",
-    val autoTradingEnabled: Boolean = true,
+    val autoTradingEnabled: Boolean = false,
     val autoTradingTestnet: Boolean = true,
     val enableHistoricalEvidenceModifier: Boolean = true
 ) {

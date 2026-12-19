@@ -1,11 +1,16 @@
 package com.example.analysis
 
 import android.app.Application
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.model.AnalysisMode
 import com.example.model.BotConfig
@@ -416,10 +421,12 @@ class HistoricalUiAndGeminiRobolectricTest {
 
         composeRule.setContent {
             FuturesPulseTheme {
-                HistoricalIntelligenceCard(
-                    report = highReport,
-                    evidenceImpact = impact
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    HistoricalIntelligenceCard(
+                        report = highReport,
+                        evidenceImpact = impact
+                    )
+                }
             }
         }
 
@@ -431,7 +438,9 @@ class HistoricalUiAndGeminiRobolectricTest {
         composeRule.onNodeWithTag("historical_integrity_strip").assertIsDisplayed()
         composeRule.onNodeWithText("HIGH").assertIsDisplayed()
 
-        // Verify card displays without expanding collapse section (avoids test height overflow in Robolectric without LazyColumn/scroll container)
-        assertTrue(highReport.totalHistoricalCandles > 0)
+        composeRule.onNodeWithTag("historical_expand_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Causal Walk-Forward Validation (94 Trades)").performScrollTo().assertIsDisplayed()
     }
 }

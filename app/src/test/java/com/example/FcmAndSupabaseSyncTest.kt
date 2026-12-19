@@ -30,7 +30,10 @@ class FcmAndSupabaseSyncTest {
             notificationBody = "TP1 reached"
         )
 
-        assertEquals(SignalNotificationHelper.CHANNEL_TRADE_TRACKER_ID, payload.channelId)
+        assertEquals(
+            com.example.profitmanagement.TradeGuidanceNotificationManager.CHANNEL_PROFIT_GUIDANCE_ID,
+            payload.channelId
+        )
         assertEquals("BTCUSDT", payload.symbol)
         assertEquals("15m", payload.timeframeCode)
         assertEquals("TRADES", payload.destinationTab)

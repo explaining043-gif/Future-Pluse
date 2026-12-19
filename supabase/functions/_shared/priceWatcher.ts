@@ -27,7 +27,7 @@ export interface ActiveSetupRow {
     invalidation_price: number;
     expires_at_ms: number;
     setup_status: string;
-    setup_payload_json: PredictiveEntryZone;
+    setup_payload_json?: PredictiveEntryZone;
 }
 
 export interface PriceWatcherCycleResult {
@@ -75,10 +75,10 @@ export async function runPriceWatcherCycle(
     }
     result.expiredCount += Number(bulkExpiredCount ?? 0);
 
-    // 1. Fetch active setups in WATCHING_ZONE state
+    // 1. Fetch active setups in WATCHING_ZONE state (omit heavy setup_payload_json until ZONE_REACHED)
     const { data: setups, error } = await supabase
         .from("ai_entry_setups")
-        .select("*")
+        .select("id, forecast_id, symbol, direction, entry_zone_low, entry_zone_high, preferred_entry_price, structural_stop_loss, tp1, tp2, tp3, expected_risk_reward, invalidation_price, expires_at_ms, setup_status")
         .eq("setup_status", "WATCHING_ZONE")
         .gt("expires_at_ms", nowMs)
         .order("created_at", { ascending: false })
@@ -160,10 +160,17 @@ export async function runPriceWatcherCycle(
 
         result.zoneReachedCount++;
 
+        // Lazy-fetch setup_payload_json only when price enters zone
+        const { data: fullPayloadRow } = await supabase
+            .from("ai_entry_setups")
+            .select("setup_payload_json")
+            .eq("id", setup.id)
+            .maybeSingle();
+
         // Perform fresh market data confirmation analysis
         const confirmationOutcome = await evaluateZoneConfirmation({
             setupId: setup.id,
-            setup: setup.setup_payload_json || {
+            setup: fullPayloadRow?.setup_payload_json || setup.setup_payload_json || {
                 symbol,
                 direction,
                 entryZoneLow: setup.entry_zone_low,

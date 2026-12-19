@@ -67,13 +67,12 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
         // synchronously so Android does not kill the service before completion.
         runBlocking(Dispatchers.IO) {
             val prefsStore = BotPreferencesStore(applicationContext)
-            val tradesStore = com.example.data.TrackedTradesStore(applicationContext)
             val cloudRepo = CloudScannerRepository(applicationContext)
             val sigId = payload.signalId
             val compositeKey = payload.compositeDedupeKey()
 
             withTimeoutOrNull(5_500L) {
-                val tradeNotifPrefs = runCatching { tradesStore.getNotificationPreferencesSnapshot() }.getOrNull()
+                val tradeNotifPrefs = runCatching { prefsStore.getTradeNotificationPreferencesSnapshot() }.getOrNull()
                 val categoryAllowed = tradeNotifPrefs == null || isPayloadCategoryEnabled(payload, tradeNotifPrefs)
                 val notifiedIds = runCatching {
                     prefsStore.getNotifiedSignalIdsSnapshot()

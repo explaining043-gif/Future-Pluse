@@ -9,10 +9,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.analysis.GeminiAiUiState
 import com.example.analysis.GeminiInstitutionalAiClient
+import com.example.analysis.GeminiPositionAnalystClient
 import com.example.analysis.LiveGeminiAiBriefing
-import com.example.analysis.TradeTrackingEngine
 import com.example.data.AuthOperationResult
 import com.example.data.BotPreferencesStore
+import com.example.data.BybitTradingApiClient
 import com.example.data.CloudSignalSyncWorker
 import com.example.data.FcmSyncState
 import com.example.data.FcmTokenRepository
@@ -20,49 +21,42 @@ import com.example.data.FuturesLiveCoordinator
 import com.example.data.FuturesRepository
 import com.example.data.LocalDataBackupManager
 import com.example.data.NetworkConnectivityObserver
+import com.example.data.ProfitGuidanceStore
 import com.example.data.SupabaseAuthRepository
 import com.example.data.SupabaseAuthState
-import com.example.data.BybitTradingApiClient
-import com.example.data.ProfitGuidanceStore
-import com.example.data.TrackedTradesStore
-import com.example.profitmanagement.ProfitGuidanceSupabaseRepository
-import com.example.profitmanagement.TradeGuidanceCoordinator
-import com.example.profitmanagement.TradeGuidanceNotificationManager
-import com.example.model.ProfitGuidancePersistedSnapshot
-import com.example.model.ProfitPositionSide
 import com.example.model.AlertPreferences
 import com.example.model.AlertTriggerCondition
-import com.example.model.AnalysisMode
 import com.example.model.BacktestReport
 import com.example.model.BotConfig
 import com.example.model.ChartAnalysis
 import com.example.model.CloudTradingSignalDto
+import com.example.model.ConfirmationActionType
 import com.example.model.FeedDiagnosticsState
 import com.example.model.HighAccuracyDecision
-import com.example.model.HighAccuracyEvaluation
 import com.example.model.LiveKlineUpdate
+import com.example.model.ManualPositionDraft
 import com.example.model.MarketFeedSource
 import com.example.model.MarketPriceTick
+import com.example.model.MonitoredPositionState
 import com.example.model.OscillatorType
 import com.example.model.PerpContractInfo
+import com.example.model.ProfitGuidancePersistedSnapshot
+import com.example.model.ProfitPositionSide
 import com.example.model.ScannerFilter
 import com.example.model.ScannerSort
 import com.example.model.ScannerUniverse
 import com.example.model.SignalAlertRule
 import com.example.model.SignalDirection
 import com.example.model.Timeframe
-import com.example.model.TrackedTradeRecord
 import com.example.model.TrackingConnectionStatus
-import com.example.model.TradeDirection
-import com.example.model.TradeEntryMethod
-import com.example.model.TradeNotificationEvent
 import com.example.model.TradeNotificationPreferences
-import com.example.model.TradePriceSource
-import com.example.model.TrendReversalAnalysis
 import com.example.model.TriggeredAlertEvent
 import com.example.notifications.FuturesMonitorService
 import com.example.notifications.SignalAlertEngine
 import com.example.notifications.SignalNotificationHelper
+import com.example.profitmanagement.PositionMarketContextFactory
+import com.example.profitmanagement.ProfitGuidanceSupabaseRepository
+import com.example.profitmanagement.TradeGuidanceNotificationManager
 import com.example.ui.components.formatPrice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -82,6 +76,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 sealed interface ChartUiState {
@@ -147,7 +142,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     private val appContext = application.applicationContext
     private val prefsStore = BotPreferencesStore(application)
-    private val tradesStore = TrackedTradesStore(application)
+    private val profitGuidanceStore = ProfitGuidanceStore(application)
     private val fcmTokenRepo = FcmTokenRepository(application)
     private val authRepo = SupabaseAuthRepository(application)
     private val streamClient = FuturesLiveCoordinator.streamClient
@@ -158,17 +153,17 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private val backupManager = LocalDataBackupManager(
         context = application.applicationContext,
         prefsStore = prefsStore,
-        tradesStore = tradesStore,
+        profitStore = profitGuidanceStore,
         onStateRestored = {
             repository.reloadPersistedStates()
             ensureBackgroundMonitorSynced(
-                trades = tradesStore.getTradesSnapshot(),
+                positions = profitGuidanceStore.getSnapshot().activePositions,
                 signalMonitorActive = prefsStore.getAlertPreferencesSnapshot().backgroundMonitorActive
             )
         }
     )
-    private val tradeMutationMutex = FuturesLiveCoordinator.tradeMutationMutex
     private val alertEvaluationMutex = Mutex()
+    private val lastWsPositionTickMs = ConcurrentHashMap<String, Long>()
 
     private val _config = MutableStateFlow(BotConfig())
     val config: StateFlow<BotConfig> = _config.asStateFlow()
@@ -209,20 +204,8 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private val _visibleCandlesCount = MutableStateFlow(80)
     val visibleCandlesCount: StateFlow<Int> = _visibleCandlesCount.asStateFlow()
 
-    private val _trackedTrades = MutableStateFlow<List<TrackedTradeRecord>>(emptyList())
-    val trackedTrades: StateFlow<List<TrackedTradeRecord>> = _trackedTrades.asStateFlow()
-
     private val _tradeNotifPrefs = MutableStateFlow(TradeNotificationPreferences())
     val tradeNotifPrefs: StateFlow<TradeNotificationPreferences> = _tradeNotifPrefs.asStateFlow()
-
-    private val _pendingTradeDraft = MutableStateFlow<TrackedTradeRecord?>(null)
-    val pendingTradeDraft: StateFlow<TrackedTradeRecord?> = _pendingTradeDraft.asStateFlow()
-
-    private val _selectedTradeDetailId = MutableStateFlow<String?>(null)
-    val selectedTradeDetailId: StateFlow<String?> = _selectedTradeDetailId.asStateFlow()
-
-    private val _reversalBySymbol = MutableStateFlow<Map<String, TrendReversalAnalysis>>(emptyMap())
-    val reversalBySymbol: StateFlow<Map<String, TrendReversalAnalysis>> = _reversalBySymbol.asStateFlow()
 
     private val _fcmSyncState = MutableStateFlow(FcmSyncState())
     val fcmSyncState: StateFlow<FcmSyncState> = _fcmSyncState.asStateFlow()
@@ -277,16 +260,16 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     val allPerpContracts: StateFlow<List<PerpContractInfo>> = _allPerpContracts.asStateFlow()
 
     private val geminiAiClient by lazy { GeminiInstitutionalAiClient(appContext) }
+    private val geminiPositionClient by lazy { GeminiPositionAnalystClient(appContext) }
     private val _geminiAiState = MutableStateFlow<GeminiAiUiState>(GeminiAiUiState.Idle)
     val geminiAiState: StateFlow<GeminiAiUiState> = _geminiAiState.asStateFlow()
     private val geminiAiCache = LinkedHashMap<String, LiveGeminiAiBriefing>()
     private var activeAiJob: Job? = null
     private var inFlightAiKey: String? = null
 
-    // Strictly Isolated Adaptive AI Profit Management (User-Confirmed Execution)
-    private val profitGuidanceStore = ProfitGuidanceStore(application)
+    // Unified AI Position Tracking & Profit Management (User-Confirmed Execution Only)
     private val profitGuidanceSupabaseRepo = ProfitGuidanceSupabaseRepository(application)
-    private val profitGuidanceCoordinator = TradeGuidanceCoordinator()
+    private val profitGuidanceCoordinator = FuturesLiveCoordinator.sharedGuidanceCoordinator
     private val _profitGuidanceSnapshot = MutableStateFlow(ProfitGuidancePersistedSnapshot())
     val profitGuidanceSnapshot: StateFlow<ProfitGuidancePersistedSnapshot> = _profitGuidanceSnapshot.asStateFlow()
     private val _profitGuidanceChartAnalyses = MutableStateFlow<Map<String, ChartAnalysis>>(emptyMap())
@@ -323,35 +306,41 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             _cloudSignals.value = prefsStore.getCloudSignalsCacheSnapshot()
             _cloudHealthSummary.value = prefsStore.getCloudHealthCacheSnapshot()
             cooldownsCache = prefsStore.cooldownsFlow.first()
-            _trackedTrades.value = tradesStore.tradesFlow.first()
-            _tradeNotifPrefs.value = tradesStore.notificationPreferencesFlow.first()
+            _tradeNotifPrefs.value = prefsStore.getTradeNotificationPreferencesSnapshot()
             _secondsUntilNextRefresh.value = initialConfig.scanIntervalSeconds
+
+            TradeGuidanceNotificationManager.ensureChannel(appContext)
+            val migratedSnapshot = profitGuidanceCoordinator.ensureLegacyMigration(
+                context = appContext,
+                store = profitGuidanceStore,
+                prefsStore = prefsStore
+            )
+            _profitGuidanceSnapshot.value = migratedSnapshot
 
             FuturesLiveCoordinator.attachUi(
                 chartSymbol = initialConfig.selectedSymbol,
                 chartTimeframe = initialConfig.timeframe,
-                trades = _trackedTrades.value
+                positions = migratedSnapshot.activePositions
             )
             ensureBackgroundMonitorSynced(
-                trades = _trackedTrades.value,
+                positions = migratedSnapshot.activePositions,
                 signalMonitorActive = initialAlertPrefs.backgroundMonitorActive
             )
 
             _allPerpContracts.value = repository.getAllPerpContracts()
 
             repository.ensureStabilityRestored()
-            TradeGuidanceNotificationManager.ensureChannel(appContext)
-            _profitGuidanceSnapshot.value = profitGuidanceStore.getSnapshot()
             refreshActiveChart(showLoading = true)
             scanCurrentUniverse()
             launchCloudScannerSync(force = false)
             startAutoRefreshLoop()
-            startTradeTrackingLoop()
             startProfitGuidanceLoop()
 
             launch {
                 profitGuidanceStore.snapshotFlow.collect { snap ->
                     _profitGuidanceSnapshot.value = snap
+                    FuturesLiveCoordinator.syncPositionSubscriptions(snap.activePositions)
+                    ensureBackgroundMonitorSynced(snap.activePositions)
                 }
             }
 
@@ -390,17 +379,11 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             launch {
-                tradesStore.tradesFlow.collect { trades ->
-                    _trackedTrades.value = trades
-                    syncStreamSubscriptions(trades)
-                }
-            }
-            launch {
-                tradesStore.notificationPreferencesFlow.collect { _tradeNotifPrefs.value = it }
+                prefsStore.tradeNotificationPrefsFlow.collect { _tradeNotifPrefs.value = it }
             }
             launch {
                 streamClient.ticks.collect { tick ->
-                    processIncomingTick(tick)
+                    processIncomingPositionTick(tick)
                     applyLiveTickToActiveChart(tick)
                 }
             }
@@ -440,146 +423,41 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun syncStreamSubscriptions(trades: List<TrackedTradeRecord>) {
-        FuturesLiveCoordinator.syncTradeSubscriptions(trades)
-    }
-
     private fun ensureBackgroundMonitorSynced(
-        trades: List<TrackedTradeRecord>,
+        positions: List<MonitoredPositionState>,
         signalMonitorActive: Boolean = _alertPreferences.value.backgroundMonitorActive
     ) {
-        val hasActiveLiveTrades = trades.any { it.lifecycleState.isLiveTrackable && !it.isPaused }
-        if (signalMonitorActive || hasActiveLiveTrades) {
+        val hasActivePositions = positions.any { !it.isPaused && !it.lifecycleState.isTerminal && it.snapshot.size > 0.0 }
+        if (signalMonitorActive || hasActivePositions) {
             FuturesMonitorService.startSafely(appContext)
         } else {
             FuturesMonitorService.stopSafely(appContext, signalScanOnly = false)
         }
     }
 
-    private suspend fun processIncomingTick(tick: MarketPriceTick) {
-        // When FuturesMonitorService is active it owns tick evaluation & persistence to prevent duplicate work
+    private suspend fun processIncomingPositionTick(tick: MarketPriceTick) {
         if (FuturesLiveCoordinator.serviceActive.value) return
-        val current = _trackedTrades.value
-        if (current.none { it.lifecycleState.isLiveTrackable && !it.isPaused && it.originalSignal.symbol == tick.symbol }) {
-            return
+        val symbolKey = tick.symbol.trim().uppercase(Locale.US)
+        val hasLiveManual = _profitGuidanceSnapshot.value.activePositions.any {
+            it.isManualPosition && !it.isPaused && !it.lifecycleState.isTerminal && it.symbol.equals(symbolKey, ignoreCase = true)
         }
-        val (updatedList, emittedNotifications) = FuturesLiveCoordinator.evaluateTickAtomically(
-            tick = tick,
-            tradesStore = tradesStore,
-            prefs = _tradeNotifPrefs.value,
+        if (!hasLiveManual) return
+
+        val now = System.currentTimeMillis()
+        val prev = lastWsPositionTickMs[symbolKey] ?: 0L
+        if (now - prev < 1_000L) return
+        lastWsPositionTickMs[symbolKey] = now
+
+        val output = profitGuidanceCoordinator.applyLivePriceTicks(
+            context = appContext,
+            store = profitGuidanceStore,
             config = _config.value,
-            repository = repository
+            ticksBySymbol = mapOf(symbolKey to tick),
+            nowMillis = now
         )
-        _trackedTrades.value = updatedList
-        dispatchTradeNotifications(emittedNotifications)
-    }
-
-    private fun startTradeTrackingLoop() {
-        viewModelScope.launch {
-            while (isActive) {
-                delay(6_000L)
-                if (FuturesLiveCoordinator.serviceActive.value) continue
-                val liveTrades = _trackedTrades.value.filter { it.lifecycleState.isLiveTrackable && !it.isPaused }
-                if (liveTrades.isEmpty()) continue
-
-                val now = System.currentTimeMillis()
-                val wsState = streamClient.connectionState.value
-                val needsRestSync = wsState != TrackingConnectionStatus.CONNECTED_WS ||
-                    liveTrades.any { (now - (it.lastMarketUpdateMillis ?: 0L)) > 12_000L }
-
-                if (needsRestSync) {
-                    val bulkTickers = repository.fetchBulkTickersForTracking()
-                    val emitted = mutableListOf<TradeNotificationEvent>()
-                    var latestSnapshot = _trackedTrades.value
-                    tradeMutationMutex.withLock {
-                        val prefs = _tradeNotifPrefs.value
-                        val checkNow = System.currentTimeMillis()
-                        val cfg = _config.value
-                        tradesStore.updateTrades { stored ->
-                            val next = stored.map { trade ->
-                                if (!trade.lifecycleState.isLiveTrackable || trade.isPaused) {
-                                    trade
-                                } else {
-                                    val symbolKey = trade.originalSignal.symbol.trim().uppercase()
-                                    val riskInputs = repository.getCachedRiskInputs(symbolKey)
-                                    val isLong = trade.originalSignal.direction == TradeDirection.LONG
-                                    val snap = bulkTickers[trade.originalSignal.symbol]
-                                    if (snap != null && (snap.lastPrice > 0.0 || (snap.markPrice ?: 0.0) > 0.0)) {
-                                        val tick = MarketPriceTick(
-                                            symbol = trade.originalSignal.symbol,
-                                            lastPrice = snap.lastPrice.takeIf { it > 0.0 },
-                                            markPrice = snap.markPrice?.takeIf { it > 0.0 },
-                                            timestampMillis = checkNow,
-                                            source = TrackingConnectionStatus.CONNECTED_REST_FALLBACK
-                                        )
-                                        val outcome = TradeTrackingEngine.evaluatePriceUpdate(
-                                            trade = trade,
-                                            tick = tick,
-                                            prefs = prefs,
-                                            nowMillis = checkNow,
-                                            config = cfg,
-                                            atr = riskInputs?.atr14,
-                                            swingAnchor = if (isLong) riskInputs?.swingAnchorLong else riskInputs?.swingAnchorShort,
-                                            structuralObstacle = if (isLong) riskInputs?.structuralObstacleLong else riskInputs?.structuralObstacleShort
-                                        )
-                                        emitted += outcome.notifications
-                                        outcome.updatedTrade
-                                    } else if ((checkNow - (trade.lastMarketUpdateMillis ?: 0L)) > 45_000L) {
-                                        val outcome = TradeTrackingEngine.handleConnectionTransition(
-                                            trade = trade,
-                                            isConnected = false,
-                                            nextStatus = TrackingConnectionStatus.DISCONNECTED,
-                                            prefs = prefs,
-                                            reason = "No WebSocket or REST price update for ${trade.originalSignal.symbol} (>45s).",
-                                            nowMillis = checkNow
-                                        )
-                                        emitted += outcome.notifications
-                                        outcome.updatedTrade
-                                    } else {
-                                        trade
-                                    }
-                                }
-                            }
-                            latestSnapshot = next
-                            next
-                        }
-                    }
-                    _trackedTrades.value = latestSnapshot
-                    syncStreamSubscriptions(latestSnapshot)
-                    dispatchTradeNotifications(emitted)
-                }
-            }
+        if (output != null) {
+            _profitGuidanceSnapshot.value = output.updatedSnapshot
         }
-    }
-
-    private suspend fun dispatchTradeNotifications(events: List<TradeNotificationEvent>) {
-        if (events.isEmpty()) return
-        val alertEvents = events.map { notif ->
-            SignalNotificationHelper.prefetchCoinIcon(appContext, notif.symbol)
-            SignalNotificationHelper.postTradeAlert(appContext, notif)
-            val mappedDir = when (SignalNotificationHelper.resolveToneForTradeEvent(notif)) {
-                SignalNotificationHelper.NotificationTone.BULLISH -> SignalDirection.LONG
-                SignalNotificationHelper.NotificationTone.BEARISH -> SignalDirection.SHORT
-                SignalNotificationHelper.NotificationTone.NEUTRAL -> SignalDirection.NEUTRAL
-            }
-            val mapped = TriggeredAlertEvent(
-                id = notif.id,
-                symbol = notif.symbol,
-                timeframeCode = notif.timeframeCode,
-                title = notif.title,
-                message = notif.message,
-                directionName = mappedDir.name,
-                triggerPrice = notif.triggerPrice,
-                stopLoss = notif.stopLoss,
-                takeProfit1 = notif.tp1,
-                confidencePct = 100,
-                triggeredAtMillis = notif.timestampMillis
-            )
-            _inAppAlertBanner.tryEmit(mapped)
-            mapped
-        }
-        prefsStore.appendTriggeredAlerts(alertEvents)
-        _unreadAlertCount.update { it + alertEvents.size }
     }
 
     private fun startAutoRefreshLoop() {
@@ -806,15 +684,16 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     private fun startProfitGuidanceLoop() {
         viewModelScope.launch {
-            // Initial check right after startup if credentials are configured
-            val cfg = prefsStore.getConfigSnapshot()
-            if (cfg.exchangeApiKey.isNotBlank() && cfg.exchangeApiSecret.isNotBlank()) {
+            val initialCfg = prefsStore.getConfigSnapshot()
+            val hasCreds = initialCfg.exchangeApiKey.isNotBlank() && initialCfg.exchangeApiSecret.isNotBlank()
+            if (hasCreds || _profitGuidanceSnapshot.value.activePositions.isNotEmpty()) {
                 refreshProfitGuidance(forceMarketRefresh = false)
             }
             while (isActive) {
-                delay(25_000L)
+                delay(20_000L)
                 val latestCfg = prefsStore.getConfigSnapshot()
-                if (latestCfg.exchangeApiKey.isNotBlank() && latestCfg.exchangeApiSecret.isNotBlank()) {
+                val creds = latestCfg.exchangeApiKey.isNotBlank() && latestCfg.exchangeApiSecret.isNotBlank()
+                if (creds || _profitGuidanceSnapshot.value.activePositions.isNotEmpty()) {
                     refreshProfitGuidance(forceMarketRefresh = false)
                 }
             }
@@ -825,24 +704,17 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         if (_isProfitGuidanceRefreshing.value) return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val cfg = prefsStore.getConfigSnapshot()
-            if (cfg.exchangeApiKey.isBlank() || cfg.exchangeApiSecret.isBlank()) {
+            val hasCredentials = cfg.exchangeApiKey.isNotBlank() && cfg.exchangeApiSecret.isNotBlank()
+            val hasActivePositions = _profitGuidanceSnapshot.value.activePositions.isNotEmpty()
+            if (!hasCredentials && !hasActivePositions) {
                 _profitGuidanceError.value = null
                 return@launch
             }
             _isProfitGuidanceRefreshing.value = true
             try {
-                // Passive read-only signal lookup to tag AUTO vs MANUAL origin without touching TrackedTrades
                 val knownRefs = buildList {
-                    _trackedTrades.value.forEach { t ->
-                        val side = if (t.originalSignal.direction == TradeDirection.LONG) {
-                            ProfitPositionSide.LONG
-                        } else {
-                            ProfitPositionSide.SHORT
-                        }
-                        add(Triple(t.originalSignal.symbol, side, t.originalSignal.signalId))
-                    }
                     _cloudSignals.value.forEach { cs ->
-                        val dirUpper = cs.direction.uppercase()
+                        val dirUpper = cs.direction.uppercase(Locale.US)
                         val side = when {
                             dirUpper.contains("LONG") || dirUpper.contains("BUY") -> ProfitPositionSide.LONG
                             dirUpper.contains("SHORT") || dirUpper.contains("SELL") -> ProfitPositionSide.SHORT
@@ -853,6 +725,29 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                 }
+                val now = System.currentTimeMillis()
+                val bulkTickers = if (hasActivePositions) {
+                    runCatching { repository.fetchBulkTickersForTracking() }.getOrDefault(emptyMap())
+                } else {
+                    emptyMap()
+                }
+                val liveTicks = buildMap<String, MarketPriceTick> {
+                    bulkTickers.forEach { (sym, snap) ->
+                        if (snap.lastPrice > 0.0 || (snap.markPrice ?: 0.0) > 0.0) {
+                            put(
+                                sym.trim().uppercase(Locale.US),
+                                MarketPriceTick(
+                                    symbol = sym,
+                                    lastPrice = snap.lastPrice.takeIf { it > 0.0 },
+                                    markPrice = snap.markPrice?.takeIf { it > 0.0 },
+                                    timestampMillis = now,
+                                    source = TrackingConnectionStatus.CONNECTED_REST_FALLBACK
+                                )
+                            )
+                        }
+                    }
+                }
+
                 val auth = authRepo.authStateFlow.first()
                 val token = authRepo.getValidAccessToken()
                 val result = profitGuidanceCoordinator.refreshAndEvaluate(
@@ -861,10 +756,12 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     repository = repository,
                     config = cfg,
                     knownSignalRefs = knownRefs,
+                    livePricesBySymbol = liveTicks,
                     supabaseRepo = profitGuidanceSupabaseRepo,
                     supabaseUserId = auth.userId,
                     supabaseAccessToken = token,
-                    forceMarketRefresh = forceMarketRefresh
+                    forceMarketRefresh = forceMarketRefresh,
+                    nowMillis = now
                 )
                 _profitGuidanceSnapshot.value = result.updatedSnapshot
                 _profitGuidanceError.value = result.updatedSnapshot.lastExchangeError
@@ -878,10 +775,156 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _profitGuidanceError.value = e.localizedMessage ?: "Unable to sync Bybit positions"
+                _profitGuidanceError.value = e.localizedMessage ?: "Unable to refresh live positions"
             } finally {
                 _isProfitGuidanceRefreshing.value = false
             }
+        }
+    }
+
+    fun openManualPosition(
+        draft: ManualPositionDraft,
+        onError: (String) -> Unit = {},
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val cfg = prefsStore.getConfigSnapshot()
+            val auth = authRepo.authStateFlow.first()
+            val token = authRepo.getValidAccessToken()
+            val activeChartAnalysis = (_chartState.value as? ChartUiState.Success)
+                ?.analysis
+                ?.takeIf { it.symbol.equals(draft.symbol.trim(), ignoreCase = true) }
+
+            val result = profitGuidanceCoordinator.openManualPosition(
+                context = appContext,
+                store = profitGuidanceStore,
+                repository = repository,
+                config = cfg,
+                draft = draft,
+                explicitAnalysis = activeChartAnalysis,
+                supabaseRepo = profitGuidanceSupabaseRepo,
+                supabaseUserId = auth.userId,
+                supabaseAccessToken = token
+            )
+            result.onSuccess { created ->
+                val snap = profitGuidanceStore.getSnapshot()
+                _profitGuidanceSnapshot.value = snap
+                _profitGuidanceError.value = null
+                FuturesLiveCoordinator.syncPositionSubscriptions(snap.activePositions)
+                ensureBackgroundMonitorSynced(snap.activePositions)
+                analyzePositionWithGemini(created.positionKey, forceRefresh = false)
+                onSuccess()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Unable to save manual position"
+                _profitGuidanceError.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    fun executeManualPositionAction(
+        positionKey: String,
+        actionType: ConfirmationActionType,
+        partialClosePct: Double? = null,
+        proposedStopLoss: Double? = null,
+        checkpointKey: String? = null
+    ) {
+        if (_isProfitActionExecuting.value) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _isProfitActionExecuting.value = true
+            _profitGuidanceError.value = null
+            try {
+                val created = profitGuidanceCoordinator.createManualConfirmation(
+                    store = profitGuidanceStore,
+                    positionKey = positionKey,
+                    actionType = actionType,
+                    partialClosePct = partialClosePct,
+                    proposedStopLoss = proposedStopLoss,
+                    checkpointKey = checkpointKey
+                )
+                created.onFailure { err ->
+                    _profitGuidanceError.value = err.localizedMessage ?: "Unable to prepare manual action"
+                }.onSuccess { rec ->
+                    val cfg = prefsStore.getConfigSnapshot()
+                    val auth = authRepo.authStateFlow.first()
+                    val token = authRepo.getValidAccessToken()
+                    val outcomeResult = profitGuidanceCoordinator.confirmAction(
+                        context = appContext,
+                        store = profitGuidanceStore,
+                        config = cfg,
+                        confirmationId = rec.confirmationId,
+                        supabaseRepo = profitGuidanceSupabaseRepo,
+                        supabaseUserId = auth.userId,
+                        supabaseAccessToken = token
+                    )
+                    _profitGuidanceSnapshot.value = profitGuidanceStore.getSnapshot()
+                    outcomeResult.onFailure { err ->
+                        _profitGuidanceError.value = err.localizedMessage ?: "Unable to apply confirmed action"
+                    }.onSuccess { outcome ->
+                        if (outcome.auditRecord.status != com.example.model.ProfitConfirmationStatus.EXECUTED_VERIFIED) {
+                            _profitGuidanceError.value = outcome.auditRecord.failureReason
+                                ?: outcome.updatedConfirmation.resolutionNote
+                                ?: "Action not applied (${outcome.auditRecord.status.label})"
+                        } else {
+                            refreshProfitGuidance(forceMarketRefresh = false)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _profitGuidanceError.value = e.localizedMessage ?: "Error applying position action"
+            } finally {
+                _isProfitActionExecuting.value = false
+            }
+        }
+    }
+
+    fun togglePausePosition(positionKey: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val updated = profitGuidanceCoordinator.togglePausePosition(profitGuidanceStore, positionKey)
+            _profitGuidanceSnapshot.value = updated
+            FuturesLiveCoordinator.syncPositionSubscriptions(updated.activePositions)
+            ensureBackgroundMonitorSynced(updated.activePositions)
+        }
+    }
+
+    fun removeClosedPosition(lifecycleId: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            profitGuidanceCoordinator.removeClosedPosition(profitGuidanceStore, lifecycleId)
+            _profitGuidanceSnapshot.value = profitGuidanceStore.getSnapshot()
+        }
+    }
+
+    fun analyzePositionWithGemini(positionKey: String, forceRefresh: Boolean = true) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val snap = profitGuidanceStore.getSnapshot()
+            val pos = snap.activePositions.firstOrNull { it.positionKey == positionKey } ?: return@launch
+            val cfg = prefsStore.getConfigSnapshot()
+            val tf = pos.timeframeCode?.let { Timeframe.fromCode(it) } ?: cfg.timeframe
+            val analysis = _profitGuidanceChartAnalyses.value[pos.symbol]
+                ?: profitGuidanceCoordinator.latestChartAnalysisForSymbol(pos.symbol)
+                ?: (_chartState.value as? ChartUiState.Success)?.analysis?.takeIf { it.symbol == pos.symbol }
+                ?: runCatching { repository.analyzeSymbol(pos.symbol, tf, cfg) }.getOrNull()
+
+            val marketCtx = analysis?.let {
+                PositionMarketContextFactory.fromChartAnalysis(
+                    analysis = it,
+                    side = pos.side,
+                    nowMillis = System.currentTimeMillis()
+                )
+            }
+            val aiResult = geminiPositionClient.analyzePosition(
+                position = pos,
+                marketContext = marketCtx,
+                forceRefresh = forceRefresh
+            )
+            profitGuidanceCoordinator.updatePositionGeminiAnalysis(
+                store = profitGuidanceStore,
+                positionKey = positionKey,
+                analysis = aiResult
+            )
+            _profitGuidanceSnapshot.value = profitGuidanceStore.getSnapshot()
         }
     }
 
@@ -905,22 +948,21 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 )
                 _profitGuidanceSnapshot.value = profitGuidanceStore.getSnapshot()
                 outcomeResult.onFailure { err ->
-                    _profitGuidanceError.value = err.localizedMessage ?: "Unable to execute confirmed Bybit action"
+                    _profitGuidanceError.value = err.localizedMessage ?: "Unable to execute confirmed action"
                 }
                 outcomeResult.onSuccess { outcome ->
                     if (outcome.auditRecord.status != com.example.model.ProfitConfirmationStatus.EXECUTED_VERIFIED) {
                         _profitGuidanceError.value = outcome.auditRecord.failureReason
                             ?: outcome.updatedConfirmation.resolutionNote
-                            ?: "Bybit action not executed (${outcome.auditRecord.status.label})"
+                            ?: "Action not executed (${outcome.auditRecord.status.label})"
                     } else {
-                        // Immediately re-evaluate updated position state & runner metrics
                         refreshProfitGuidance(forceMarketRefresh = false)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _profitGuidanceError.value = e.localizedMessage ?: "Error confirming Bybit action"
+                _profitGuidanceError.value = e.localizedMessage ?: "Error confirming action"
             } finally {
                 _isProfitActionExecuting.value = false
             }
@@ -958,6 +1000,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshCloudScanner() {
+        cloudScannerRepo.resetRpcAvailability()
         launchCloudScannerSync(force = true)
     }
 
@@ -1097,87 +1140,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             .distinctBy { "${it.symbol.trim().uppercase()}_${it.timeframe.code}" }
         if (combinedAnalyses.isEmpty() && fetchErrors.isEmpty()) return
 
-        val discoveredReversals = buildMap<String, TrendReversalAnalysis> {
-            combinedAnalyses.forEach { analysis ->
-                val rev = analysis.highAccuracy?.institutionalAnalysis?.trendReversal
-                if (rev != null) {
-                    put(analysis.symbol.trim().uppercase(), rev)
-                }
-            }
-        }
-        if (discoveredReversals.isNotEmpty()) {
-            _reversalBySymbol.update { prev -> prev + discoveredReversals }
-        }
-
-        // Auto-trading execution for confirmed high-accuracy signals
-        if (latestConfig.autoTradingEnabled) {
-            val activeTrackedSymbols = _trackedTrades.value
-                .filter { it.lifecycleState.isLiveTrackable && !it.isPaused }
-                .map { it.originalSignal.symbol.trim().uppercase() }
-                .toSet()
-
-            combinedAnalyses.forEach { analysis ->
-                val ha = analysis.highAccuracy
-                if (ha != null && (ha.decision == HighAccuracyDecision.CONFIRMED_LONG || ha.decision == HighAccuracyDecision.CONFIRMED_SHORT)) {
-                    val sym = analysis.symbol.trim().uppercase()
-                    if (sym !in activeTrackedSymbols) {
-                        val contract = _allPerpContracts.value.firstOrNull { it.symbol == analysis.symbol }
-                        val draft = TradeTrackingEngine.createDraftFromHighAccuracy(
-                            eval = ha,
-                            contractInfo = contract,
-                            config = latestConfig,
-                            currentMarkPrice = analysis.ticker.markPrice,
-                            currentLastPrice = analysis.ticker.lastPrice
-                        )
-                        if (draft != null) {
-                            val outcome = TradeTrackingEngine.confirmEntry(
-                                draft = draft,
-                                entryMethod = TradeEntryMethod.METHOD_A_AUTO_FILLED,
-                                actualEntryPrice = analysis.ticker.lastPrice,
-                                quantity = draft.initialQuantity,
-                                leverage = latestConfig.leverage,
-                                stopLoss = draft.stopLoss,
-                                tp1 = draft.tp1,
-                                tp2 = draft.tp2,
-                                tp3 = draft.tp3,
-                                prefs = _tradeNotifPrefs.value
-                            )
-                            if (outcome.rejectedReason == null) {
-                                var nextSnapshot = _trackedTrades.value
-                                tradeMutationMutex.withLock {
-                                    tradesStore.updateTrades { stored ->
-                                        val next = listOf(outcome.updatedTrade) + stored
-                                        nextSnapshot = next
-                                        next
-                                    }
-                                }
-                                _trackedTrades.value = nextSnapshot
-                                syncStreamSubscriptions(nextSnapshot)
-                                dispatchTradeNotifications(outcome.notifications)
-                                FuturesMonitorService.startSafely(appContext)
-
-                                if (latestConfig.autoTradingEnabled && latestConfig.exchangeApiKey.isNotBlank() && latestConfig.exchangeApiSecret.isNotBlank()) {
-                                    val isLong = ha.decision == HighAccuracyDecision.CONFIRMED_LONG
-                                    val symbol = analysis.symbol
-                                    val qty = draft.initialQuantity.toString()
-                                    val lev = latestConfig.leverage
-                                    val sl = draft.stopLoss
-                                    val tp = draft.tp1
-                                    val env = com.example.data.BybitEnvironment.fromExchangeType(latestConfig.exchangeType)
-                                    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                        val client = BybitTradingApiClient(latestConfig.exchangeApiKey, latestConfig.exchangeApiSecret, env)
-                                        client.executeOrder(symbol, isLong, qty, lev, sl, tp)
-                                            .onSuccess { msg -> Log.i("AutoTrading", "Bybit Order Success: $msg") }
-                                            .onFailure { err -> Log.e("AutoTrading", "Bybit Order Failed: ${err.message}", err) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
+        // Strict Policy (Part 13): Signals are advisory only; AI NEVER auto-opens or executes orders.
         alertEvaluationMutex.withLock {
             val outcome = SignalAlertEngine.evaluateAnalysesDetailed(
                 analyses = combinedAnalyses,
@@ -1205,43 +1168,6 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 _unreadAlertCount.update { it + outcome.triggered.size }
             }
         }
-
-        evaluateTradeReversalWarnings(discoveredReversals)
-    }
-
-    private suspend fun evaluateTradeReversalWarnings(
-        reversalUpdates: Map<String, TrendReversalAnalysis>
-    ) {
-        if (reversalUpdates.isEmpty()) return
-        val hasCandidate = _trackedTrades.value.any { trade ->
-            trade.lifecycleState.isLiveTrackable &&
-                !trade.isPaused &&
-                trade.originalSignal.symbol.trim().uppercase() in reversalUpdates
-        }
-        if (!hasCandidate) return
-
-        val emitted = mutableListOf<TradeNotificationEvent>()
-        var latestSnapshot = _trackedTrades.value
-        tradeMutationMutex.withLock {
-            val prefs = _tradeNotifPrefs.value
-            val now = System.currentTimeMillis()
-            tradesStore.updateTrades { stored ->
-                val next = stored.map { trade ->
-                    if (!trade.lifecycleState.isLiveTrackable || trade.isPaused) {
-                        trade
-                    } else {
-                        val rev = reversalUpdates[trade.originalSignal.symbol.trim().uppercase()]
-                        val outcome = TradeTrackingEngine.evaluateReversalWarning(trade, rev, prefs, now)
-                        emitted += outcome.notifications
-                        outcome.updatedTrade
-                    }
-                }
-                latestSnapshot = next
-                next
-            }
-        }
-        _trackedTrades.value = latestSnapshot
-        dispatchTradeNotifications(emitted)
     }
 
     fun sendLiveTestNotification() {
@@ -1317,8 +1243,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             if (enable) {
                 FuturesMonitorService.startSafely(appContext)
             } else {
-                val hasActiveTrades = _trackedTrades.value.any { it.lifecycleState.isLiveTrackable && !it.isPaused }
-                FuturesMonitorService.stopSafely(appContext, signalScanOnly = hasActiveTrades)
+                val hasActivePositions = _profitGuidanceSnapshot.value.activePositions
+                    .any { !it.isPaused && !it.lifecycleState.isTerminal && it.snapshot.size > 0.0 }
+                FuturesMonitorService.stopSafely(appContext, signalScanOnly = hasActivePositions)
             }
         }
     }
@@ -1580,255 +1507,11 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- C. BOTH METHODS Trade Tracking Actions ---
-
-    fun openTradeDraftFromHighAccuracy(
-        eval: HighAccuracyEvaluation,
-        currentMarkPrice: Double? = null,
-        currentLastPrice: Double? = null
-    ) {
-        val contract = _allPerpContracts.value.firstOrNull { it.symbol == eval.symbol }
-        val draft = TradeTrackingEngine.createDraftFromHighAccuracy(
-            eval = eval,
-            contractInfo = contract,
-            config = _config.value,
-            currentMarkPrice = currentMarkPrice,
-            currentLastPrice = currentLastPrice
-        )
-        _pendingTradeDraft.value = draft
-    }
-
-    fun openTradeDraftFromStandard(analysis: ChartAnalysis) {
-        val contract = _allPerpContracts.value.firstOrNull { it.symbol == analysis.symbol }
-        val draft = TradeTrackingEngine.createDraftFromStandard(
-            analysis = analysis,
-            contractInfo = contract,
-            config = _config.value
-        )
-        _pendingTradeDraft.value = draft
-    }
-
-    fun dismissTradeDraft() {
-        _pendingTradeDraft.value = null
-    }
-
-    fun confirmTradeDraft(
-        entryMethod: TradeEntryMethod,
-        actualEntryPrice: Double,
-        quantity: Double,
-        leverage: Int,
-        stopLoss: Double,
-        tp1: Double,
-        tp2: Double,
-        tp3: Double,
-        onError: (String) -> Unit = {},
-        onSuccess: () -> Unit = {}
-    ) {
-        val draft = _pendingTradeDraft.value ?: return
-        val outcome = TradeTrackingEngine.confirmEntry(
-            draft = draft,
-            entryMethod = entryMethod,
-            actualEntryPrice = actualEntryPrice,
-            quantity = quantity,
-            leverage = leverage,
-            stopLoss = stopLoss,
-            tp1 = tp1,
-            tp2 = tp2,
-            tp3 = tp3,
-            prefs = _tradeNotifPrefs.value
-        )
-        if (outcome.rejectedReason != null) {
-            onError(outcome.rejectedReason)
-            return
-        }
-        _pendingTradeDraft.value = null
-        viewModelScope.launch {
-            var nextSnapshot = _trackedTrades.value
-            tradeMutationMutex.withLock {
-                tradesStore.updateTrades { stored ->
-                    val next = listOf(outcome.updatedTrade) + stored
-                    nextSnapshot = next
-                    next
-                }
-            }
-            _trackedTrades.value = nextSnapshot
-            syncStreamSubscriptions(nextSnapshot)
-            dispatchTradeNotifications(outcome.notifications)
-            // Always start foreground WebSocket monitor so live trade tracking survives background/kill
-            FuturesMonitorService.startSafely(appContext)
-            onSuccess()
-        }
-    }
-
-    fun openTradeDetails(tradeId: String) {
-        _selectedTradeDetailId.value = tradeId
-    }
-
-    fun dismissTradeDetails() {
-        _selectedTradeDetailId.value = null
-    }
-
-    fun confirmPartialExit(
-        tradeId: String,
-        exitedQty: Double,
-        exitPrice: Double,
-        priceSource: TradePriceSource,
-        milestoneLabel: String,
-        onError: (String) -> Unit = {}
-    ) {
-        viewModelScope.launch {
-            var nextSnapshot = _trackedTrades.value
-            var rejectedError: String? = null
-            var emittedNotifications: List<TradeNotificationEvent> = emptyList()
-            val prefs = tradesStore.getNotificationPreferencesSnapshot()
-            tradeMutationMutex.withLock {
-                tradesStore.updateTrades { stored ->
-                    val target = stored.firstOrNull { it.tradeId == tradeId } ?: return@updateTrades stored
-                    val outcome = TradeTrackingEngine.confirmPartialExit(
-                        trade = target,
-                        exitedQty = exitedQty,
-                        exitPrice = exitPrice,
-                        priceSource = priceSource,
-                        milestoneLabel = milestoneLabel,
-                        prefs = prefs,
-                        emitBookedNotification = true
-                    )
-                    if (outcome.rejectedReason != null) {
-                        rejectedError = outcome.rejectedReason
-                        return@updateTrades stored
-                    }
-                    emittedNotifications = outcome.notifications
-                    val next = stored.map { if (it.tradeId == tradeId) outcome.updatedTrade else it }
-                    nextSnapshot = next
-                    next
-                }
-            }
-            if (rejectedError != null) {
-                onError(rejectedError!!)
-                return@launch
-            }
-            _trackedTrades.value = nextSnapshot
-            syncStreamSubscriptions(nextSnapshot)
-            dispatchTradeNotifications(emittedNotifications)
-            ensureBackgroundMonitorSynced(nextSnapshot)
-        }
-    }
-
-    fun editTrackedTradeLevels(
-        tradeId: String,
-        stopLoss: Double,
-        tp1: Double,
-        tp2: Double,
-        tp3: Double,
-        onError: (String) -> Unit = {},
-        onSuccess: () -> Unit = {}
-    ) {
-        viewModelScope.launch {
-            var nextSnapshot = _trackedTrades.value
-            var rejectedError: String? = null
-            var updated = false
-            tradeMutationMutex.withLock {
-                tradesStore.updateTrades { stored ->
-                    val target = stored.firstOrNull { it.tradeId == tradeId } ?: return@updateTrades stored
-                    val outcome = TradeTrackingEngine.editLevels(target, stopLoss, tp1, tp2, tp3)
-                    if (outcome.rejectedReason != null) {
-                        rejectedError = outcome.rejectedReason
-                        return@updateTrades stored
-                    }
-                    val next = stored.map { if (it.tradeId == tradeId) outcome.updatedTrade else it }
-                    nextSnapshot = next
-                    updated = true
-                    next
-                }
-            }
-            if (rejectedError != null) {
-                onError(rejectedError!!)
-                return@launch
-            }
-            if (updated) {
-                _trackedTrades.value = nextSnapshot
-                onSuccess()
-            }
-        }
-    }
-
-    fun togglePauseTrackedTrade(tradeId: String) {
-        viewModelScope.launch {
-            var nextSnapshot = _trackedTrades.value
-            tradeMutationMutex.withLock {
-                tradesStore.updateTrades { stored ->
-                    val next = stored.map { trade ->
-                        if (trade.tradeId != tradeId) trade
-                        else if (trade.isPaused) TradeTrackingEngine.resumeTracking(trade)
-                        else TradeTrackingEngine.pauseTracking(trade)
-                    }
-                    nextSnapshot = next
-                    next
-                }
-            }
-            _trackedTrades.value = nextSnapshot
-            syncStreamSubscriptions(nextSnapshot)
-            ensureBackgroundMonitorSynced(nextSnapshot)
-        }
-    }
-
-    fun closeTrackedTradeManually(tradeId: String, closePrice: Double? = null) {
-        viewModelScope.launch {
-            var nextSnapshot = _trackedTrades.value
-            var emittedNotifications: List<TradeNotificationEvent> = emptyList()
-            val prefs = tradesStore.getNotificationPreferencesSnapshot()
-            tradeMutationMutex.withLock {
-                tradesStore.updateTrades { stored ->
-                    val next = stored.map { trade ->
-                        if (trade.tradeId == tradeId) {
-                            val outcome = TradeTrackingEngine.closeManuallyWithOutcome(
-                                trade = trade,
-                                closePrice = closePrice,
-                                exitReason = "Manual Close",
-                                isExchangeVerified = false,
-                                prefs = prefs
-                            )
-                            emittedNotifications = outcome.notifications
-                            outcome.updatedTrade
-                        } else {
-                            trade
-                        }
-                    }
-                    nextSnapshot = next
-                    next
-                }
-            }
-            _trackedTrades.value = nextSnapshot
-            syncStreamSubscriptions(nextSnapshot)
-            dispatchTradeNotifications(emittedNotifications)
-            ensureBackgroundMonitorSynced(nextSnapshot)
-        }
-    }
-
-    fun deleteTrackedTrade(tradeId: String) {
-        viewModelScope.launch {
-            if (_selectedTradeDetailId.value == tradeId) {
-                _selectedTradeDetailId.value = null
-            }
-            var nextSnapshot = _trackedTrades.value
-            tradeMutationMutex.withLock {
-                tradesStore.updateTrades { stored ->
-                    val next = stored.filterNot { it.tradeId == tradeId }
-                    nextSnapshot = next
-                    next
-                }
-            }
-            _trackedTrades.value = nextSnapshot
-            syncStreamSubscriptions(nextSnapshot)
-            ensureBackgroundMonitorSynced(nextSnapshot)
-        }
-    }
-
     fun updateTradeNotificationPreferences(
         transform: (TradeNotificationPreferences) -> TradeNotificationPreferences
     ) {
         viewModelScope.launch {
-            tradesStore.updateNotificationPreferences(transform)
+            prefsStore.updateTradeNotificationPreferences(transform)
         }
     }
 
@@ -2096,9 +1779,6 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 launchCloudScannerSync(force = false)
             }
         }
-        if (cleanTradeId != null) {
-            _selectedTradeDetailId.value = cleanTradeId
-        }
         if (cleanSymbol != null && destinationTab?.trim()?.uppercase() != "TRADES") {
             selectSymbol(cleanSymbol, tf, cloudSignalId = cleanSignalId)
         } else if (cleanSignalId != null) {
@@ -2198,7 +1878,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         connectivityObserver.stop()
-        FuturesLiveCoordinator.detachUi(_trackedTrades.value)
+        FuturesLiveCoordinator.detachUi(_profitGuidanceSnapshot.value.activePositions)
         super.onCleared()
     }
 }

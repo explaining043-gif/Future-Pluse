@@ -5,8 +5,9 @@
  */
 
 import { fetchBinanceKlines, fetchBinanceMarkPrice } from "./binance.ts";
-import { type Candle, computeAtr, computeRsi, computeMacd } from "./indicators.ts";
+import { type Candle, computeAtr, computeRsi, computeMacd, computeSma } from "./indicators.ts";
 import { analyzeMarketStructure, MarketStructureState } from "./structure.ts";
+import { analyzePriceAction } from "./priceAction.ts";
 import { analyzeLiquidity } from "./zones.ts";
 import { assessStructuralObstacles } from "./obstacles.ts";
 import { validateTradeWithRiskFirewall, type RiskFirewallResult } from "./riskFirewall.ts";
@@ -72,14 +73,19 @@ export async function evaluateZoneConfirmation(params: {
     const effectiveLatest = effectiveCandles.length > 0 ? effectiveCandles[effectiveCandles.length - 1] : latestClosedCandle;
 
     const closes = effectiveCandles.map(c => c.close);
+    const volumes = effectiveCandles.map(c => c.volume);
     const atr14Array = computeAtr(effectiveCandles, 14);
+    const volSma20 = computeSma(volumes, 20);
     const latestAtr = atr14Array[atr14Array.length - 1] ?? (currentPrice * 0.01);
-    const rsi14 = computeRsi(closes, 14);
+    const rsiArr = computeRsi(closes, 14);
+    const rsi14 = rsiArr[rsiArr.length - 1] ?? 50;
     const macdResult = computeMacd(closes);
     const latestMacdHist = macdResult.macdHist[macdResult.macdHist.length - 1] ?? 0;
 
-    const structure = analyzeMarketStructure(effectiveCandles, latestAtr);
-    const liquidity = analyzeLiquidity(effectiveCandles, structure.analysis.pivotHighs, structure.analysis.pivotLows, latestAtr, effectiveCandles.length - 1);
+    const evalIdx = Math.max(0, effectiveCandles.length - 1);
+    const structure = analyzeMarketStructure(effectiveCandles, latestAtr, evalIdx);
+    const entryPa = analyzePriceAction(effectiveCandles, atr14Array, volSma20, evalIdx, 3, 2, "15m", structure);
+    const liquidity = analyzeLiquidity(effectiveCandles, structure.pivotHighs, structure.pivotLows, latestAtr, evalIdx, volSma20);
 
     const auditDetails: string[] = [];
     let passedCount = 0;
@@ -144,10 +150,31 @@ export async function evaluateZoneConfirmation(params: {
     else { auditDetails.push("Low volume reaction; participation moderate"); }
 
     // Check 9: No opposing structural obstacle nearby?
-    const obstacles = assessStructuralObstacles(effectiveCandles, currentPrice, direction, latestAtr, 0.03);
-    const noOpposingObstacle = obstacles.distancePct >= 0.8;
-    if (noOpposingObstacle) { passedCount++; auditDetails.push(`Target path clear (nearest obstacle: ${obstacles.distancePct.toFixed(2)}% away)`); }
-    else { auditDetails.push(`Major opposing obstacle nearby: ${obstacles.reason}`); }
+    const latestVolSma = volSma20[evalIdx] ?? (avgVol > 0 ? avgVol : 1);
+    const entryVolumeRatio = effectiveLatest != null && latestVolSma > 0 ? effectiveLatest.volume / latestVolSma : 1.0;
+    const obstacles = assessStructuralObstacles(
+        !isLong,
+        "15m",
+        currentPrice,
+        latestAtr,
+        entryVolumeRatio,
+        null,
+        entryPa,
+        { "15m": entryPa },
+        1.5
+    );
+    const obstacleDistancePct = obstacles.distancePct;
+    const noOpposingObstacle = obstacleDistancePct === null || obstacleDistancePct >= 0.8;
+    if (noOpposingObstacle) {
+        passedCount++;
+        auditDetails.push(
+            obstacleDistancePct === null
+                ? "Target path clear (no significant opposing obstacle)"
+                : `Target path clear (nearest obstacle: ${obstacleDistancePct.toFixed(2)}% away)`
+        );
+    } else {
+        auditDetails.push(`Major opposing obstacle nearby: ${obstacles.reason}`);
+    }
 
     // Check 10: Not invalidated?
     const notInvalidated = isLong

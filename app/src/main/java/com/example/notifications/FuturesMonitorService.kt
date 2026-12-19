@@ -10,19 +10,15 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.content.ContextCompat
-import com.example.analysis.TradeTrackingEngine
 import com.example.data.BotPreferencesStore
 import com.example.data.FuturesLiveCoordinator
 import com.example.data.FuturesRepository
-import com.example.data.TrackedTradesStore
+import com.example.data.ProfitGuidanceStore
 import com.example.model.BotConfig
-import com.example.model.ChartAnalysis
 import com.example.model.MarketPriceTick
-import com.example.model.SignalDirection
+import com.example.model.MonitoredPositionState
 import com.example.model.TrackingConnectionStatus
-import com.example.model.TradeDirection
-import com.example.model.TradeNotificationEvent
-import com.example.model.TriggeredAlertEvent
+import com.example.profitmanagement.TradeGuidanceNotificationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,14 +29,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 class FuturesMonitorService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var prefsStore: BotPreferencesStore
-    private lateinit var tradesStore: TrackedTradesStore
+    private lateinit var profitGuidanceStore: ProfitGuidanceStore
     private lateinit var repository: FuturesRepository
     private var monitorJob: Job? = null
     private var wsCollectorJob: Job? = null
@@ -49,12 +45,13 @@ class FuturesMonitorService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefsStore = BotPreferencesStore(applicationContext)
-        tradesStore = TrackedTradesStore(applicationContext)
+        profitGuidanceStore = ProfitGuidanceStore(applicationContext)
         repository = FuturesRepository.obtainShared(
             streamClient = FuturesLiveCoordinator.streamClient,
             context = applicationContext
         )
         SignalNotificationHelper.ensureChannels(this)
+        TradeGuidanceNotificationManager.ensureChannel(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -68,13 +65,12 @@ class FuturesMonitorService : Service() {
             }
             ACTION_STOP_SIGNAL_SCAN -> {
                 serviceScope.launch {
-                    val liveTrades = tradesStore.getTradesSnapshot()
-                        .filter { it.lifecycleState.isLiveTrackable && !it.isPaused }
-                    if (liveTrades.isEmpty()) {
+                    val livePositions = liveActivePositions(profitGuidanceStore.getSnapshot().activePositions)
+                    if (livePositions.isEmpty()) {
                         shutdownService()
                     } else {
                         updateOngoingMonitorNotification(
-                            liveTradesCount = liveTrades.size,
+                            livePositionsCount = livePositions.size,
                             monitoredSymbolsCount = 0,
                             totalAlerts = 0,
                             signalMonitorEnabled = false
@@ -85,10 +81,9 @@ class FuturesMonitorService : Service() {
             }
         }
 
-        val initialTrades = emptyList<com.example.model.TrackedTradeRecord>()
         val notification = SignalNotificationHelper.buildMonitorNotification(
             context = this,
-            statusText = "Starting live Binance Futures WebSocket & trade tracker..."
+            statusText = "Starting live Binance Futures WebSocket & AI position monitor..."
         )
         val startedForeground = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -112,9 +107,9 @@ class FuturesMonitorService : Service() {
             return START_NOT_STICKY
         }
 
-        FuturesLiveCoordinator.setServiceRunning(true, initialTrades)
+        FuturesLiveCoordinator.setServiceRunning(true)
         if (wsCollectorJob?.isActive != true) {
-            startWebSocketTradeCollector()
+            startWebSocketPositionCollector()
         }
         if (monitorJob?.isActive != true) {
             startMonitoringLoop()
@@ -122,33 +117,30 @@ class FuturesMonitorService : Service() {
         return START_STICKY
     }
 
-    private fun startWebSocketTradeCollector() {
+    private fun startWebSocketPositionCollector() {
         wsCollectorJob = serviceScope.launch {
             FuturesLiveCoordinator.streamClient.ticks.collect { tick ->
-                val symbolKey = tick.symbol.trim().uppercase()
+                val symbolKey = tick.symbol.trim().uppercase(Locale.US)
                 val now = System.currentTimeMillis()
                 val lastEval = lastWsEvalBySymbol[symbolKey] ?: 0L
                 if (now - lastEval < WS_TICK_THROTTLE_MS) return@collect
                 lastWsEvalBySymbol[symbolKey] = now
 
                 val config = runCatching { prefsStore.configFlow.first() }.getOrElse { BotConfig() }
-                val tradePrefs = tradesStore.getNotificationPreferencesSnapshot()
-                val (updatedTrades, emitted) = FuturesLiveCoordinator.evaluateTickAtomically(
-                    tick = tick,
-                    tradesStore = tradesStore,
-                    prefs = tradePrefs,
+                val output = FuturesLiveCoordinator.sharedGuidanceCoordinator.applyLivePriceTicks(
+                    context = applicationContext,
+                    store = profitGuidanceStore,
                     config = config,
-                    repository = repository,
+                    ticksBySymbol = mapOf(symbolKey to tick),
                     nowMillis = now
                 )
-                if (emitted.isNotEmpty()) {
-                    emitTradeAlerts(emitted)
-                    val activeCount = updatedTrades.count { it.lifecycleState.isLiveTrackable && !it.isPaused }
+                if (output != null && output.newlyEmittedNotifications.isNotEmpty()) {
+                    val activeCount = liveActivePositions(output.updatedSnapshot.activePositions).size
                     val alertPrefs = runCatching { prefsStore.alertPreferencesFlow.first() }.getOrNull()
                     updateOngoingMonitorNotification(
-                        liveTradesCount = activeCount,
+                        livePositionsCount = activeCount,
                         monitoredSymbolsCount = if (alertPrefs?.backgroundMonitorActive == true) config.watchlist.size else 0,
-                        totalAlerts = emitted.size,
+                        totalAlerts = output.newlyEmittedNotifications.size,
                         signalMonitorEnabled = alertPrefs?.backgroundMonitorActive == true
                     )
                 }
@@ -159,26 +151,30 @@ class FuturesMonitorService : Service() {
     private fun startMonitoringLoop() {
         monitorJob = serviceScope.launch {
             repository.ensureStabilityRestored()
+            FuturesLiveCoordinator.sharedGuidanceCoordinator.ensureLegacyMigration(
+                context = applicationContext,
+                store = profitGuidanceStore,
+                prefsStore = prefsStore
+            )
             while (isActive) {
                 val config = prefsStore.configFlow.first()
                 val alertPrefs = prefsStore.alertPreferencesFlow.first()
-                val currentTrades = tradesStore.getTradesSnapshot()
-                val activeLiveTrades = currentTrades.filter { it.lifecycleState.isLiveTrackable && !it.isPaused }
-                val activeLiveTradesCount = activeLiveTrades.size
+                val snapshot = profitGuidanceStore.getSnapshot()
+                val livePositions = liveActivePositions(snapshot.activePositions)
+                val livePositionsCount = livePositions.size
 
-                if (!alertPrefs.backgroundMonitorActive && activeLiveTradesCount == 0) {
+                if (!alertPrefs.backgroundMonitorActive && livePositionsCount == 0) {
                     shutdownService()
                     break
                 }
 
-                FuturesLiveCoordinator.setServiceRunning(true, currentTrades)
-                FuturesLiveCoordinator.syncTradeSubscriptions(currentTrades)
+                FuturesLiveCoordinator.setServiceRunning(true, snapshot.activePositions)
+                FuturesLiveCoordinator.syncPositionSubscriptions(snapshot.activePositions)
                 FuturesLiveCoordinator.streamClient.ensureConnectedIfSubscribed()
 
                 try {
                     var totalAlerts = 0
                     val monitoredSymbols = config.watchlist.distinct()
-                    var latestAnalysesBySymbol: Map<String, ChartAnalysis> = emptyMap()
 
                     if (alertPrefs.backgroundMonitorActive) {
                         val rules = prefsStore.alertRulesFlow.first()
@@ -191,7 +187,7 @@ class FuturesMonitorService : Service() {
                         val existingKeys = primaryAnalyses.map { "${it.symbol}_${it.timeframe.code}" }.toHashSet()
                         val fetchErrors = mutableListOf<String>()
                         val extraRuleAnalyses = enabledRules
-                            .map { it.symbol.trim().uppercase() to it.timeframe }
+                            .map { it.symbol.trim().uppercase(Locale.US) to it.timeframe }
                             .distinct()
                             .filter { (sym, tf) -> "${sym}_${tf.code}" !in existingKeys }
                             .mapNotNull { (sym, tf) ->
@@ -203,7 +199,6 @@ class FuturesMonitorService : Service() {
                             }
                         val analyses = (primaryAnalyses + extraRuleAnalyses)
                             .distinctBy { "${it.symbol}_${it.timeframe.code}" }
-                        latestAnalysesBySymbol = analyses.associateBy { it.symbol.trim().uppercase() }
 
                         val cooldowns = prefsStore.cooldownsFlow.first()
                         val outcome = SignalAlertEngine.evaluateAnalysesDetailed(
@@ -233,105 +228,47 @@ class FuturesMonitorService : Service() {
                         }
                     }
 
-                    // REST fallback + reversal evaluation for active tracked trades
-                    if (activeLiveTradesCount > 0) {
+                    // Unified AI Position evaluation (Manual & Bybit-synced positions)
+                    if (livePositionsCount > 0 || (config.exchangeApiKey.isNotBlank() && config.exchangeApiSecret.isNotBlank())) {
                         val now = System.currentTimeMillis()
-                        val wsState = FuturesLiveCoordinator.streamClient.connectionState.value
-                        val needsRestFallback = wsState != TrackingConnectionStatus.CONNECTED_WS ||
-                            activeLiveTrades.any { (now - (it.lastMarketUpdateMillis ?: 0L)) > 12_000L }
-
-                        val bulkTickers = if (needsRestFallback) {
-                            repository.fetchBulkTickersForTracking()
+                        val bulkTickers = if (livePositionsCount > 0) {
+                            runCatching { repository.fetchBulkTickersForTracking() }.getOrDefault(emptyMap())
                         } else {
                             emptyMap()
                         }
-
-                        if (needsRestFallback || latestAnalysesBySymbol.isNotEmpty()) {
-                            val tradePrefs = tradesStore.getNotificationPreferencesSnapshot()
-                            val emittedNotifications = mutableListOf<TradeNotificationEvent>()
-                            var updatedSnapshot = currentTrades
-
-                            FuturesLiveCoordinator.tradeMutationMutex.withLock {
-                                tradesStore.updateTrades { stored ->
-                                    val next = stored.map { trade ->
-                                        if (!trade.lifecycleState.isLiveTrackable || trade.isPaused) {
-                                            trade
-                                        } else {
-                                            val symbolKey = trade.originalSignal.symbol.trim().uppercase()
-                                            val riskInputs = repository.getCachedRiskInputs(symbolKey)
-                                            val isLong = trade.originalSignal.direction == TradeDirection.LONG
-
-                                            val priceEvaluated = if (needsRestFallback) {
-                                                val snap = bulkTickers[trade.originalSignal.symbol]
-                                                val outcome = if (snap != null && (snap.lastPrice > 0.0 || (snap.markPrice ?: 0.0) > 0.0)) {
-                                                    val tick = MarketPriceTick(
-                                                        symbol = trade.originalSignal.symbol,
-                                                        lastPrice = snap.lastPrice.takeIf { it > 0.0 },
-                                                        markPrice = snap.markPrice?.takeIf { it > 0.0 },
-                                                        timestampMillis = now,
-                                                        source = TrackingConnectionStatus.CONNECTED_REST_FALLBACK
-                                                    )
-                                                    TradeTrackingEngine.evaluatePriceUpdate(
-                                                        trade = trade,
-                                                        tick = tick,
-                                                        prefs = tradePrefs,
-                                                        nowMillis = now,
-                                                        config = config,
-                                                        atr = riskInputs?.atr14,
-                                                        swingAnchor = if (isLong) riskInputs?.swingAnchorLong else riskInputs?.swingAnchorShort,
-                                                        structuralObstacle = if (isLong) riskInputs?.structuralObstacleLong else riskInputs?.structuralObstacleShort
-                                                    )
-                                                } else if ((now - (trade.lastMarketUpdateMillis ?: 0L)) > 45_000L) {
-                                                    TradeTrackingEngine.handleConnectionTransition(
-                                                        trade = trade,
-                                                        isConnected = false,
-                                                        nextStatus = TrackingConnectionStatus.DISCONNECTED,
-                                                        prefs = tradePrefs,
-                                                        reason = "Background ticker feed unavailable for ${trade.originalSignal.symbol}.",
-                                                        nowMillis = now
-                                                    )
-                                                } else {
-                                                    null
-                                                }
-                                                if (outcome != null) {
-                                                    emittedNotifications += outcome.notifications
-                                                    outcome.updatedTrade
-                                                } else {
-                                                    trade
-                                                }
-                                            } else {
-                                                trade
-                                            }
-
-                                            val rev = latestAnalysesBySymbol[symbolKey]?.highAccuracy?.institutionalAnalysis?.trendReversal
-                                            if (rev != null) {
-                                                val revOutcome = TradeTrackingEngine.evaluateReversalWarning(
-                                                    trade = priceEvaluated,
-                                                    reversal = rev,
-                                                    prefs = tradePrefs,
-                                                    nowMillis = now
-                                                )
-                                                emittedNotifications += revOutcome.notifications
-                                                revOutcome.updatedTrade
-                                            } else {
-                                                priceEvaluated
-                                            }
-                                        }
-                                    }
-                                    updatedSnapshot = next
-                                    next
+                        val liveTicksBySymbol = buildMap<String, MarketPriceTick> {
+                            bulkTickers.forEach { (sym, snap) ->
+                                if (snap.lastPrice > 0.0 || (snap.markPrice ?: 0.0) > 0.0) {
+                                    put(
+                                        sym.trim().uppercase(Locale.US),
+                                        MarketPriceTick(
+                                            symbol = sym,
+                                            lastPrice = snap.lastPrice.takeIf { it > 0.0 },
+                                            markPrice = snap.markPrice?.takeIf { it > 0.0 },
+                                            timestampMillis = now,
+                                            source = TrackingConnectionStatus.CONNECTED_REST_FALLBACK
+                                        )
+                                    )
                                 }
                             }
-                            FuturesLiveCoordinator.syncTradeSubscriptions(updatedSnapshot)
-                            if (emittedNotifications.isNotEmpty()) {
-                                emitTradeAlerts(emittedNotifications)
-                                totalAlerts += emittedNotifications.size
-                            }
                         }
+                        val evalResult = FuturesLiveCoordinator.sharedGuidanceCoordinator.refreshAndEvaluate(
+                            context = applicationContext,
+                            store = profitGuidanceStore,
+                            repository = repository,
+                            config = config,
+                            knownSignalRefs = emptyList(),
+                            livePricesBySymbol = liveTicksBySymbol,
+                            forceMarketRefresh = false,
+                            nowMillis = now
+                        )
+                        FuturesLiveCoordinator.syncPositionSubscriptions(evalResult.updatedSnapshot.activePositions)
+                        totalAlerts += evalResult.newlyEmittedNotifications.size
                     }
 
+                    val refreshedLiveCount = liveActivePositions(profitGuidanceStore.getSnapshot().activePositions).size
                     updateOngoingMonitorNotification(
-                        liveTradesCount = activeLiveTradesCount,
+                        livePositionsCount = refreshedLiveCount,
                         monitoredSymbolsCount = monitoredSymbols.size,
                         totalAlerts = totalAlerts,
                         signalMonitorEnabled = alertPrefs.backgroundMonitorActive
@@ -357,43 +294,19 @@ class FuturesMonitorService : Service() {
         }
     }
 
-    private suspend fun emitTradeAlerts(events: List<TradeNotificationEvent>) {
-        if (events.isEmpty()) return
-        val alertEvents = events.map { notif ->
-            SignalNotificationHelper.prefetchCoinIcon(applicationContext, notif.symbol)
-            SignalNotificationHelper.postTradeAlert(applicationContext, notif)
-            val mappedDir = when (SignalNotificationHelper.resolveToneForTradeEvent(notif)) {
-                SignalNotificationHelper.NotificationTone.BULLISH -> SignalDirection.LONG
-                SignalNotificationHelper.NotificationTone.BEARISH -> SignalDirection.SHORT
-                SignalNotificationHelper.NotificationTone.NEUTRAL -> SignalDirection.NEUTRAL
-            }
-            TriggeredAlertEvent(
-                id = notif.id,
-                symbol = notif.symbol,
-                timeframeCode = notif.timeframeCode,
-                title = notif.title,
-                message = notif.message,
-                directionName = mappedDir.name,
-                triggerPrice = notif.triggerPrice,
-                stopLoss = notif.stopLoss,
-                takeProfit1 = notif.tp1,
-                confidencePct = 100,
-                triggeredAtMillis = notif.timestampMillis
-            )
-        }
-        prefsStore.appendTriggeredAlerts(alertEvents)
-    }
+    private fun liveActivePositions(positions: List<MonitoredPositionState>): List<MonitoredPositionState> =
+        positions.filter { !it.isPaused && !it.lifecycleState.isTerminal && it.snapshot.size > 0.0 }
 
     private fun updateOngoingMonitorNotification(
-        liveTradesCount: Int,
+        livePositionsCount: Int,
         monitoredSymbolsCount: Int,
         totalAlerts: Int,
         signalMonitorEnabled: Boolean
     ) {
         val wsLabel = FuturesLiveCoordinator.streamClient.connectionState.value.label
         val statusText = buildString {
-            append("$wsLabel • $liveTradesCount live trade")
-            if (liveTradesCount != 1) append("s")
+            append("$wsLabel • $livePositionsCount live position")
+            if (livePositionsCount != 1) append("s")
             if (signalMonitorEnabled && monitoredSymbolsCount > 0) {
                 append(" • $monitoredSymbolsCount perps")
             }

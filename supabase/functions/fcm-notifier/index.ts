@@ -111,8 +111,8 @@ Deno.serve(async (req) => {
             });
         }
 
-        const saEnv = Deno.env.get("FIREBASE_SERVICE_ACCOUNT");
-        if (!saEnv || !saEnv.trim()) {
+        const saEnv = (Deno.env.get("FIREBASE_SERVICE_ACCOUNT") ?? Deno.env.get("FIREBASE_SERVICE_ACCOUNT_JSON") ?? "").trim();
+        if (!saEnv) {
             logger.warn("fcm_credentials", "MISSING_FIREBASE_SERVICE_ACCOUNT", "FIREBASE_SERVICE_ACCOUNT secret not configured; outbox events retained in PENDING/RETRY", {
                 httpStatus: 503
             });
@@ -228,7 +228,9 @@ Deno.serve(async (req) => {
             { data: signalRows, error: sigLoadErr },
             { data: tokenRows, error: tokLoadErr }
         ] = await Promise.all([
-            supabase.from("trading_signals").select("*").in("signal_id", signalIds),
+            supabase.from("trading_signals")
+                .select("signal_id, symbol, direction, entry_timeframe, entry_price, entry_zone_low, entry_zone_high, stop_loss, tp1, tp2, tp3, confidence_score, signal_quality, regime, signal_reason, invalidation_condition, score_summary, institutional_ai_summary, ai_decision_status, ai_final_decision, candle_confirmation_time_ms, expires_at_ms, lifecycle_status")
+                .in("signal_id", signalIds),
             supabase.from("fcm_device_tokens").select("device_id, fcm_token, notifications_enabled").in("device_id", deviceIds)
         ]);
         if (sigLoadErr) {

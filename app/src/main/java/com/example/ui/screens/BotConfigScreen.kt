@@ -1128,12 +1128,29 @@ fun BotConfigScreen(
 
                         HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
 
-                        OverlayToggleRow(
-                            label = "Auto-Execute Confirmed Signals",
-                            checked = config.autoTradingEnabled,
-                            testTag = "auto_trading_enabled_switch"
-                        ) { enabled ->
-                            onUpdateConfig { it.copy(autoTradingEnabled = enabled) }
+                        Surface(
+                            color = InfoCyan.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, InfoCyan.copy(alpha = 0.35f)),
+                            shape = TileShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("manual_execution_policy_banner")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "Manual Confirmation Execution Only",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                    color = InfoCyan
+                                )
+                                Text(
+                                    text = "FuturePlus AI never opens, modifies, or closes positions automatically. Every partial exit, break-even, trailing stop, and full exit requires your explicit confirmation.",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                                    color = TextSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -1239,7 +1256,7 @@ fun BotConfigScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "$trackedTradesCount trades • $alertRulesCount alert rules • $triggeredAlertsCount alert events",
+                            text = "$trackedTradesCount tracked positions • $alertRulesCount alert rules • $triggeredAlertsCount alert events",
                             style = MonoCaption.copy(fontSize = 11.sp),
                             color = BinanceGold
                         )

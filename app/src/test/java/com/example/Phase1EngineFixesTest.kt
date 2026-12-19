@@ -5,7 +5,6 @@ import com.example.analysis.MarketDataValidator
 import com.example.analysis.RiskManagementEngine
 import com.example.analysis.RsiDivergenceType
 import com.example.analysis.TechnicalAnalyzer
-import com.example.analysis.TradeTrackingEngine
 import com.example.data.BinanceFuturesApi
 import com.example.data.BinanceVisionMirrorApi
 import com.example.data.ExchangeInfoDto
@@ -413,7 +412,6 @@ class Phase1EngineFixesTest {
 
         assertEquals(SignalDirection.NEUTRAL, analysis.direction)
         assertNull(analysis.tradePlan)
-        assertNull(TradeTrackingEngine.createDraftFromStandard(analysis, null, BotConfig()))
     }
 
     // 5. Bullish RSI divergence (non-overlapping swing pivots)

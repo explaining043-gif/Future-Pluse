@@ -1,9 +1,9 @@
 package com.example.model
 
 /**
- * Isolated domain models for the FuturePlus AI-Guided Profit Management Engine.
- * MODE A (Strict Read-Only Guidance): Never stores or triggers exchange order mutations,
- * and never references or mutates TradeTrackingModels / TrackedTradeRecord.
+ * Unified AI Position Tracking & Profit Management Domain Models.
+ * Supports both Manual Open Positions (tracked locally with live Binance Futures market data)
+ * and Exchange-Synced Positions (Bybit), strictly gated by explicit user confirmation.
  */
 
 enum class ProfitPositionSide(val label: String) {
@@ -14,9 +14,39 @@ enum class ProfitPositionSide(val label: String) {
 }
 
 enum class PositionOriginKind(val label: String) {
+    MANUAL_TRACKED("Manual Position"),
+    FUTUREPLUS_SIGNAL("FuturePlus Signal"),
     FUTUREPLUS_AUTO_MATCHED("FuturePlus Auto-Matched"),
     MANUAL_EXCHANGE("Manual Exchange"),
-    UNKNOWN_EXTERNAL("External Exchange")
+    UNKNOWN_EXTERNAL("External Exchange");
+
+    val isManualLocal: Boolean
+        get() = this == MANUAL_TRACKED || this == FUTUREPLUS_SIGNAL
+}
+
+enum class PositionFilterCategory(val label: String) {
+    OPEN_POSITIONS("Open Positions"),
+    PARTIALLY_CLOSED("Partially Closed"),
+    COMPLETED_POSITIONS("Completed Positions")
+}
+
+enum class ProgressiveExitAction(val label: String) {
+    HOLD_REMAINING_POSITION("Hold Remaining Position"),
+    RECOMMEND_PARTIAL_EXIT("Partial Profit Booking"),
+    RECOMMEND_PROFIT_PROTECTION("Protect Profit"),
+    RECOMMEND_BREAK_EVEN("Move to Break-Even"),
+    RECOMMEND_TRAILING_ADJUSTMENT("Tighten Trailing Stop"),
+    RECOMMEND_CLOSE_REMAINING_POSITION("Close Remaining Position"),
+    WAIT_FOR_RELIABLE_DATA("Wait for Reliable Data")
+}
+
+enum class GivebackAction(val label: String) {
+    HOLD("Hold"),
+    PROTECT_PROFIT("Protect Profit"),
+    PARTIAL_BOOKING("Partial Booking"),
+    MOVE_TO_BREAK_EVEN("Move to Break-Even"),
+    TIGHTEN_TRAILING_STOP("Tighten Trailing Stop"),
+    CLOSE_REMAINING_POSITION("Close Remaining Position")
 }
 
 enum class ProfitLifecycleState(val label: String) {
@@ -90,8 +120,8 @@ enum class ConfirmationActionType(val label: String) {
 
 enum class ProfitConfirmationStatus(val label: String) {
     PENDING("Awaiting User Confirmation"),
-    CONFIRMED_EXECUTING("Submitting to Bybit..."),
-    EXECUTED_VERIFIED("Executed & Verified"),
+    CONFIRMED_EXECUTING("Applying Confirmed Action..."),
+    EXECUTED_VERIFIED("Confirmed & Applied"),
     REJECTED("Rejected by User"),
     EXPIRED("Expired"),
     INVALIDATED_MARKET_CHANGED("Invalidated (Market Changed)"),
@@ -121,7 +151,7 @@ enum class ProfitExitAction(val label: String) {
     REVERSAL_WARNING("REVERSAL WARNING"),
     CONSIDER_EXIT("CONSIDER EXIT"),
     EXIT_RECOMMENDED("EXIT RECOMMENDED"),
-    NO_GUIDANCE_DATA_UNAVAILABLE("NO RELIABLE GUIDANCE")
+    NO_GUIDANCE_DATA_UNAVAILABLE("WAIT FOR RELIABLE DATA")
 }
 
 enum class TargetExecutionStatus(val label: String) {
@@ -133,13 +163,13 @@ enum class TargetExecutionStatus(val label: String) {
 }
 
 enum class ProfitGuidanceAlertType(val label: String) {
-    POSITION_DETECTED("New Position Detected"),
+    POSITION_DETECTED("New Position Tracked"),
     TP_APPROACHING("Profit Target Approaching"),
-    TP_REACHED("Profit Target Reached"),
+    TP_REACHED("Profit Checkpoint Reached"),
     ACTION_CONFIRMATION_REQUIRED("Confirmation Required"),
     RUNNER_CONTINUATION("Profit Runner Active"),
-    EXECUTION_VERIFIED("Exchange Action Verified"),
-    EXECUTION_FAILED("Exchange Action Failed"),
+    EXECUTION_VERIFIED("Action Confirmed"),
+    EXECUTION_FAILED("Action Failed"),
     BREAK_EVEN_SUGGESTED("Break-Even Protection Suggested"),
     TRAILING_TIGHTENED("Trailing Stop Tightened"),
     REVERSAL_WARNING("Reversal Exit Warning"),
@@ -164,7 +194,7 @@ data class ExchangePositionSnapshot(
     val exchangeEnvironmentCode: String,
     val symbol: String,
     val side: ProfitPositionSide,
-    val positionIdx: Int, // 0 = One-Way, 1 = Hedge Buy/Long, 2 = Hedge Sell/Short
+    val positionIdx: Int, // 0 = One-Way / Manual, 1 = Hedge Buy/Long, 2 = Hedge Sell/Short
     val size: Double,
     val avgEntryPrice: Double,
     val markPrice: Double,
@@ -343,6 +373,77 @@ data class AdaptiveRunnerAssessment(
     val rationale: String
 )
 
+data class ProfitGivebackAssessment(
+    val maxAchievedRoiPct: Double,
+    val currentRoiPct: Double,
+    val givebackRoiPct: Double,
+    val givebackRatioPct: Double,
+    val peakUnrealizedPnlUsd: Double,
+    val peakPrice: Double,
+    val peakTimestampMillis: Long,
+    val adaptiveToleranceRoiPct: Double,
+    val adaptiveToleranceRatioPct: Double,
+    val givebackRiskScore: Int, // 0..100
+    val recommendedAction: GivebackAction,
+    val suggestedPartialPct: Double? = null,
+    val isEarlyProfitPhase: Boolean = false,
+    val rationale: String
+)
+
+data class ProfitMilestoneCheckpoint(
+    val roiThresholdPct: Int,
+    val tierLabel: String,
+    val isReached: Boolean,
+    val isCurrentTier: Boolean,
+    val isBooked: Boolean,
+    val isMandatoryExit: Boolean = false,
+    val actionNote: String
+)
+
+data class ProgressiveExitAssessment(
+    val action: ProgressiveExitAction,
+    val activeCheckpointRoiPct: Int?,
+    val checkpointTierLabel: String,
+    val extendedTrendMode: Boolean,
+    val reversalBeforeProfitMilestone: Boolean,
+    val recommendedPartialPct: Double? = null,
+    val recommendedPartialQty: Double? = null,
+    val remainingQtyAfterPartial: Double? = null,
+    val proposedStopLoss: Double? = null,
+    val checkpointKey: String? = null,
+    val duplicateCheckpointBlocked: Boolean = false,
+    val pullbackVsReversalLabel: String,
+    val confidencePct: Int,
+    val rationale: String,
+    val supportingSignals: List<String> = emptyList()
+)
+
+data class GeminiPositionAnalysis(
+    val recommendedAction: String,
+    val confidencePct: Int,
+    val pullbackClassification: String,
+    val summary: String,
+    val riskWarning: String? = null,
+    val shouldWaitForReliableData: Boolean = false,
+    val modelName: String = "",
+    val generatedAtMillis: Long = 0L,
+    val cacheKey: String = ""
+)
+
+data class ManualPositionDraft(
+    val symbol: String,
+    val side: ProfitPositionSide,
+    val entryPrice: Double,
+    val quantity: Double,
+    val leverage: Double,
+    val stopLoss: Double? = null,
+    val takeProfit: Double? = null,
+    val originKind: PositionOriginKind = PositionOriginKind.MANUAL_TRACKED,
+    val matchedSignalId: String? = null,
+    val timeframeCode: String? = null,
+    val note: String? = null
+)
+
 data class PendingConfirmationRecommendation(
     val confirmationId: String,
     val lifecycleId: String,
@@ -372,7 +473,8 @@ data class PendingConfirmationRecommendation(
     val resolutionNote: String? = null,
     val exchangeOrderId: String? = null,
     val verifiedFillQty: Double? = null,
-    val verifiedFillPrice: Double? = null
+    val verifiedFillPrice: Double? = null,
+    val checkpointKey: String? = null
 )
 
 data class ExecutionAuditRecord(
@@ -530,8 +632,34 @@ data class MonitoredPositionState(
     val adaptiveRunnerAssessment: AdaptiveRunnerAssessment? = null,
     val highestObservedRoiPct: Double = 0.0,
     val peakPriceSinceTp1: Double? = null,
-    val instrumentRules: InstrumentTradingRules? = null
-)
+    val instrumentRules: InstrumentTradingRules? = null,
+    // Overhaul unified tracking & progressive exit fields
+    val initialStopLoss: Double? = snapshot.exchangeStopLoss,
+    val peakUnrealizedPnlUsd: Double = metrics.estimatedNetUnrealizedPnlUsd,
+    val peakPrice: Double = peakFavorablePrice,
+    val peakTimestampMillis: Long = openedAtMillis,
+    val givebackAssessment: ProfitGivebackAssessment? = null,
+    val progressiveExitAssessment: ProgressiveExitAssessment? = null,
+    val milestoneCheckpoints: List<ProfitMilestoneCheckpoint> = emptyList(),
+    val bookedCheckpointKeys: List<String> = emptyList(),
+    val extendedTrendMode: Boolean = false,
+    val isManualPosition: Boolean = originKind.isManualLocal,
+    val isPaused: Boolean = false,
+    val geminiAnalysis: GeminiPositionAnalysis? = null,
+    val timeframeCode: String? = null,
+    val note: String? = null
+) {
+    val positionFilterCategory: PositionFilterCategory
+        get() = when {
+            lifecycleState == ProfitLifecycleState.POSITION_CLOSED || snapshot.size <= 0.0 ->
+                PositionFilterCategory.COMPLETED_POSITIONS
+            executedPartialQtyTotal > 0.0 ||
+                lifecycleState == ProfitLifecycleState.POSITION_PARTIALLY_CLOSED ||
+                tp1Completed ->
+                PositionFilterCategory.PARTIALLY_CLOSED
+            else -> PositionFilterCategory.OPEN_POSITIONS
+        }
+}
 
 data class ProfitGuidancePersistedSnapshot(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
@@ -542,10 +670,11 @@ data class ProfitGuidancePersistedSnapshot(
     val lastExchangeSyncMillis: Long = 0L,
     val lastExchangeError: String? = null,
     val pendingConfirmations: List<PendingConfirmationRecommendation> = emptyList(),
-    val executionAudits: List<ExecutionAuditRecord> = emptyList()
+    val executionAudits: List<ExecutionAuditRecord> = emptyList(),
+    val legacyMigrationCompleted: Boolean = false
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 3
     }
 }
 

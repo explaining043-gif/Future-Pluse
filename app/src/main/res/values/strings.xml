@@ -15,8 +15,6 @@
     <string name="channel_signals_desc">Real-time notifications when monitored Binance perpetuals trigger Long, Short, RSI, or Price alerts</string>
     <string name="channel_monitor_name">Live Market Monitor</string>
     <string name="channel_monitor_desc">Ongoing status notification while FuturesPulse monitors Binance perpetuals in real time</string>
-    <string name="channel_trade_tracker_name">Trade Lifecycle Alerts</string>
-    <string name="channel_trade_tracker_desc">Real-time notifications for confirmed entries, approaching TP/SL levels, milestone hits, and feed disconnections</string>
     <string name="channel_fcm_push_name">Cloud Push Alerts</string>
     <string name="channel_fcm_push_desc">Remote Firebase Cloud Messaging alerts for signals, tracked trades, and market updates</string>
     <string name="channel_priority_high_name">Critical Trade &amp; Signal Alerts</string>

@@ -124,9 +124,10 @@ object BreakEvenGuidanceEngine {
         }
         val expectedNetOutcomeUsd = grossOutcomeAtProposed - estFeesAndFundingUsd
 
+        val venueLabel = if (position.originKind.isManualLocal) "Position" else "Exchange"
         val rationale = when {
             alreadyProtected ->
-                "Exchange SL already protects ${tier.label} (${formatNum(netBreakEvenPrice)})."
+                "$venueLabel SL already protects ${tier.label} (${formatNum(netBreakEvenPrice)})."
             onlyEntryPriceProtected && triggered ->
                 "Current SL (${formatNum(currentExSl)}) covers only raw entry — fees/funding would still lose money. Confirm move to Fee-Aware Net BE (${formatNum(proposedSlPrice)})."
             triggered ->
@@ -380,16 +381,21 @@ object AdaptiveTrailingStopAdvisor {
             }
         } else false
 
+        val venueLabel = if (position.originKind.isManualLocal) "Position" else "Bybit"
         val slRiskWarning = when {
             currentExchangeSl == null ->
-                "No Stop Loss detected on Bybit! Confirm placing protective SL."
+                if (position.originKind.isManualLocal) {
+                    "No Stop Loss set on this tracked position! Confirm placing a protective SL."
+                } else {
+                    "No Stop Loss detected on Bybit! Confirm placing protective SL."
+                }
             !isShort && currentExchangeSl >= currentPrice ->
-                "Exchange SL sits above current price; verify order status on Bybit."
+                "Current SL sits above current price; verify stop placement."
             isShort && currentExchangeSl <= currentPrice ->
-                "Exchange SL sits below current price; verify order status on Bybit."
+                "Current SL sits below current price; verify stop placement."
             newSuggestedSl != null && ((!isShort && currentExchangeSl < newSuggestedSl - atr * 0.15) ||
                 (isShort && currentExchangeSl > newSuggestedSl + atr * 0.15)) ->
-                "Exchange SL (${String.format(Locale.US, "%.2f", currentExchangeSl)}) is looser than AI suggested protected level (${String.format(Locale.US, "%.2f", newSuggestedSl)})."
+                "$venueLabel SL (${String.format(Locale.US, "%.2f", currentExchangeSl)}) is looser than AI suggested protected level (${String.format(Locale.US, "%.2f", newSuggestedSl)})."
             else -> null
         }
 
@@ -403,7 +409,7 @@ object AdaptiveTrailingStopAdvisor {
             newSuggestedSl == null ->
                 "Position at ${String.format(Locale.US, "%.2f", metrics.currentRMultiple)}R; keep standard initial stop below structure until >= ${profitLockTriggerR}R or BE trigger."
             shouldTightenExchangeSl ->
-                "Confirm tightening Bybit SL to ${String.format(Locale.US, "%.2f", newSuggestedSl)} via ${selectedMethod.name} ($anchorLabel)."
+                "Confirm tightening $venueLabel SL to ${String.format(Locale.US, "%.2f", newSuggestedSl)} via ${selectedMethod.name} ($anchorLabel)."
             else ->
                 "Protected stop floor remains at ${String.format(Locale.US, "%.2f", newSuggestedSl)} (monotonic invariant preserved)."
         }

@@ -1,24 +1,15 @@
 package com.example
 
 import com.example.analysis.RiskManagementEngine
-import com.example.analysis.TradeTrackingEngine
 import com.example.backtest.BacktestEngine
 import com.example.model.BacktestExitReason
 import com.example.model.BotConfig
 import com.example.model.Candle
-import com.example.model.ContractSpecification
 import com.example.model.HighAccuracyDecision
-import com.example.model.MarketPriceTick
 import com.example.model.MtfProfile
-import com.example.model.OriginalSignalSnapshot
+import com.example.model.ProfitPositionSide
 import com.example.model.Timeframe
-import com.example.model.TrackedTradeRecord
-import com.example.model.TrackingConnectionStatus
-import com.example.model.TradeDirection
-import com.example.model.TradeEntryMethod
-import com.example.model.TradeLifecycleState
-import com.example.model.TradeNotificationPreferences
-import com.example.model.TradePriceSource
+import com.example.profitmanagement.ProfitCalculationEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -383,71 +374,42 @@ class Phase3Step1cBacktestAndCostTest {
         assertEquals(0.0, RiskManagementEngine.adverseFundingPctPerInterval(isShort = false, fundingRate = -0.0003, estimatedFundingCostPct = 0.01), 1e-9)
         assertEquals(0.03, RiskManagementEngine.adverseFundingPctPerInterval(isShort = true, fundingRate = -0.0003, estimatedFundingCostPct = 0.01), 1e-9)
 
-        // 2. Verify TradeTrackingEngine realized exit does NOT double-charge slippage, while unrealized open position includes 1x exit slippage + funding when settled
-        val draftShort = TrackedTradeRecord(
-            tradeId = "short-cost-test",
-            originalSignal = OriginalSignalSnapshot(
-                signalId = "sig-1",
-                symbol = "BTCUSDT",
-                direction = TradeDirection.SHORT,
-                signalEntryPrice = 50_000.0,
-                stopLoss = 51_000.0,
-                tp1 = 48_500.0,
-                tp2 = 47_500.0,
-                tp3 = 46_500.0,
-                suggestedLeverage = 10,
-                suggestedQuantity = 1.0,
-                confidencePct = 85,
-                confluenceScore = 88,
-                timeframeCode = "15m",
-                signalGeneratedAtMillis = utcBoundary - 60_000L,
-                sourceModeLabel = "High Accuracy Mode"
-            ),
-            entryMethod = TradeEntryMethod.METHOD_B_ACTUAL_ENTRY,
-            actualEntryPrice = 50_000.0,
-            initialQuantity = 1.0,
-            remainingQuantity = 1.0,
-            leverage = 10,
-            stopLoss = 51_000.0,
-            tp1 = 48_500.0,
-            tp2 = 47_500.0,
-            tp3 = 46_500.0,
-            takerFeeRatePct = 0.05,
-            slippagePct = 0.10, // huge slippage to verify no double-charge on realized fill!
-            estimatedFundingCostPct = 0.02,
-            entryFundingRate = -0.0002, // adverse for SHORT
-            contractSpec = ContractSpecification(0.1, 0.001, 0.001, 1.0),
-            lifecycleState = TradeLifecycleState.ACTIVE,
-            createdAtMillis = utcBoundary - 60_000L,
-            confirmedAtMillis = utcBoundary - 60_000L
-        )
-
-        // Crosses 1 funding boundary -> unrealized estimate at 49_000 includes entryFee + exitFee + 1x exitSlippage + 1x adverseFunding
+        // 2. Verify ProfitCalculationEngine unrealized position includes 1x exit slippage + funding, while realized exit uses 1x exit slippage without double-charging
         val tickTime = utcBoundary + 60_000L
-        val withTick = TradeTrackingEngine.evaluatePriceUpdate(
-            draftShort,
-            MarketPriceTick("BTCUSDT", lastPrice = 49_000.0, markPrice = 49_000.0, timestampMillis = tickTime, source = TrackingConnectionStatus.CONNECTED_WS),
-            TradeNotificationPreferences(),
-            nowMillis = tickTime
-        ).updatedTrade
-
-        val metrics = TradeTrackingEngine.calculateMetrics(withTick, nowMillis = tickTime, preferredSource = TradePriceSource.LAST_PRICE)
-        val expectedEstFriction = (50_000.0 * 0.0005) + (49_000.0 * 0.0005) + (49_000.0 * 0.0010) + (((50_000.0 + 49_000.0) * 0.5) * 0.0002)
-        assertEquals(expectedEstFriction, metrics.estimatedFrictionUsd, 1e-6)
-        assertEquals(1_000.0 - expectedEstFriction, metrics.estimatedNetUnrealizedPnlUsd, 1e-6)
-
-        // Confirmed partial/manual exit at realized price 49_000 must NOT subtract exit slippage again
-        val partialOut = TradeTrackingEngine.confirmPartialExit(
-            trade = withTick,
-            exitedQty = 1.0,
-            exitPrice = 49_000.0,
-            priceSource = TradePriceSource.LAST_PRICE,
-            milestoneLabel = "Close",
-            nowMillis = tickTime
-        ).updatedTrade
-        val expectedRealizedCost = (50_000.0 * 0.0005) + (49_000.0 * 0.0005) + (((50_000.0 + 49_000.0) * 0.5) * 0.0002)
-        assertEquals(1_000.0 - expectedRealizedCost, partialOut.confirmedRealizedPnlUsd, 1e-6)
-        assertFalse(abs(partialOut.confirmedRealizedPnlUsd - metrics.estimatedNetUnrealizedPnlUsd) < 1.0) // differs by exit slippage ($49)
+        val metrics = ProfitCalculationEngine.calculate(
+            side = ProfitPositionSide.SHORT,
+            currentQuantity = 1.0,
+            initialQuantity = 1.0,
+            weightedEntryPrice = 50_000.0,
+            referencePrice = 49_000.0,
+            leverage = 10.0,
+            initialRiskPerUnit = 1_000.0,
+            accumulatedRealizedPnlUsd = 0.0,
+            openedAtMillis = utcBoundary - 60_000L,
+            nowMillis = tickTime,
+            takerFeeRatePct = 0.05,
+            slippagePct = 0.10,
+            fundingRatePer8hPct = 0.02
+        )
+        assertTrue(metrics.estimatedExitSlippageUsd > 40.0)
+        assertTrue(metrics.estimatedNetUnrealizedPnlUsd < 1_000.0)
+        val realizedNoSlip = ProfitCalculationEngine.calculateRealizedSliceNetPnl(
+            side = ProfitPositionSide.SHORT,
+            closedQty = 1.0,
+            avgEntryPrice = 50_000.0,
+            exitReferencePrice = 49_000.0,
+            takerFeeRatePct = 0.05,
+            slippagePct = 0.0
+        )
+        val realizedWithSlip = ProfitCalculationEngine.calculateRealizedSliceNetPnl(
+            side = ProfitPositionSide.SHORT,
+            closedQty = 1.0,
+            avgEntryPrice = 50_000.0,
+            exitReferencePrice = 49_000.0,
+            takerFeeRatePct = 0.05,
+            slippagePct = 0.10
+        )
+        assertEquals(49.0, realizedNoSlip - realizedWithSlip, 1e-6)
 
         // 3. Verify BacktestEngine applies unified fees, slippage, and directional funding consistently
         val now = 1_700_038_400_000L

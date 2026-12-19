@@ -200,6 +200,7 @@ class AutonomousCloudSyncTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = BotPreferencesStore(context)
         store.clearTriggeredAlerts()
+        com.example.data.ProfitGuidanceStore(context).saveSnapshot(com.example.model.ProfitGuidancePersistedSnapshot())
 
         val signals = (1..155).map { idx -> sampleCloudSignal(idx = idx, symbol = if (idx % 2 == 0) "BTCUSDT" else "ETHUSDT") }
         val health = CloudScannerHealthSummaryDto(
@@ -243,8 +244,8 @@ class AutonomousCloudSyncTest {
         assertNotNull(savedCursor)
         assertEquals("sig-155", savedCursor?.lastSignalId)
 
-        val trades = com.example.data.TrackedTradesStore(context).tradesFlow.first()
-        assertTrue(trades.isEmpty())
+        val positions = com.example.data.ProfitGuidanceStore(context).getSnapshot().activePositions
+        assertTrue(positions.isEmpty())
 
         val liveHealth = repo.fetchHealthSummary()
         assertEquals("RUNNING", liveHealth?.healthStatus)

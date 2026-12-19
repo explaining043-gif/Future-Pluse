@@ -81,7 +81,12 @@ import {
     evaluateAdaptiveTp1Parity,
     evaluateAdaptiveRunnerParity,
     classifyBreakEvenTierParity,
-    computeExitDecisionConfidenceParity
+    computeExitDecisionConfidenceParity,
+    GivebackActionTs,
+    ProgressiveExitActionTs,
+    ROI_MILESTONE_CHECKPOINTS,
+    calculateProfitGivebackParity,
+    evaluateProgressiveExitParity
 } from "../supabase/functions/_shared/profitManagement.ts";
 
 
@@ -2274,6 +2279,146 @@ assert(
         snapOutHist.snapshot!.historicalEvidence !== null &&
         snapOutBase.snapshot!.historicalEvidence?.reliability !== snapOutHist.snapshot!.historicalEvidence?.reliability,
     "GeminiCache 21.2b: Feature hash explicitly incorporates historicalEvidence version & reliability to prevent stale AI cache reuse"
+);
+
+// ==========================================
+// 22. PROFIT GIVEBACK PREVENTION & PROGRESSIVE EXIT PARITY TESTS
+// ==========================================
+console.log("\n--- Running Section 22: Profit Giveback & Progressive Exit Parity Tests ---");
+
+// 22.1 ROI milestones support 20..300+ and ExtendedTrendMode activates at >= 300% without forcing close in strong trend
+const gbStrong340 = calculateProfitGivebackParity({
+    maxAchievedRoiPct: 350,
+    currentRoiPct: 340,
+    trendStrengthScore: 86,
+    emaAligned: true,
+    adx14: 34,
+    atrPct: 1.4,
+    leverage: 10,
+    reversalTier: PmRevTier.NORMAL_PULLBACK,
+    reversalRiskScore: 14,
+    alreadyProtectedAtBreakEven: true,
+    breakEvenEligible: true,
+    shouldTightenTrailing: false,
+    hasExchangeSl: true,
+    matureOrExhaustedStage: false
+});
+const peStrong340 = evaluateProgressiveExitParity({
+    isDataReliable: true,
+    maxAchievedRoiPct: 350,
+    currentRoiPct: 340,
+    trendStrengthScore: 86,
+    emaAligned: true,
+    adx14: 34,
+    reversalTier: PmRevTier.NORMAL_PULLBACK,
+    reversalRiskScore: 14,
+    givebackAction: gbStrong340.recommendedAction,
+    breakEvenTriggered: false,
+    shouldTightenTrailing: false,
+    bookedCheckpointKeys: []
+});
+assert(
+    ROI_MILESTONE_CHECKPOINTS.join(",") === "20,30,50,100,150,200,300" &&
+        gbStrong340.recommendedAction === GivebackActionTs.HOLD &&
+        peStrong340.extendedTrendMode === true &&
+        peStrong340.activeCheckpointRoiPct === 300 &&
+        peStrong340.action === ProgressiveExitActionTs.HOLD_REMAINING_POSITION,
+    "PositionMgmt 22.1: ExtendedTrendMode activates at >=300% ROI and holds strong trend without mandatory exit"
+);
+
+// 22.2 Giveback exceeded during normal pullback NEVER triggers full CLOSE_REMAINING_POSITION
+const gbPullbackDrop = calculateProfitGivebackParity({
+    maxAchievedRoiPct: 140,
+    currentRoiPct: 70, // 50% giveback
+    trendStrengthScore: 62,
+    emaAligned: false,
+    adx14: 21,
+    atrPct: 1.0,
+    leverage: 10,
+    reversalTier: PmRevTier.NORMAL_PULLBACK,
+    reversalRiskScore: 25,
+    alreadyProtectedAtBreakEven: true,
+    breakEvenEligible: true,
+    shouldTightenTrailing: true,
+    hasExchangeSl: true
+});
+const pePullbackDrop = evaluateProgressiveExitParity({
+    isDataReliable: true,
+    maxAchievedRoiPct: 140,
+    currentRoiPct: 70,
+    trendStrengthScore: 62,
+    emaAligned: false,
+    adx14: 21,
+    reversalTier: PmRevTier.NORMAL_PULLBACK,
+    reversalRiskScore: 25,
+    givebackAction: gbPullbackDrop.recommendedAction,
+    breakEvenTriggered: false,
+    shouldTightenTrailing: true,
+    bookedCheckpointKeys: []
+});
+assert(
+    gbPullbackDrop.givebackRoiPct === 70 &&
+        gbPullbackDrop.recommendedAction === GivebackActionTs.PARTIAL_BOOKING &&
+        pePullbackDrop.action === ProgressiveExitActionTs.RECOMMEND_PARTIAL_EXIT &&
+        pePullbackDrop.action !== ProgressiveExitActionTs.RECOMMEND_CLOSE_REMAINING_POSITION,
+    "PositionMgmt 22.2: Large profit giveback without confirmed reversal escalates to partial booking, never full close"
+);
+
+// 22.3 Pre-milestone (<20% ROI) confirmed structural reversal triggers immediate close recommendation
+const pePreMilestoneRev = evaluateProgressiveExitParity({
+    isDataReliable: true,
+    maxAchievedRoiPct: 14,
+    currentRoiPct: 6,
+    trendStrengthScore: 42,
+    emaAligned: false,
+    adx14: 22,
+    reversalTier: PmRevTier.REVERSAL_CONFIRMED,
+    reversalRiskScore: 76,
+    givebackAction: GivebackActionTs.CLOSE_REMAINING_POSITION,
+    breakEvenTriggered: false,
+    shouldTightenTrailing: false,
+    bookedCheckpointKeys: []
+});
+assert(
+    pePreMilestoneRev.action === ProgressiveExitActionTs.RECOMMEND_CLOSE_REMAINING_POSITION &&
+        pePreMilestoneRev.reversalBeforeProfitMilestone === true,
+    "PositionMgmt 22.3: Pre-milestone confirmed structural reversal triggers RECOMMEND_CLOSE_REMAINING_POSITION"
+);
+
+// 22.4 Duplicate checkpoint suppression & unreliable data guard
+const peDupSuppressed = evaluateProgressiveExitParity({
+    isDataReliable: true,
+    maxAchievedRoiPct: 140,
+    currentRoiPct: 70,
+    trendStrengthScore: 62,
+    emaAligned: false,
+    adx14: 21,
+    reversalTier: PmRevTier.NORMAL_PULLBACK,
+    reversalRiskScore: 25,
+    givebackAction: GivebackActionTs.PARTIAL_BOOKING,
+    breakEvenTriggered: false,
+    shouldTightenTrailing: true,
+    bookedCheckpointKeys: ["CHECKPOINT_100"]
+});
+const peStaleData = evaluateProgressiveExitParity({
+    isDataReliable: false,
+    maxAchievedRoiPct: 140,
+    currentRoiPct: 70,
+    trendStrengthScore: 62,
+    emaAligned: false,
+    adx14: 21,
+    reversalTier: PmRevTier.REVERSAL_CONFIRMED,
+    reversalRiskScore: 85,
+    givebackAction: GivebackActionTs.CLOSE_REMAINING_POSITION,
+    breakEvenTriggered: false,
+    shouldTightenTrailing: false,
+    bookedCheckpointKeys: []
+});
+assert(
+    peDupSuppressed.duplicateCheckpointBlocked === true &&
+        peDupSuppressed.action === ProgressiveExitActionTs.RECOMMEND_TRAILING_ADJUSTMENT &&
+        peStaleData.action === ProgressiveExitActionTs.WAIT_FOR_RELIABLE_DATA,
+    "PositionMgmt 22.4: Suppresses duplicate checkpoint partials and returns WAIT_FOR_RELIABLE_DATA when feed is unreliable"
 );
 
 console.log(`\n=== FINAL PARITY TEST SUMMARY: ${passed} PASSED, ${failed} FAILED ===`);

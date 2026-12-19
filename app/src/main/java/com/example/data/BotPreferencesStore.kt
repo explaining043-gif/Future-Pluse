@@ -19,6 +19,7 @@ import com.example.model.PendingOutboxAck
 import com.example.model.ScannerUniverse
 import com.example.model.SignalAlertRule
 import com.example.model.Timeframe
+import com.example.model.TradeNotificationPreferences
 import com.example.model.TriggeredAlertEvent
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -45,6 +46,7 @@ class BotPreferencesStore(private val context: Context) {
     private val cloudSignalsAdapter = moshi.adapter<List<CloudTradingSignalDto>>(cloudSignalsListType)
 
     private val cloudHealthAdapter = moshi.adapter(CloudScannerHealthSummaryDto::class.java)
+    private val tradeNotifPrefsAdapter = moshi.adapter(TradeNotificationPreferences::class.java)
 
     private val pendingAcksListType = Types.newParameterizedType(List::class.java, PendingOutboxAck::class.java)
     private val pendingAcksAdapter = moshi.adapter<List<PendingOutboxAck>>(pendingAcksListType)
@@ -120,6 +122,7 @@ class BotPreferencesStore(private val context: Context) {
         val PENDING_OUTBOX_ACKS_JSON = stringPreferencesKey("pending_outbox_acks_json")
         val NOTIFIED_SIGNAL_IDS_JSON = stringPreferencesKey("notified_signal_ids_json")
         val NOTIFIED_EVENT_KEYS_JSON = stringPreferencesKey("notified_event_keys_json")
+        val TRADE_NOTIF_PREFS_JSON = stringPreferencesKey("trade_notif_prefs_json")
         val EXCHANGE_TYPE = stringPreferencesKey("exchange_type")
         val EXCHANGE_API_KEY = stringPreferencesKey("exchange_api_key")
         val EXCHANGE_API_SECRET = stringPreferencesKey("exchange_api_secret")
@@ -169,6 +172,12 @@ class BotPreferencesStore(private val context: Context) {
         val raw = prefs[Keys.CLOUD_HEALTH_CACHE_JSON]
         if (raw.isNullOrBlank()) null
         else runCatching { cloudHealthAdapter.fromJson(raw) }.getOrNull()
+    }
+
+    val tradeNotificationPrefsFlow: Flow<TradeNotificationPreferences> = context.botDataStore.data.map { prefs ->
+        val raw = prefs[Keys.TRADE_NOTIF_PREFS_JSON]
+        if (raw.isNullOrBlank()) TradeNotificationPreferences()
+        else runCatching { tradeNotifPrefsAdapter.fromJson(raw) }.getOrNull() ?: TradeNotificationPreferences()
     }
 
     private fun parseConfig(prefs: Preferences): BotConfig {
@@ -242,7 +251,7 @@ class BotPreferencesStore(private val context: Context) {
             exchangeType = exType,
             exchangeApiKey = activeApiKey,
             exchangeApiSecret = activeApiSecret,
-            autoTradingEnabled = prefs[Keys.AUTO_TRADING_ENABLED] ?: true,
+            autoTradingEnabled = false,
             autoTradingTestnet = prefs[Keys.AUTO_TRADING_TESTNET] ?: true
         )
     }
@@ -590,6 +599,27 @@ class BotPreferencesStore(private val context: Context) {
     suspend fun getTriggeredAlertsSnapshot(): List<TriggeredAlertEvent> = triggeredAlertsFlow.first()
 
     suspend fun getCooldownsSnapshot(): Map<String, Long> = cooldownsFlow.first()
+
+    suspend fun getTradeNotificationPreferencesSnapshot(): TradeNotificationPreferences =
+        tradeNotificationPrefsFlow.first()
+
+    suspend fun updateTradeNotificationPreferences(
+        transform: (TradeNotificationPreferences) -> TradeNotificationPreferences
+    ) {
+        context.botDataStore.edit { prefs ->
+            val raw = prefs[Keys.TRADE_NOTIF_PREFS_JSON]
+            val current = if (raw.isNullOrBlank()) TradeNotificationPreferences()
+            else runCatching { tradeNotifPrefsAdapter.fromJson(raw) }.getOrNull() ?: TradeNotificationPreferences()
+            val updated = transform(current)
+            prefs[Keys.TRADE_NOTIF_PREFS_JSON] = tradeNotifPrefsAdapter.toJson(updated)
+        }
+    }
+
+    suspend fun restoreTradeNotificationPreferences(updated: TradeNotificationPreferences) {
+        context.botDataStore.edit { prefs ->
+            prefs[Keys.TRADE_NOTIF_PREFS_JSON] = tradeNotifPrefsAdapter.toJson(updated)
+        }
+    }
 
     suspend fun restoreSnapshot(
         config: BotConfig,

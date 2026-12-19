@@ -30,11 +30,8 @@ import com.example.R
 import com.example.model.CloudTradingSignalDto
 import com.example.model.NotificationEventPriority
 import com.example.model.SignalDirection
-import com.example.model.TradeAlertType
-import com.example.model.TradeDirection
-import com.example.model.TradeNotificationEvent
 import com.example.model.TriggeredAlertEvent
-import com.example.model.VerifiedFinalTradeSummary
+import com.example.profitmanagement.TradeGuidanceNotificationManager
 import com.example.ui.components.formatPrice
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -60,7 +57,6 @@ object SignalNotificationHelper {
     // Channels: Preserve legacy IDs + Priority-separated Channels (Phase 8)
     const val CHANNEL_SIGNALS_ID = "futures_trading_signals"
     const val CHANNEL_MONITOR_ID = "futures_live_monitor"
-    const val CHANNEL_TRADE_TRACKER_ID = "futures_trade_tracker"
     const val CHANNEL_FCM_PUSH_ID = "futures_fcm_push"
     const val CHANNEL_PRIORITY_HIGH = "futures_priority_high"
     const val CHANNEL_PRIORITY_MEDIUM = "futures_priority_medium"
@@ -229,28 +225,11 @@ object SignalNotificationHelper {
     fun resolveToneForSignal(event: TriggeredAlertEvent): NotificationTone =
         resolveToneForDirection(resolveSignalDirection(event.directionName))
 
-    fun resolveToneForTradeEvent(event: TradeNotificationEvent): NotificationTone = when (event.alertType) {
-        TradeAlertType.CONNECTION_LOST,
-        TradeAlertType.TRACKING_RESTORED,
-        TradeAlertType.CLOUD_SCANNER_STATUS -> NotificationTone.NEUTRAL
-        TradeAlertType.REVERSAL_WARNING -> when (event.direction) {
-            TradeDirection.LONG -> NotificationTone.BEARISH
-            TradeDirection.SHORT -> NotificationTone.BULLISH
-        }
-        else -> when (event.direction) {
-            TradeDirection.LONG -> NotificationTone.BULLISH
-            TradeDirection.SHORT -> NotificationTone.BEARISH
-        }
-    }
-
     fun resolveToneForFcm(payload: FcmPushPayload): NotificationTone =
         resolveToneForDirection(resolveSignalDirection(payload.directionName))
 
     fun resolveAccentColorForSignal(event: TriggeredAlertEvent): Int =
         resolveToneForSignal(event).colorInt
-
-    fun resolveAccentColorForTradeEvent(event: TradeNotificationEvent): Int =
-        resolveToneForTradeEvent(event).colorInt
 
     fun resolveAccentColorForFcm(payload: FcmPushPayload): Int =
         resolveToneForFcm(payload).colorInt
@@ -374,16 +353,6 @@ object SignalNotificationHelper {
                     setShowBadge(false)
                 },
                 NotificationChannel(
-                    CHANNEL_TRADE_TRACKER_ID,
-                    context.getString(R.string.channel_trade_tracker_name),
-                    NotificationManager.IMPORTANCE_HIGH
-                ).apply {
-                    description = context.getString(R.string.channel_trade_tracker_desc)
-                    enableVibration(true)
-                    enableLights(true)
-                    lightColor = COLOR_FUTUREPLUS_BLUE
-                },
-                NotificationChannel(
                     CHANNEL_FCM_PUSH_ID,
                     context.getString(R.string.channel_fcm_push_name),
                     NotificationManager.IMPORTANCE_HIGH
@@ -421,6 +390,8 @@ object SignalNotificationHelper {
                 }
             )
             manager.createNotificationChannels(channels)
+            // Remove legacy Trading Tracker channel if it existed from earlier installs
+            runCatching { manager.deleteNotificationChannel("futures_trade_tracker") }
         }
     }
 
@@ -489,7 +460,7 @@ object SignalNotificationHelper {
         }
 
         val channelId = when {
-            rawChannelOrType == CHANNEL_TRADE_TRACKER_ID.uppercase() ||
+            rawChannelOrType == TradeGuidanceNotificationManager.CHANNEL_PROFIT_GUIDANCE_ID.uppercase() ||
                 tradeId != null ||
                 rawChannelOrType.contains("TP1") ||
                 rawChannelOrType.contains("TP2") ||
@@ -497,8 +468,8 @@ object SignalNotificationHelper {
                 rawChannelOrType.contains("STOP_LOSS") ||
                 rawChannelOrType.contains("BREAK_EVEN") ||
                 rawChannelOrType.contains("TRAILING") ||
-                rawChannelOrType.contains("TRADE_ENTRY") ||
-                rawChannelOrType.contains("TRADE") -> CHANNEL_TRADE_TRACKER_ID
+                rawChannelOrType.contains("POSITION") ||
+                rawChannelOrType.contains("PROFIT") -> TradeGuidanceNotificationManager.CHANNEL_PROFIT_GUIDANCE_ID
             rawChannelOrType == CHANNEL_SIGNALS_ID.uppercase() ||
                 rawChannelOrType.contains("SIGNAL") ||
                 rawChannelOrType.contains("REVERSAL") ||
@@ -878,156 +849,6 @@ object SignalNotificationHelper {
             .setContentIntent(pendingIntent)
         createAppLogoLargeIcon(context)?.let { builder.setLargeIcon(it) }
         return notifySafely(context, 880200, builder.build())
-    }
-
-    fun postTradeAlert(
-        context: Context,
-        event: TradeNotificationEvent
-    ): Boolean {
-        if (!areNotificationsAllowed(context)) return false
-        event.finalSummary?.let { summary ->
-            return postVerifiedFinalTradeSummary(context, summary)
-        }
-
-        val dedupeKey = computeDedupeKey(
-            entityId = event.tradeId,
-            eventType = event.alertType.name,
-            eventVersion = event.eventVersion
-        )
-        if (!shouldPostDeduplicated(dedupeKey)) {
-            Log.d(TAG, "Deduplicated duplicate trade alert key=$dedupeKey")
-            return false
-        }
-        ensureChannels(context)
-
-        val tapIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_NAVIGATE_SYMBOL, event.symbol)
-            putExtra(EXTRA_NAVIGATE_TIMEFRAME, event.timeframeCode)
-            putExtra(EXTRA_NAVIGATE_TRADE_ID, event.tradeId)
-            putExtra(EXTRA_POSITION_ID, event.tradeId)
-            putExtra(EXTRA_SIDE, event.direction.name)
-            putExtra(EXTRA_ENTRY_PRICE, event.triggerPrice)
-            putExtra(EXTRA_STOP_LOSS, event.stopLoss)
-            putExtra(EXTRA_TP1, event.tp1)
-            putExtra(EXTRA_EVENT_TYPE, event.alertType.name)
-            putExtra(EXTRA_EVENT_VERSION, event.eventVersion)
-            putExtra(EXTRA_MARKET_CATEGORY, "Futures Perpetual")
-            putExtra(EXTRA_NAVIGATE_TAB, "TRADES")
-        }
-        val uniqueKey = "${event.tradeId}_${event.symbol}_${event.direction.name}_${event.timeframeCode}_${event.alertType.name}"
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            uniqueKey.hashCode(),
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val tone = resolveToneForTradeEvent(event)
-        val badgeLabel = when {
-            event.alertType == TradeAlertType.CONNECTION_LOST -> "FEED LOST"
-            event.alertType == TradeAlertType.TRACKING_RESTORED -> "RESTORED"
-            event.alertType == TradeAlertType.CLOUD_SCANNER_STATUS -> "SCANNER"
-            event.direction == TradeDirection.LONG -> "LONG"
-            else -> "SHORT"
-        }
-        val metricLeft = if (event.triggerPrice > 0.0) "Price ${formatPrice(event.triggerPrice)}" else null
-        val metricCenter = if (event.stopLoss > 0.0) "SL ${formatPrice(event.stopLoss)}" else null
-        val metricRight = if (event.tp1 > 0.0) "TP1 ${formatPrice(event.tp1)}" else null
-        val footer = buildList {
-            event.priceSource?.let { add("Source: ${it.label}") }
-            if (event.isEstimatedPnl) add("Tracking Only (Estimated)")
-        }.joinToString(" • ").takeIf { it.isNotBlank() }
-
-        val targetChannel = resolveChannelForPriority(event.priority, CHANNEL_TRADE_TRACKER_ID)
-        val notification = buildBrandedTradeNotification(
-            context = context,
-            channelId = targetChannel,
-            priority = event.priority,
-            category = NotificationCompat.CATEGORY_ALARM,
-            symbol = event.symbol,
-            explicitCoinUrl = null,
-            tone = tone,
-            title = event.title,
-            subtitle = "Bybit Linear • ${event.timeframeCode.uppercase(Locale.US)} • ${event.alertType.label}",
-            body = event.message,
-            badgeLabel = badgeLabel,
-            statusBadge = event.alertType.label.uppercase(Locale.US).take(18),
-            metricLeft = metricLeft,
-            metricCenter = metricCenter,
-            metricRight = metricRight,
-            footer = footer,
-            groupKey = "futureplus_trade_${event.tradeId}",
-            pendingIntent = pendingIntent
-        )
-
-        val notifId = deterministicNotificationId(uniqueKey, targetChannel)
-        return notifySafely(context, notifId, notification)
-    }
-
-    /**
-     * Posts a Verified Final Trade Summary ONLY after verified closed/zero-remaining quantity state.
-     * Never misreports unrealized estimates as realized PnL.
-     */
-    fun postVerifiedFinalTradeSummary(
-        context: Context,
-        summary: VerifiedFinalTradeSummary
-    ): Boolean {
-        if (!areNotificationsAllowed(context)) return false
-        val dedupeKey = computeDedupeKey(summary.tradeId, TradeAlertType.FINAL_TRADE_SUMMARY.name, 1)
-        if (!shouldPostDeduplicated(dedupeKey)) {
-            return false
-        }
-        ensureChannels(context)
-
-        val tapIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_NAVIGATE_SYMBOL, summary.symbol)
-            putExtra(EXTRA_NAVIGATE_TIMEFRAME, summary.timeframeCode)
-            putExtra(EXTRA_NAVIGATE_TRADE_ID, summary.tradeId)
-            summary.signalId?.let { putExtra(EXTRA_NAVIGATE_SIGNAL_ID, it) }
-            putExtra(EXTRA_SIDE, summary.direction.name)
-            putExtra(EXTRA_EVENT_TYPE, TradeAlertType.FINAL_TRADE_SUMMARY.name)
-            putExtra(EXTRA_NAVIGATE_TAB, "TRADES")
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            ("summary_${summary.tradeId}").hashCode(),
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val tone = if (summary.direction == TradeDirection.LONG) NotificationTone.BULLISH else NotificationTone.BEARISH
-        val netText = formatSignedUsd(summary.netRealizedPnlUsd)
-        val roiText = formatSignedPct(summary.roiPct)
-        val durationText = formatDuration(summary.durationMillis)
-        val title = "${summary.symbol} Closed • Net $netText ($roiText)"
-        val body = "Entry ${formatPrice(summary.entryPrice)} → Avg Exit ${formatPrice(summary.averageExitPrice)} • Exit: ${summary.exitReason}"
-        val footer = "Gross ${formatSignedUsd(summary.grossPnlUsd)} • Fees -${formatUsd(abs(summary.feesUsd))} • Funding ${formatSignedUsd(-summary.fundingUsd)} • ${summary.finalStatus}"
-
-        val notification = buildBrandedTradeNotification(
-            context = context,
-            channelId = CHANNEL_TRADE_TRACKER_ID,
-            priority = NotificationEventPriority.HIGH,
-            category = NotificationCompat.CATEGORY_STATUS,
-            symbol = summary.symbol,
-            explicitCoinUrl = null,
-            tone = tone,
-            title = title,
-            subtitle = "${if (summary.isExchangeVerified) "Bybit Verified Close" else "Closed Summary"} • ${summary.leverage}x • ${summary.timeframeCode.uppercase(Locale.US)}",
-            body = body,
-            badgeLabel = summary.direction.label,
-            statusBadge = summary.finalStatus,
-            metricLeft = "Net $netText",
-            metricCenter = "ROI $roiText",
-            metricRight = durationText,
-            footer = footer,
-            groupKey = "futureplus_trade_${summary.tradeId}",
-            pendingIntent = pendingIntent
-        )
-
-        val notifId = deterministicNotificationId(summary.tradeId, TradeAlertType.FINAL_TRADE_SUMMARY.name)
-        return notifySafely(context, notifId, notification)
     }
 
     internal fun buildBrandedTradeNotification(

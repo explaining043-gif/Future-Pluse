@@ -7,10 +7,13 @@ import com.example.model.AlertPreferences
 import com.example.model.BotConfig
 import com.example.model.PersistedReversalSnapshot
 import com.example.model.PersistedSignalStabilitySnapshot
+import com.example.model.ProfitGuidancePersistedSnapshot
 import com.example.model.SignalAlertRule
-import com.example.model.TrackedTradeRecord
 import com.example.model.TradeNotificationPreferences
 import com.example.model.TriggeredAlertEvent
+import com.example.profitmanagement.LegacyTrackedTradeDto
+import com.example.profitmanagement.LegacyTradeMigration
+import com.squareup.moshi.Json
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +25,9 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Exports and restores all local user data that is NOT synchronized to Supabase:
- * - Tracked trades, trade history, TP/SL milestones, partial exits, and management states
+ * Exports and restores all local user data:
+ * - Unified AI Position Tracking & Profit Guidance snapshot (manual + exchange history, audits, checkpoints)
+ * - Optional legacy `trackedTrades` field for backward-compatible import/migration of older backups
  * - Trade notification preferences
  * - Bot configuration, watchlist, MTF stack, and Smart Risk settings
  * - Alert preferences, custom alert rules, triggered alert history, and cooldowns
@@ -37,7 +41,9 @@ data class FuturesLocalBackupPayload(
     val exportedAtMillis: Long = System.currentTimeMillis(),
     val appId: String = BuildConfig.APPLICATION_ID,
     val appVersion: String = BuildConfig.VERSION_NAME,
-    val trackedTrades: List<TrackedTradeRecord> = emptyList(),
+    val profitGuidanceSnapshot: ProfitGuidancePersistedSnapshot = ProfitGuidancePersistedSnapshot(),
+    @Json(name = "trackedTrades")
+    val legacyTrackedTrades: List<LegacyTrackedTradeDto> = emptyList(),
     val tradeNotificationPreferences: TradeNotificationPreferences = TradeNotificationPreferences(),
     val botConfig: BotConfig = BotConfig(),
     val alertPreferences: AlertPreferences = AlertPreferences(),
@@ -48,7 +54,7 @@ data class FuturesLocalBackupPayload(
     val signalStabilitySnapshot: PersistedSignalStabilitySnapshot = PersistedSignalStabilitySnapshot()
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }
 
@@ -65,22 +71,22 @@ data class BackupRestoreResult(
     fun summaryMessage(): String {
         if (!success) return errorMessage ?: "Failed to restore backup."
         val suffix = if (droppedInvalidItems > 0) " ($droppedInvalidItems invalid entries skipped)" else ""
-        return "Restored $restoredTradesCount trades, $restoredRulesCount alert rules, $restoredTriggeredAlertsCount alerts, and bot settings$suffix."
+        return "Restored $restoredTradesCount positions, $restoredRulesCount alert rules, $restoredTriggeredAlertsCount alerts, and bot settings$suffix."
     }
 }
 
 class LocalDataBackupManager(
     private val context: Context,
     private val prefsStore: BotPreferencesStore = BotPreferencesStore(context.applicationContext),
-    private val tradesStore: TrackedTradesStore = TrackedTradesStore(context.applicationContext),
+    private val profitStore: ProfitGuidanceStore = ProfitGuidanceStore(context.applicationContext),
     private val reversalStore: ReversalStateStore = ReversalStateStore(context.applicationContext),
     private val stabilityStore: SignalStabilityStore = SignalStabilityStore(context.applicationContext),
     private val onStateRestored: (suspend () -> Unit)? = null
 ) {
 
     suspend fun exportBackupSnapshot(nowMillis: Long = System.currentTimeMillis()): FuturesLocalBackupPayload {
-        val trades = tradesStore.getTradesSnapshot()
-        val tradeNotifPrefs = tradesStore.getNotificationPreferencesSnapshot()
+        val profitSnapshot = profitStore.getSnapshot()
+        val tradeNotifPrefs = prefsStore.getTradeNotificationPreferencesSnapshot()
         val config = prefsStore.getConfigSnapshot()
         val alertPrefs = prefsStore.getAlertPreferencesSnapshot()
         val alertRules = prefsStore.getAlertRulesSnapshot()
@@ -94,7 +100,8 @@ class LocalDataBackupManager(
             exportedAtMillis = nowMillis,
             appId = BuildConfig.APPLICATION_ID,
             appVersion = BuildConfig.VERSION_NAME,
-            trackedTrades = trades,
+            profitGuidanceSnapshot = profitSnapshot,
+            legacyTrackedTrades = emptyList(),
             tradeNotificationPreferences = tradeNotifPrefs,
             botConfig = config,
             alertPreferences = alertPrefs,
@@ -122,7 +129,7 @@ class LocalDataBackupManager(
                     stream.write(json.toByteArray(Charsets.UTF_8))
                     stream.flush()
                 }
-                payload.trackedTrades.size
+                payload.profitGuidanceSnapshot.activePositions.size + payload.profitGuidanceSnapshot.closedPositions.size
             }
         }
 
@@ -152,10 +159,14 @@ class LocalDataBackupManager(
                 errorMessage = validation.errorMessage ?: "Invalid backup file."
             )
 
-        tradesStore.restoreSnapshot(
-            trades = payload.trackedTrades,
-            notificationPreferences = payload.tradeNotificationPreferences
-        )
+        val migratedSnapshot = LegacyTradeMigration.mapLegacyTradesIntoSnapshot(
+            snapshot = payload.profitGuidanceSnapshot,
+            legacyTrades = payload.legacyTrackedTrades,
+            nowMillis = nowMillis
+        ).copy(legacyMigrationCompleted = true)
+
+        profitStore.saveSnapshot(migratedSnapshot)
+        prefsStore.restoreTradeNotificationPreferences(payload.tradeNotificationPreferences)
         prefsStore.restoreSnapshot(
             config = payload.botConfig,
             alertPreferences = payload.alertPreferences,
@@ -167,9 +178,10 @@ class LocalDataBackupManager(
         stabilityStore.saveSnapshot(payload.signalStabilitySnapshot)
         onStateRestored?.invoke()
 
+        val totalPositions = migratedSnapshot.activePositions.size + migratedSnapshot.closedPositions.size
         return BackupRestoreResult(
             success = true,
-            restoredTradesCount = payload.trackedTrades.size,
+            restoredTradesCount = totalPositions,
             restoredRulesCount = payload.alertRules.size,
             restoredTriggeredAlertsCount = payload.triggeredAlerts.size,
             restoredReversalStatesCount = payload.reversalSnapshot.states.size,
@@ -212,7 +224,8 @@ class LocalDataBackupManager(
             val rootJson = runCatching { JSONObject(trimmed) }.getOrNull()
                 ?: return ParsedBackupValidation(errorMessage = "Backup file is not valid JSON.")
 
-            val hasKnownSection = rootJson.has("trackedTrades") ||
+            val hasKnownSection = rootJson.has("profitGuidanceSnapshot") ||
+                rootJson.has("trackedTrades") ||
                 rootJson.has("botConfig") ||
                 rootJson.has("alertRules") ||
                 rootJson.has("signalStabilitySnapshot") ||
@@ -234,17 +247,15 @@ class LocalDataBackupManager(
                 ?: return ParsedBackupValidation(errorMessage = "Unable to parse FuturesPulse backup contents.")
 
             var dropped = 0
-            val validTrades = mutableListOf<TrackedTradeRecord>()
+            val validLegacyTrades = mutableListOf<LegacyTrackedTradeDto>()
             val seenTradeIds = HashSet<String>()
-            parsed.trackedTrades.forEach { rawTrade ->
+            parsed.legacyTrackedTrades.forEach { rawTrade ->
                 val cleanId = rawTrade.tradeId.trim()
                 val cleanSymbol = rawTrade.originalSignal.symbol.trim().uppercase(Locale.US)
                 val validPrices = rawTrade.actualEntryPrice.isFinite() && rawTrade.actualEntryPrice > 0.0 &&
-                    rawTrade.initialQuantity.isFinite() && rawTrade.initialQuantity > 0.0 &&
-                    rawTrade.stopLoss.isFinite() && rawTrade.stopLoss > 0.0 &&
-                    rawTrade.tp1.isFinite() && rawTrade.tp1 > 0.0
+                    rawTrade.initialQuantity.isFinite() && rawTrade.initialQuantity > 0.0
                 if (cleanId.isNotEmpty() && cleanSymbol.isNotEmpty() && validPrices && seenTradeIds.add(cleanId)) {
-                    validTrades += rawTrade.copy(
+                    validLegacyTrades += rawTrade.copy(
                         tradeId = cleanId,
                         remainingQuantity = rawTrade.remainingQuantity.coerceIn(0.0, rawTrade.initialQuantity),
                         leverage = rawTrade.leverage.coerceIn(1, 125),
@@ -296,7 +307,8 @@ class LocalDataBackupManager(
                 riskPerTradePct = parsed.botConfig.riskPerTradePct.coerceIn(0.1, 100.0),
                 leverage = parsed.botConfig.leverage.coerceIn(1, 125),
                 atrSlMultiplier = parsed.botConfig.atrSlMultiplier.coerceIn(0.2, 10.0),
-                watchlist = cleanWatchlist
+                watchlist = cleanWatchlist,
+                autoTradingEnabled = false
             )
 
             val (cleanReversal, droppedReversals) = ReversalStateStore.sanitizeSnapshot(parsed.reversalSnapshot)
@@ -306,7 +318,7 @@ class LocalDataBackupManager(
             val cleanPayload = parsed.copy(
                 schemaVersion = FuturesLocalBackupPayload.CURRENT_SCHEMA_VERSION,
                 exportedAtMillis = parsed.exportedAtMillis.takeIf { it > 0L } ?: nowMillis,
-                trackedTrades = validTrades,
+                legacyTrackedTrades = validLegacyTrades,
                 botConfig = cleanConfig,
                 alertRules = validRules,
                 triggeredAlerts = validEvents,

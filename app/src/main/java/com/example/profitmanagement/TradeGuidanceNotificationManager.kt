@@ -77,11 +77,12 @@ object TradeGuidanceNotificationManager {
         // Terminal closed event is emitted once; all active alerts suppressed once closed
         if (current.lifecycleState == ProfitLifecycleState.POSITION_CLOSED) {
             if (previous?.lifecycleState != ProfitLifecycleState.POSITION_CLOSED) {
+                val closeVenue = if (current.isManualPosition) "Position closed" else "Verified closed on exchange"
                 emitOnce(
                     alertType = ProfitGuidanceAlertType.POSITION_CLOSED,
                     dedupSuffix = "closed",
                     title = "${current.symbol} ${current.side.label} Position Closed",
-                    body = "Verified closed on exchange. Net realized summary: ${formatSignedUsd(current.accumulatedRealizedPnlUsd)}.",
+                    body = "$closeVenue. Net realized summary: ${formatSignedUsd(current.accumulatedRealizedPnlUsd)}.",
                     prefAllowed = prefs.alertOnPartialOrClosed
                 )
             }
@@ -92,8 +93,8 @@ object TradeGuidanceNotificationManager {
             emitOnce(
                 alertType = ProfitGuidanceAlertType.POSITION_DETECTED,
                 dedupSuffix = "detected",
-                title = "Live ${current.side.label} Detected: ${current.symbol}",
-                body = "AI Profit Guidance is now monitoring ${current.symbol} (${current.originKind.label}) read-only.",
+                title = "AI Position Tracking: ${current.side.label} ${current.symbol}",
+                body = "Monitoring ${current.symbol} (${current.originKind.label}) with progressive exit & giveback protection.",
                 prefAllowed = prefs.alertOnNewPosition
             )
         }
@@ -102,7 +103,7 @@ object TradeGuidanceNotificationManager {
             emitOnce(
                 alertType = ProfitGuidanceAlertType.RUNNER_CONTINUATION,
                 dedupSuffix = "runner_started",
-                title = "${current.symbol} TP1 Executed — Runner Active",
+                title = "${current.symbol} Profit Runner Active",
                 body = "Remaining ${String.format(Locale.US, "%.4f", current.snapshot.size)} ${current.symbol} is now managed by Adaptive Profit Runner.",
                 prefAllowed = prefs.alertOnPartialOrClosed
             )
@@ -114,7 +115,7 @@ object TradeGuidanceNotificationManager {
                 alertType = ProfitGuidanceAlertType.POSITION_PARTIALLY_CLOSED,
                 dedupSuffix = "partial_${String.format(Locale.US, "%.4f", current.executedPartialQtyTotal)}",
                 title = "${current.symbol} Partial Close Confirmed",
-                body = "Exchange confirmed reduction of ${String.format(Locale.US, "%.4f", deltaQty)}. Remaining qty: ${String.format(Locale.US, "%.4f", current.snapshot.size)}.",
+                body = "Confirmed reduction of ${String.format(Locale.US, "%.4f", deltaQty)}. Remaining qty: ${String.format(Locale.US, "%.4f", current.snapshot.size)}.",
                 prefAllowed = prefs.alertOnPartialOrClosed
             )
         }
@@ -245,7 +246,11 @@ object TradeGuidanceNotificationManager {
                 ProfitGuidanceAlertType.EXECUTION_FAILED
             },
             title = if (succeeded) {
-                "Verified on Bybit: ${recommendation.symbol} ${recommendation.actionType.label}"
+                if (recommendation.positionKey.startsWith("MANUAL:")) {
+                    "Confirmed & Applied: ${recommendation.symbol} ${recommendation.actionType.label}"
+                } else {
+                    "Verified on Bybit: ${recommendation.symbol} ${recommendation.actionType.label}"
+                }
             } else {
                 "Action Not Executed: ${recommendation.symbol} ${recommendation.actionType.label}"
             },

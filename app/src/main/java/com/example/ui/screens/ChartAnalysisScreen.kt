@@ -74,21 +74,18 @@ import com.example.model.AnalysisFactor
 import com.example.model.BotConfig
 import com.example.model.ChartAnalysis
 import com.example.model.CloudTradingSignalDto
+import com.example.model.HighAccuracyDecision
 import com.example.model.HighAccuracyEvaluation
+import com.example.model.ManualPositionDraft
 import com.example.model.MarketFeedSource
 import com.example.model.OscillatorType
 import com.example.model.PerpContractInfo
+import com.example.model.PositionOriginKind
+import com.example.model.ProfitPositionSide
 import com.example.model.SignalDirection
 import com.example.model.Timeframe
-import com.example.model.TrackedTradeRecord
-import com.example.model.TrackingConnectionStatus
-import com.example.model.TradeEntryMethod
-import com.example.model.TradeNotificationPreferences
-import com.example.model.TradePriceSource
-import com.example.model.TrendReversalAnalysis
 import com.example.ui.BacktestUiState
 import com.example.ui.ChartUiState
-import com.example.ui.components.ActiveTradesSection
 import com.example.ui.components.BacktestResultSheet
 import com.example.ui.components.ConfluenceMeter
 import com.example.ui.components.CoinLogo
@@ -103,8 +100,6 @@ import com.example.ui.components.LiveGeminiAiAnalystCard
 import com.example.ui.components.OscillatorCard
 import com.example.ui.components.PairPickerSheet
 import com.example.ui.components.SignalBadge
-import com.example.ui.components.TrackedTradeDetailSheet
-import com.example.ui.components.TradeEntryConfirmationSheet
 import com.example.ui.components.V2Badge
 import com.example.ui.components.V2RecessedTile
 import com.example.ui.components.V2StatGrid
@@ -148,12 +143,6 @@ fun ChartAnalysisScreen(
     visibleCandlesCount: Int,
     allPerpContracts: List<PerpContractInfo>,
     backtestState: BacktestUiState = BacktestUiState.Idle,
-    trackedTrades: List<TrackedTradeRecord> = emptyList(),
-    reversalBySymbol: Map<String, TrendReversalAnalysis> = emptyMap(),
-    streamConnectionStatus: TrackingConnectionStatus = TrackingConnectionStatus.DISCONNECTED,
-    tradeNotifPrefs: TradeNotificationPreferences = TradeNotificationPreferences(),
-    pendingTradeDraft: TrackedTradeRecord? = null,
-    selectedTradeDetailId: String? = null,
     authState: SupabaseAuthState = SupabaseAuthState(),
     cloudSignals: List<CloudTradingSignalDto> = emptyList(),
     selectedCloudSignalId: String? = null,
@@ -168,17 +157,7 @@ fun ChartAnalysisScreen(
     onCycleZoom: () -> Unit,
     onRunBacktest: () -> Unit = {},
     onDismissBacktest: () -> Unit = {},
-    onTrackHighAccuracyTrade: (HighAccuracyEvaluation, Double?, Double?) -> Unit = { _, _, _ -> },
-    onTrackStandardTrade: (ChartAnalysis) -> Unit = {},
-    onConfirmTradeDraft: (TradeEntryMethod, Double, Double, Int, Double, Double, Double, Double, (String) -> Unit) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
-    onDismissTradeDraft: () -> Unit = {},
-    onOpenTradeDetails: (String) -> Unit = {},
-    onDismissTradeDetails: () -> Unit = {},
-    onConfirmPartialExit: (String, Double, Double, TradePriceSource, String, (String) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
-    onEditTrackedTradeLevels: (String, Double, Double, Double, Double, (String) -> Unit, () -> Unit) -> Unit = { _, _, _, _, _, _, _ -> },
-    onTogglePauseTrackedTrade: (String) -> Unit = {},
-    onCloseTrackedTradeManually: (String, Double?) -> Unit = { _, _ -> },
-    onDeleteTrackedTrade: (String) -> Unit = {},
+    onTrackPositionDraft: (ManualPositionDraft) -> Unit = {},
     onToggleElliottWave: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -612,11 +591,13 @@ fun ChartAnalysisScreen(
                                     config = config,
                                     onRunBacktest = onRunBacktest,
                                     onTrackTrade = {
-                                        onTrackHighAccuracyTrade(
-                                            haEval,
-                                            analysis.ticker.markPrice,
-                                            analysis.ticker.lastPrice
+                                        val draft = buildManualDraftFromHighAccuracy(
+                                            eval = haEval,
+                                            analysis = analysis,
+                                            config = config,
+                                            matchedSignalId = matchingCloudSignal?.signalId
                                         )
+                                        if (draft != null) onTrackPositionDraft(draft)
                                     }
                                 )
                             }
@@ -655,7 +636,14 @@ fun ChartAnalysisScreen(
                                 BotVerdictCard(
                                     analysis = analysis,
                                     config = config,
-                                    onTrackTrade = { onTrackStandardTrade(analysis) }
+                                    onTrackTrade = {
+                                        val draft = buildManualDraftFromStandard(
+                                            analysis = analysis,
+                                            config = config,
+                                            matchedSignalId = matchingCloudSignal?.signalId
+                                        )
+                                        if (draft != null) onTrackPositionDraft(draft)
+                                    }
                                 )
                             }
 
@@ -674,21 +662,6 @@ fun ChartAnalysisScreen(
                                 item(key = "historical_intelligence_card_std", contentType = "historical_intelligence") {
                                     HistoricalIntelligenceCard(report = histRep)
                                 }
-                            }
-                        }
-
-                        if (trackedTrades.isNotEmpty()) {
-                            item(key = "active_trades_section", contentType = "active_trades") {
-                                ActiveTradesSection(
-                                    trades = trackedTrades,
-                                    streamStatus = streamConnectionStatus,
-                                    targetPriceSource = tradeNotifPrefs.targetPriceSource,
-                                    reversalBySymbol = reversalBySymbol,
-                                    onOpenDetails = onOpenTradeDetails,
-                                    onTogglePause = onTogglePauseTrackedTrade,
-                                    onCloseManually = { id -> onCloseTrackedTradeManually(id, null) },
-                                    onOpenSymbolChart = onSelectSymbol
-                                )
                             }
                         }
 
@@ -1470,4 +1443,74 @@ private fun CanonicalCloudSignalCard(
         }
     }
 }
+
+private fun buildManualDraftFromHighAccuracy(
+    eval: HighAccuracyEvaluation,
+    analysis: ChartAnalysis,
+    config: BotConfig,
+    matchedSignalId: String?
+): ManualPositionDraft? {
+    val side = when (eval.decision) {
+        HighAccuracyDecision.CONFIRMED_LONG -> ProfitPositionSide.LONG
+        HighAccuracyDecision.CONFIRMED_SHORT -> ProfitPositionSide.SHORT
+        HighAccuracyDecision.NO_TRADE -> when (analysis.direction) {
+            SignalDirection.LONG, SignalDirection.STRONG_LONG -> ProfitPositionSide.LONG
+            SignalDirection.SHORT, SignalDirection.STRONG_SHORT -> ProfitPositionSide.SHORT
+            SignalDirection.NEUTRAL -> return null
+        }
+    }
+    val netPlan = eval.netTradePlan
+    val entry = analysis.ticker.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+        ?: netPlan?.entryPrice?.takeIf { it.isFinite() && it > 0.0 }
+        ?: return null
+    val sl = netPlan?.stopLoss?.takeIf { it.isFinite() && it > 0.0 }
+    val riskDist = sl?.let { kotlin.math.abs(entry - it) }?.takeIf { it > 0.0 } ?: (entry * 0.015)
+    val riskUsd = (config.accountEquityUsd * (config.riskPerTradePct / 100.0)).coerceAtLeast(5.0)
+    val qty = (riskUsd / riskDist).takeIf { it.isFinite() && it > 0.0 } ?: 0.01
+    return ManualPositionDraft(
+        symbol = eval.symbol,
+        side = side,
+        entryPrice = entry,
+        quantity = String.format(Locale.US, "%.4f", qty).toDoubleOrNull() ?: qty,
+        leverage = config.leverage.toDouble().coerceIn(1.0, 125.0),
+        stopLoss = sl,
+        takeProfit = netPlan?.takeProfit1?.takeIf { it.isFinite() && it > 0.0 },
+        originKind = PositionOriginKind.FUTUREPLUS_SIGNAL,
+        matchedSignalId = matchedSignalId ?: "${eval.symbol}_${eval.entryTimeframe.code}_${eval.candleConfirmationTimeMillis}",
+        timeframeCode = eval.entryTimeframe.code
+    )
+}
+
+private fun buildManualDraftFromStandard(
+    analysis: ChartAnalysis,
+    config: BotConfig,
+    matchedSignalId: String?
+): ManualPositionDraft? {
+    val plan = analysis.tradePlan ?: return null
+    val side = when (analysis.direction) {
+        SignalDirection.LONG, SignalDirection.STRONG_LONG -> ProfitPositionSide.LONG
+        SignalDirection.SHORT, SignalDirection.STRONG_SHORT -> ProfitPositionSide.SHORT
+        SignalDirection.NEUTRAL -> return null
+    }
+    val entry = analysis.ticker.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+        ?: plan.entryPrice.takeIf { it.isFinite() && it > 0.0 }
+        ?: return null
+    val sl = plan.stopLoss.takeIf { it.isFinite() && it > 0.0 }
+    val riskDist = sl?.let { kotlin.math.abs(entry - it) }?.takeIf { it > 0.0 } ?: (entry * 0.015)
+    val riskUsd = (config.accountEquityUsd * (config.riskPerTradePct / 100.0)).coerceAtLeast(5.0)
+    val qty = (riskUsd / riskDist).takeIf { it.isFinite() && it > 0.0 } ?: 0.01
+    return ManualPositionDraft(
+        symbol = analysis.symbol,
+        side = side,
+        entryPrice = entry,
+        quantity = String.format(Locale.US, "%.4f", qty).toDoubleOrNull() ?: qty,
+        leverage = config.leverage.toDouble().coerceIn(1.0, 125.0),
+        stopLoss = sl,
+        takeProfit = plan.takeProfit1.takeIf { it.isFinite() && it > 0.0 },
+        originKind = PositionOriginKind.FUTUREPLUS_SIGNAL,
+        matchedSignalId = matchedSignalId,
+        timeframeCode = analysis.timeframe.code
+    )
+}
+
 

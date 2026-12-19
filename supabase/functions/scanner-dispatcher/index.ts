@@ -30,6 +30,7 @@ async function invokeInternalEdgeFunction(params: {
     supabase: ReturnType<typeof createClient> | null;
     cycleId?: string | null;
     timeoutMs?: number;
+    suppressTimeoutErrorLog?: boolean;
 }): Promise<{ ok: boolean; status: number | null; errorMessage?: string }> {
     const targetUrl = `${params.supabaseUrl}/functions/v1/${params.functionName}`;
     try {
@@ -56,10 +57,21 @@ async function invokeInternalEdgeFunction(params: {
         }
         return { ok: true, status: resp.status };
     } catch (err: any) {
+        const errName = String(err?.name ?? "");
+        const errMsg = sanitizeLogMessage(err);
+        const isTimeout = errName === "TimeoutError" || errName === "AbortError" || /timed out|aborted/i.test(errMsg);
+        if (params.suppressTimeoutErrorLog && isTimeout) {
+            params.logger.info(
+                params.operation,
+                `${params.functionName} async trigger still running past client wait window`,
+                { httpStatus: 202, details: { targetFunction: params.functionName, cycleId: params.cycleId ?? null } }
+            );
+            return { ok: true, status: 202 };
+        }
         const entry = params.logger.error(
             params.operation,
             "INTERNAL_EDGE_FETCH_FAILED",
-            `${params.functionName} request failed: ${sanitizeLogMessage(err)}`,
+            `${params.functionName} request failed: ${errMsg}`,
             { httpStatus: 502, details: { targetFunction: params.functionName, cycleId: params.cycleId ?? null } }
         );
         await persistExecutionLog(params.supabase, {
@@ -118,7 +130,8 @@ async function triggerWorkers(params: {
             operation: "trigger_worker",
             supabase: params.supabase,
             cycleId: params.cycleId,
-            timeoutMs: 8000
+            timeoutMs: 30_000,
+            suppressTimeoutErrorLog: true
         })
     );
 
@@ -527,7 +540,9 @@ Deno.serve(async (req) => {
                 logger,
                 operation: "trigger_price_watcher",
                 supabase,
-                cycleId: cycle.cycle_id
+                cycleId: cycle.cycle_id,
+                timeoutMs: 30_000,
+                suppressTimeoutErrorLog: true
             })
         );
 

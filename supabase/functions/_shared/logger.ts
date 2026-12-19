@@ -13,12 +13,13 @@ export interface StructuredLogFields {
 
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
     [/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]"],
+    [/AWS4-HMAC-SHA256\s+Credential=[^,\s]+,\s*SignedHeaders=[^,\s]+,\s*Signature=[A-Fa-f0-9]+/gi, "AWS4-HMAC-SHA256 [REDACTED]"],
     [/sb_secret_[A-Za-z0-9_\-]+/gi, "sb_secret_[REDACTED]"],
     [/sb_publishable_[A-Za-z0-9_\-]+/gi, "sb_publishable_[REDACTED]"],
     [/eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}/g, "[REDACTED_JWT]"],
     [/AIza[0-9A-Za-z\-_]{20,}/g, "[REDACTED_API_KEY]"],
     [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
-    [/(password|secret|private_key|access_token|service_role_key|apikey)\s*[:=]\s*["']?[^"',\s}]+["']?/gi, "$1=[REDACTED]"]
+    [/(password|secret|private_key|access_token|service_role_key|apikey|auth_token|secret_access_key|access_key_id)\s*[:=]\s*["']?[^"',\s}]+["']?/gi, "$1=[REDACTED]"]
 ];
 
 export function sanitizeLogMessage(raw: unknown): string {
@@ -78,6 +79,17 @@ export function createFunctionLogger(functionName: string, req?: Request) {
             retryCount: params.retryCount ?? 0,
             ...(params.details ? { details: params.details } : {})
         };
+
+        const configuredLevel = (() => {
+            try {
+                return String((globalThis as any).Deno?.env?.get?.("LOG_LEVEL") ?? "INFO").trim().toUpperCase();
+            } catch {
+                return "INFO";
+            }
+        })();
+        if (level === "INFO" && (configuredLevel === "WARN" || configuredLevel === "ERROR")) {
+            return entry;
+        }
 
         const line = JSON.stringify({ level, ...entry });
         if (level === "ERROR") {

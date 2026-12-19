@@ -4,22 +4,28 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.BotPreferencesStore
 import com.example.data.LocalDataBackupManager
+import com.example.data.ProfitGuidanceStore
 import com.example.data.ReversalStateStore
 import com.example.data.SignalStabilityStore
-import com.example.data.TrackedTradesStore
 import com.example.model.AlertPreferences
 import com.example.model.AlertTriggerCondition
 import com.example.model.AnalysisMode
 import com.example.model.BotConfig
-import com.example.model.ContractSpecification
+import com.example.model.ExchangePositionSnapshot
 import com.example.model.HighAccuracyDecision
 import com.example.model.HighAccuracySignalState
-import com.example.model.OriginalSignalSnapshot
-import com.example.model.PartialExitRecord
+import com.example.model.IntelligentExitDecision
+import com.example.model.MonitoredPositionState
 import com.example.model.PersistedReversalSnapshot
 import com.example.model.PersistedReversalStateRecord
 import com.example.model.PersistedSignalRecord
 import com.example.model.PersistedSignalStabilitySnapshot
+import com.example.model.PositionOriginKind
+import com.example.model.ProfitExitAction
+import com.example.model.ProfitGuidancePersistedSnapshot
+import com.example.model.ProfitLifecycleState
+import com.example.model.ProfitPositionSide
+import com.example.profitmanagement.ProfitCalculationEngine
 import com.example.model.ReversalDirection
 import com.example.model.ReversalLifecycleState
 import com.example.model.ReversalRiskLevel
@@ -28,12 +34,7 @@ import com.example.model.SignalAlertRule
 import com.example.model.SignalDirection
 import com.example.model.SignalQuality
 import com.example.model.Timeframe
-import com.example.model.TrackedTradeRecord
 import com.example.model.TradeAlertType
-import com.example.model.TradeDirection
-import com.example.model.TradeEntryMethod
-import com.example.model.TradeEventRecord
-import com.example.model.TradeLifecycleState
 import com.example.model.TradeNotificationPreferences
 import com.example.model.TradePriceSource
 import com.example.model.TriggeredAlertEvent
@@ -54,78 +55,79 @@ class LocalDataBackupManagerTest {
     fun exportAndRestoreRoundTripPreservesAllLocalStateAndExcludesCredentials() = runTest {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val prefsStore = BotPreferencesStore(context)
-        val tradesStore = TrackedTradesStore(context)
+        val profitStore = ProfitGuidanceStore(context)
         val reversalStore = ReversalStateStore(context)
         val stabilityStore = SignalStabilityStore(context)
         val manager = LocalDataBackupManager(
             context = context,
             prefsStore = prefsStore,
-            tradesStore = tradesStore,
+            profitStore = profitStore,
             reversalStore = reversalStore,
             stabilityStore = stabilityStore
         )
 
         val tCreated = 1_732_000_000_000L
         val tConfirmed = 1_732_000_060_000L
-        val sampleTrade = TrackedTradeRecord(
-            tradeId = "trade-btc-001",
-            originalSignal = OriginalSignalSnapshot(
-                signalId = "sig-btc-001",
+        val samplePosition = MonitoredPositionState(
+            lifecycleId = "life-btc-001",
+            positionKey = "MANUAL:BTCUSDT:0:LONG:life-btc-001",
+            exchangeEnvironmentCode = "MANUAL_LOCAL",
+            symbol = "BTCUSDT",
+            side = ProfitPositionSide.LONG,
+            positionIdx = 0,
+            snapshot = ExchangePositionSnapshot(
+                positionKey = "MANUAL:BTCUSDT:0:LONG:life-btc-001",
+                exchangeEnvironmentCode = "MANUAL_LOCAL",
                 symbol = "BTCUSDT",
-                direction = TradeDirection.LONG,
-                signalEntryPrice = 91_200.0,
-                stopLoss = 89_900.0,
-                tp1 = 92_500.0,
-                tp2 = 93_800.0,
-                tp3 = 95_200.0,
-                suggestedLeverage = 15,
-                suggestedQuantity = 0.25,
-                confidencePct = 86,
-                confluenceScore = 88,
-                timeframeCode = Timeframe.M15.code,
-                signalGeneratedAtMillis = tCreated,
-                sourceModeLabel = "HIGH ACCURACY"
+                side = ProfitPositionSide.LONG,
+                positionIdx = 0,
+                size = 0.15,
+                avgEntryPrice = 91_150.0,
+                markPrice = 92_500.0,
+                lastPrice = 92_500.0,
+                positionValueUsd = 0.15 * 92_500.0,
+                exchangeStopLoss = 91_210.0,
+                exchangeTakeProfit = 95_200.0,
+                leverage = 15.0,
+                originKind = PositionOriginKind.MANUAL_TRACKED,
+                matchedSignalId = "sig-btc-001",
+                createdTimeMillis = tCreated,
+                updatedTimeMillis = tConfirmed,
+                fetchedAtMillis = tConfirmed
             ),
-            entryMethod = TradeEntryMethod.METHOD_B_ACTUAL_ENTRY,
-            actualEntryPrice = 91_150.0,
+            metrics = ProfitCalculationEngine.calculate(
+                side = ProfitPositionSide.LONG,
+                currentQuantity = 0.15,
+                initialQuantity = 0.25,
+                weightedEntryPrice = 91_150.0,
+                referencePrice = 92_500.0,
+                leverage = 15.0,
+                initialRiskPerUnit = 1_250.0,
+                accumulatedRealizedPnlUsd = 132.4,
+                openedAtMillis = tCreated,
+                nowMillis = tConfirmed
+            ),
+            exitDecision = IntelligentExitDecision(
+                primaryAction = ProfitExitAction.HOLD,
+                confidencePct = 80,
+                headline = "Hold",
+                explanation = "Backup test position",
+                evidenceBullets = emptyList(),
+                nextTriggerCondition = "None",
+                isReliableData = true
+            ),
+            lifecycleState = ProfitLifecycleState.BREAK_EVEN_EXECUTED,
+            originKind = PositionOriginKind.MANUAL_TRACKED,
+            matchedSignalId = "sig-btc-001",
             initialQuantity = 0.25,
-            remainingQuantity = 0.15,
-            leverage = 15,
-            stopLoss = 91_210.0,
-            tp1 = 92_500.0,
-            tp2 = 93_800.0,
-            tp3 = 95_200.0,
-            contractSpec = ContractSpecification(tickSize = 0.1, stepSize = 0.001, minQty = 0.001),
-            lifecycleState = TradeLifecycleState.BREAK_EVEN,
-            isPaused = false,
-            createdAtMillis = tCreated,
-            confirmedAtMillis = tConfirmed,
-            confirmedRealizedPnlUsd = 132.4,
-            tp1Hit = true,
-            partialExits = listOf(
-                PartialExitRecord(
-                    id = "pe-1",
-                    milestone = "TP1",
-                    exitedQty = 0.10,
-                    exitPrice = 92_500.0,
-                    priceSource = TradePriceSource.LAST_PRICE,
-                    realizedNetPnlUsd = 132.4,
-                    confirmedAtMillis = tConfirmed + 120_000L,
-                    note = "Partial TP1 booked"
-                )
-            ),
-            firedNotificationKeys = setOf("TRADE_ENTRY_CONFIRMED", "TP1_HIT", "BREAK_EVEN_TRIGGERED"),
-            eventHistory = listOf(
-                TradeEventRecord(
-                    id = "ev-1",
-                    eventType = TradeAlertType.BREAK_EVEN_TRIGGERED.name,
-                    title = "Break-Even Activated",
-                    detail = "SL moved to 91210.0",
-                    price = 92_500.0,
-                    priceSource = TradePriceSource.LAST_PRICE,
-                    timestampMillis = tConfirmed + 130_000L
-                )
-            )
+            previousObservedQuantity = 0.15,
+            peakFavorablePrice = 92_600.0,
+            worstAdversePrice = 91_000.0,
+            baselineInitialRiskPerUnit = 1_250.0,
+            accumulatedRealizedPnlUsd = 132.4,
+            bookedCheckpointKeys = listOf("CHECKPOINT_20"),
+            openedAtMillis = tCreated,
+            lastAnalysisTimestampMillis = tConfirmed
         )
 
         val tradeNotifPrefs = TradeNotificationPreferences(
@@ -199,7 +201,7 @@ class LocalDataBackupManagerTest {
                     key = "BTCUSDT_15m",
                     symbol = "BTCUSDT",
                     timeframeCode = "15m",
-                    tradeId = "trade-btc-001",
+                    tradeId = "life-btc-001",
                     lifecycleStateName = ReversalLifecycleState.EARLY_WARNING.name,
                     reversalDirectionName = ReversalDirection.BEARISH_REVERSAL.name,
                     riskLevelName = ReversalRiskLevel.HIGH.name,
@@ -251,12 +253,17 @@ class LocalDataBackupManagerTest {
             updatedAtMillis = tConfirmed
         )
 
-        tradesStore.restoreSnapshot(listOf(sampleTrade), tradeNotifPrefs)
+        profitStore.saveSnapshot(
+            ProfitGuidancePersistedSnapshot(
+                activePositions = listOf(samplePosition),
+                legacyMigrationCompleted = true
+            )
+        )
+        prefsStore.restoreTradeNotificationPreferences(tradeNotifPrefs)
         prefsStore.restoreSnapshot(customConfig, customAlertPrefs, customRules, customAlerts, customCooldowns)
         reversalStore.saveSnapshot(customReversal)
         stabilityStore.saveSnapshot(customStability)
 
-        // Export JSON backup
         val exportedJson = manager.exportBackupJson(nowMillis = tConfirmed + 5_000L)
 
         // Security check: no credentials, passwords, tokens, or secret keys inside backup JSON
@@ -267,16 +274,16 @@ class LocalDataBackupManagerTest {
         assertFalse(exportedJson.contains("service_role"))
         assertFalse(exportedJson.contains("password", ignoreCase = true))
 
-        // Wipe local stores (simulating fresh install after uninstalling old APK)
-        tradesStore.restoreSnapshot(emptyList(), TradeNotificationPreferences())
+        // Wipe local stores
+        profitStore.saveSnapshot(ProfitGuidancePersistedSnapshot())
+        prefsStore.restoreTradeNotificationPreferences(TradeNotificationPreferences())
         prefsStore.restoreSnapshot(BotConfig(), AlertPreferences(), emptyList(), emptyList(), emptyMap())
         reversalStore.clear()
         stabilityStore.clear()
 
-        assertTrue(tradesStore.getTradesSnapshot().isEmpty())
+        assertTrue(profitStore.getSnapshot().activePositions.isEmpty())
         assertEquals("BTCUSDT", prefsStore.getConfigSnapshot().selectedSymbol)
 
-        // Restore from JSON backup
         val result = manager.restoreFromJson(exportedJson)
         assertTrue(result.success)
         assertEquals(1, result.restoredTradesCount)
@@ -285,18 +292,14 @@ class LocalDataBackupManagerTest {
         assertEquals(1, result.restoredReversalStatesCount)
         assertEquals(1, result.restoredStabilityRecordsCount)
 
-        // Verify restored data integrity (IDs, timestamps, management states, settings)
-        val restoredTrades = tradesStore.getTradesSnapshot()
-        assertEquals(1, restoredTrades.size)
-        val restoredTrade = restoredTrades.first()
-        assertEquals("trade-btc-001", restoredTrade.tradeId)
-        assertEquals(tCreated, restoredTrade.createdAtMillis)
-        assertEquals(tConfirmed, restoredTrade.confirmedAtMillis)
-        assertEquals(TradeLifecycleState.BREAK_EVEN, restoredTrade.lifecycleState)
-        assertEquals(91_210.0, restoredTrade.stopLoss, 0.001)
-        assertTrue(restoredTrade.tp1Hit)
-        assertEquals(1, restoredTrade.partialExits.size)
-        assertEquals(1, restoredTrade.eventHistory.size)
+        val restoredPositions = profitStore.getSnapshot().activePositions
+        assertEquals(1, restoredPositions.size)
+        val restored = restoredPositions.first()
+        assertEquals("life-btc-001", restored.lifecycleId)
+        assertEquals(ProfitLifecycleState.BREAK_EVEN_EXECUTED, restored.lifecycleState)
+        assertEquals(91_210.0, restored.snapshot.exchangeStopLoss ?: 0.0, 0.001)
+        assertEquals(132.4, restored.accumulatedRealizedPnlUsd, 0.001)
+        assertTrue("CHECKPOINT_20" in restored.bookedCheckpointKeys)
 
         val restoredConfig = prefsStore.getConfigSnapshot()
         assertEquals("ETHUSDT", restoredConfig.selectedSymbol)
@@ -309,59 +312,79 @@ class LocalDataBackupManagerTest {
         assertEquals(customRules, prefsStore.getAlertRulesSnapshot())
         assertEquals(customAlerts, prefsStore.getTriggeredAlertsSnapshot())
         assertEquals(customCooldowns, prefsStore.getCooldownsSnapshot())
-        assertEquals(tradeNotifPrefs, tradesStore.getNotificationPreferencesSnapshot())
+        assertEquals(tradeNotifPrefs, prefsStore.getTradeNotificationPreferencesSnapshot())
         assertEquals(1, reversalStore.loadSnapshot().snapshot.states.size)
         assertEquals(1, stabilityStore.loadSnapshot().snapshot.records.size)
     }
 
     @Test
-    fun corruptOrUnknownJsonIsRejectedWithoutModifyingExistingTrades() = runTest {
+    fun corruptOrUnknownJsonIsRejectedWithoutModifyingExistingPositions() = runTest {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val prefsStore = BotPreferencesStore(context)
-        val tradesStore = TrackedTradesStore(context)
+        val profitStore = ProfitGuidanceStore(context)
         val reversalStore = ReversalStateStore(context)
         val stabilityStore = SignalStabilityStore(context)
-        val manager = LocalDataBackupManager(context, prefsStore, tradesStore, reversalStore, stabilityStore)
+        val manager = LocalDataBackupManager(context, prefsStore, profitStore, reversalStore, stabilityStore)
 
-        val existing = TrackedTradeRecord(
-            tradeId = "keep-me-001",
-            originalSignal = OriginalSignalSnapshot(
-                signalId = "sig-keep",
+        val existing = MonitoredPositionState(
+            lifecycleId = "keep-me-001",
+            positionKey = "MANUAL:SOLUSDT:0:SHORT:keep-me-001",
+            exchangeEnvironmentCode = "MANUAL_LOCAL",
+            symbol = "SOLUSDT",
+            side = ProfitPositionSide.SHORT,
+            positionIdx = 0,
+            lifecycleState = ProfitLifecycleState.ACTIVE_MONITORING,
+            snapshot = ExchangePositionSnapshot(
+                positionKey = "MANUAL:SOLUSDT:0:SHORT:keep-me-001",
+                exchangeEnvironmentCode = "MANUAL_LOCAL",
                 symbol = "SOLUSDT",
-                direction = TradeDirection.SHORT,
-                signalEntryPrice = 200.0,
-                stopLoss = 210.0,
-                tp1 = 190.0,
-                tp2 = 180.0,
-                tp3 = 170.0,
-                suggestedLeverage = 5,
-                suggestedQuantity = 2.0,
-                confidencePct = 80,
-                confluenceScore = 82,
-                timeframeCode = Timeframe.M15.code,
-                signalGeneratedAtMillis = 1_732_000_000_000L,
-                sourceModeLabel = "STANDARD"
+                side = ProfitPositionSide.SHORT,
+                positionIdx = 0,
+                size = 2.0,
+                avgEntryPrice = 200.0,
+                markPrice = 200.0,
+                lastPrice = 200.0,
+                leverage = 5.0,
+                originKind = PositionOriginKind.MANUAL_TRACKED
             ),
-            entryMethod = TradeEntryMethod.METHOD_A_AUTO_FILLED,
-            actualEntryPrice = 200.0,
+            metrics = ProfitCalculationEngine.calculate(
+                side = ProfitPositionSide.SHORT,
+                currentQuantity = 2.0,
+                initialQuantity = 2.0,
+                weightedEntryPrice = 200.0,
+                referencePrice = 200.0,
+                leverage = 5.0,
+                initialRiskPerUnit = 5.0,
+                accumulatedRealizedPnlUsd = 0.0,
+                openedAtMillis = 1_000L,
+                nowMillis = 1_000L
+            ),
+            exitDecision = IntelligentExitDecision(
+                primaryAction = ProfitExitAction.HOLD,
+                confidencePct = 70,
+                headline = "Hold",
+                explanation = "Keep me",
+                evidenceBullets = emptyList(),
+                nextTriggerCondition = "None",
+                isReliableData = true
+            ),
+            originKind = PositionOriginKind.MANUAL_TRACKED,
             initialQuantity = 2.0,
-            remainingQuantity = 2.0,
-            leverage = 5,
-            stopLoss = 210.0,
-            tp1 = 190.0,
-            tp2 = 180.0,
-            tp3 = 170.0,
-            createdAtMillis = 1_732_000_000_000L
+            previousObservedQuantity = 2.0,
+            peakFavorablePrice = 200.0,
+            worstAdversePrice = 200.0,
+            baselineInitialRiskPerUnit = 5.0,
+            openedAtMillis = 1_000L
         )
-        tradesStore.saveTrades(listOf(existing))
+        profitStore.saveSnapshot(ProfitGuidancePersistedSnapshot(activePositions = listOf(existing)))
 
         val badResult = manager.restoreFromJson("""{"hello":"world"}""")
         assertFalse(badResult.success)
-        assertEquals(1, tradesStore.getTradesSnapshot().size)
-        assertEquals("keep-me-001", tradesStore.getTradesSnapshot().first().tradeId)
+        assertEquals(1, profitStore.getSnapshot().activePositions.size)
+        assertEquals("keep-me-001", profitStore.getSnapshot().activePositions.first().lifecycleId)
 
         val emptyResult = manager.restoreFromJson("   ")
         assertFalse(emptyResult.success)
-        assertEquals(1, tradesStore.getTradesSnapshot().size)
+        assertEquals(1, profitStore.getSnapshot().activePositions.size)
     }
 }

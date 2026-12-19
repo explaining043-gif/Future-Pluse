@@ -1456,6 +1456,16 @@ private fun CloudSignalsFeedCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val signalTimeMs = if (sig.candleConfirmationTimeMs > 0L) sig.candleConfirmationTimeMs else {
+                                runCatching { java.time.Instant.parse(sig.createdAt).toEpochMilli() }.getOrDefault(0L)
+                            }
+                            if (signalTimeMs > 0L) {
+                                Text(
+                                    text = formatClockTime(signalTimeMs),
+                                    style = MonoCaption.copy(fontSize = 11.5.sp),
+                                    color = TextSecondary
+                                )
+                            }
                             CoinLogo(symbol = sig.symbol, size = 24.dp)
                             Text(
                                 text = "${parts.first}/${parts.second}",
@@ -1584,6 +1594,16 @@ private fun CloudSignalsFeedCard(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    val signalTimeMs = if (sig.candleConfirmationTimeMs > 0L) sig.candleConfirmationTimeMs else {
+                                        runCatching { java.time.Instant.parse(sig.createdAt).toEpochMilli() }.getOrDefault(0L)
+                                    }
+                                    if (signalTimeMs > 0L) {
+                                        Text(
+                                            text = formatClockTime(signalTimeMs),
+                                            style = MonoCaption.copy(fontSize = 11.5.sp),
+                                            color = TextSecondary
+                                        )
+                                    }
                                     CoinLogo(symbol = sig.symbol, size = 22.dp)
                                     Text(
                                         text = "${parts.first}/${parts.second}",

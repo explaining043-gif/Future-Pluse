@@ -24,6 +24,7 @@ signing-credentials.local.txt
 backups/
 FuturesPulse-Full-Backup.zip
 FuturesPulse-Backup-With-Release-Key.zip
+api/_runner.mjs
 
 
 

@@ -1,15 +1,24 @@
 /**
- * Binance Futures Testnet / Demo Trading Support for FuturePlus.
- * Supports switching between live (fapi.binance.com) and testnet (testnet.binancefuture.com).
+ * Backward-compatible wrapper delegating to the production signed Binance USD-M Futures adapter.
+ *
+ * SAFETY NOTE: Automated position management strictly permits REDUCE-ONLY closing orders
+ * and protective stop-loss updates against confirmed open positions.
  */
 
+import {
+    BINANCE_FUTURES_ENDPOINTS,
+    BinanceFuturesAdapter,
+    getBinanceFuturesBaseUrl
+} from "./binanceFuturesAdapter.ts";
+import type { ExchangeEnvironment, PositionSide } from "./exchangeTypes.ts";
+
 export const BINANCE_ENDPOINTS = {
-    live: "https://fapi.binance.com",
-    testnet: "https://testnet.binancefuture.com"
+    live: BINANCE_FUTURES_ENDPOINTS.LIVE,
+    testnet: BINANCE_FUTURES_ENDPOINTS.TESTNET
 };
 
 export function getBinanceBaseUrl(isTestnet: boolean = true): string {
-    return isTestnet ? BINANCE_ENDPOINTS.testnet : BINANCE_ENDPOINTS.live;
+    return getBinanceFuturesBaseUrl(isTestnet ? "TESTNET" : "LIVE");
 }
 
 export interface BinanceTestnetOrderResult {
@@ -28,7 +37,7 @@ export interface BinanceTestnetOrderResult {
 }
 
 /**
- * Executes a simulated or testnet order against Binance Futures Testnet API.
+ * Signed reduce-only close order routed through BinanceFuturesAdapter.
  */
 export async function executeBinanceTestnetOrder(params: {
     symbol: string;
@@ -40,49 +49,50 @@ export async function executeBinanceTestnetOrder(params: {
     apiKey: string;
     apiSecret: string;
     isTestnet?: boolean;
-}): Promise<{ success: boolean; orderId?: number; error?: string }> {
-    const baseUrl = getBinanceBaseUrl(params.isTestnet ?? true);
-    const timestamp = Date.now();
-    const queryParams = new URLSearchParams({
-        symbol: params.symbol.toUpperCase(),
-        side: params.side,
-        type: params.type,
-        quantity: params.quantity.toString(),
-        timestamp: timestamp.toString()
+    idempotencyKey?: string;
+    confirmedRemainingQty?: number;
+}): Promise<{ success: boolean; orderId?: number; status?: string; error?: string }> {
+    const environment: ExchangeEnvironment = (params.isTestnet ?? true) ? "TESTNET" : "LIVE";
+    const adapter = new BinanceFuturesAdapter({
+        exchange: "BINANCE",
+        environment,
+        apiKey: params.apiKey,
+        apiSecret: params.apiSecret
     });
 
-    if (params.positionSide) {
-        queryParams.append("positionSide", params.positionSide);
-    }
-    if (params.type === "LIMIT" && params.price) {
-        queryParams.append("price", params.price.toString());
-        queryParams.append("timeInForce", "GTC");
+    const rules = await adapter.fetchSymbolRules(params.symbol).catch(() => null);
+    if (!rules) {
+        return { success: false, error: `Unable to load exchange precision rules for ${params.symbol}` };
     }
 
-    // In a real production flow, HMAC-SHA256 signature is generated here using params.apiSecret
-    // For testnet verification mode, we route via Binance Futures Testnet endpoint.
-    try {
-        const url = `${baseUrl}/fapi/v1/order?${queryParams.toString()}`;
-        const res = await fetch(url, {
-            method: "POST",
-            headers: {
-                "X-MBX-APIKEY": params.apiKey,
-                "Content-Type": "application/json"
-            },
-            signal: AbortSignal.timeout(10_000)
-        });
-
-        if (!res.ok) {
-            const errText = await res.text().catch(() => "");
-            return { success: false, error: `Binance Testnet HTTP ${res.status}: ${errText.slice(0, 150)}` };
-        }
-
-        const json = await res.json().catch(() => null);
-        return {
-            success: true,
-            orderId: json?.orderId ? Number(json.orderId) : Date.now()
-        };
-    } catch (err: any) {
-        return { success: false, error: err?.message ?? String(err) };
+    // Strict reduce-only guard: never allow unverified new-entry creation
+    const posSide: PositionSide = params.positionSide ?? (params.side === "SELL" ? "LONG" : "SHORT");
+    const openPositions = await adapter.fetchOpenPositions().catch(() => null);
+    if (!openPositions) {
+        return { success: false, error: "Unable to verify open Binance position before close" };
     }
+    const matched = openPositions.find((p) => p.symbol === params.symbol.toUpperCase() && p.side === posSide);
+    if (!matched || matched.quantity <= 0) {
+        return { success: false, error: `Blocked: no matching open ${posSide} position for ${params.symbol}` };
+    }
+
+    const res = await adapter.executeReduceOnlyClose({
+        symbol: matched.symbol,
+        positionSide: matched.side,
+        positionIdx: matched.positionIdx,
+        positionMode: matched.positionMode,
+        quantity: params.quantity,
+        confirmedRemainingQty: params.confirmedRemainingQty ?? matched.quantity,
+        orderType: params.type,
+        limitPrice: params.price,
+        idempotencyKey: params.idempotencyKey ?? `bn_${Date.now()}`,
+        rules
+    });
+
+    return {
+        success: res.success,
+        orderId: res.orderId ? Number(res.orderId) : undefined,
+        status: res.status,
+        error: res.error ?? undefined
+    };
 }

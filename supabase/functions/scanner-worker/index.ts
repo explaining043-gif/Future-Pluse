@@ -31,11 +31,13 @@ import {
     canTransitionLifecycle,
     isTerminalLifecycleState,
     isActiveMonitoringState,
+    isLongSignalDirection,
     buildSetupFingerprint,
     evaluateActiveSignalMonitoring,
     resolveCandidateTransition,
     type CanonicalDecisionSnapshot,
-    type LifecycleEventType
+    type LifecycleEventType,
+    type MonitoringCandleBar
 } from "../_shared/signalLifecycle.ts";
 import { DirectionalBias } from "../_shared/adaptiveModels.ts";
 import {
@@ -51,7 +53,7 @@ const BATCH_LEASE_SECONDS = 120;
 const WORKER_SOFT_BUDGET_MS = 38_000;
 const AI_CALL_CUTOFF_MS = 31_000;
 const MULTI_BATCH_WALL_BUDGET_MS = 20_000;
-const MAX_BATCHES_PER_INVOCATION = 6;
+const MAX_BATCHES_PER_INVOCATION = 2;
 
 function scheduleBackground(promise: Promise<unknown>) {
     const rt = (globalThis as any).EdgeRuntime;
@@ -81,6 +83,9 @@ async function loadCachedHistoricalReports(
 ): Promise<Map<string, HistoricalIntelligenceReport>> {
     const out = new Map<string, HistoricalIntelligenceReport>();
     if (symbols.length === 0) return out;
+    if ((Deno.env.get("ENABLE_HISTORICAL_DB_CACHE") ?? "false").trim().toLowerCase() !== "true") {
+        return out;
+    }
     try {
         const queryPromise = Promise.allSettled([
             supabase
@@ -277,7 +282,7 @@ async function processSymbol(
         null,
         cachedHistoricalReport
     );
-    return { analysis, reusedHtfCount };
+    return { analysis, reusedHtfCount, candles15m: c15m };
 }
 
 function deriveElliottInsightFromInstitutional(
@@ -451,6 +456,7 @@ Deno.serve(async (req) => {
     let failCount = 0;
     let lastError: string | null = null;
     let batchCompleted = false;
+    let lastRemainingClaimable: number | null = null;
 
     try {
         while (
@@ -493,6 +499,7 @@ Deno.serve(async (req) => {
                         status: 200
                     });
                 }
+                lastRemainingClaimable = 0;
                 break;
             }
 
@@ -510,53 +517,88 @@ Deno.serve(async (req) => {
             "1d": expectedLatestClosedTimeMs("1d", nowMs)
         };
 
-        // 2. Bulk load funding rates, HTF cached payloads (+ BTCUSDT 1h context), and recent confirmed signals
+        // 2. Load batch context via single consolidated RPC (saves 3-4 PostgREST calls per batch), with graceful fallback
         const cooldownFloorMs = nowMs - COOLDOWN_MS;
-        const symbolsWithBtc = symbols.includes("BTCUSDT") ? symbols : [...symbols, "BTCUSDT"];
-        const [
-            { data: symRows, error: symReadErr },
-            { data: tfRows, error: tfReadErr },
-            { data: recentSignals, error: sigReadErr },
-            { data: activeSignalRows, error: activeSigReadErr },
-            cachedHistoricalMap
-        ] = await Promise.all([
-            supabase.from("scanner_symbols").select("symbol, base_asset, quote_asset, quote_volume_24h, funding_rate, mark_price, unified_decision, unified_score").in("symbol", symbols),
-            supabase.from("scanner_tf_state")
-                .select("symbol, timeframe_code, closed_candle_time, trend_bias, rsi14, payload_json")
-                .in("symbol", symbolsWithBtc)
-                .in("timeframe_code", ["1h", "4h", "1d"]),
-            supabase.from("trading_signals")
-                .select("symbol, direction, entry_timeframe, candle_confirmation_time_ms")
-                .in("symbol", symbols)
-                .gte("candle_confirmation_time_ms", cooldownFloorMs),
-            supabase.from("trading_signals")
-                .select("signal_id, symbol, direction, entry_timeframe, entry_price, entry_zone_low, entry_zone_high, stop_loss, tp1, tp2, tp3, candle_confirmation_time_ms, expires_at_ms, lifecycle_status, warning_reason, setup_fingerprint, decision_snapshot")
-                .in("symbol", symbols)
-                .in("lifecycle_status", ["ACTIVE", "WARNING", "TP1_HIT", "TP2_HIT"]),
+        let symRows: any[] = [];
+        let tfRows: any[] = [];
+        let recentSignals: any[] = [];
+        let activeSignalRows: any[] = [];
+
+        const [ctxRpcRes, cachedHistoricalMap] = await Promise.all([
+            supabase.rpc("load_scanner_batch_context", {
+                p_cycle_id: cycleId,
+                p_current_batch_id: claimedBatchId,
+                p_symbols: symbols,
+                p_expected_1h: expectedClosed["1h"],
+                p_expected_4h: expectedClosed["4h"],
+                p_expected_1d: expectedClosed["1d"],
+                p_cooldown_floor_ms: cooldownFloorMs
+            }),
             loadCachedHistoricalReports(supabase, symbols, nowMs, 1200)
         ]);
+
+        if (!ctxRpcRes.error && ctxRpcRes.data && typeof ctxRpcRes.data === "object") {
+            const payload = ctxRpcRes.data as any;
+            symRows = Array.isArray(payload.sym_rows) ? payload.sym_rows : [];
+            tfRows = Array.isArray(payload.tf_rows) ? payload.tf_rows : [];
+            recentSignals = Array.isArray(payload.recent_signals) ? payload.recent_signals : [];
+            activeSignalRows = Array.isArray(payload.active_signals) ? payload.active_signals : [];
+            lastRemainingClaimable = Number.isFinite(Number(payload.remaining_claimable_batches))
+                ? Number(payload.remaining_claimable_batches)
+                : null;
+        } else {
+            lastRemainingClaimable = null;
+            const symbolsWithBtc = symbols.includes("BTCUSDT") ? symbols : [...symbols, "BTCUSDT"];
+            const tfFreshFilters = [
+                `and(timeframe_code.eq.1h,closed_candle_time.eq.${expectedClosed["1h"]})`,
+                `and(timeframe_code.eq.4h,closed_candle_time.eq.${expectedClosed["4h"]})`,
+                `and(timeframe_code.eq.1d,closed_candle_time.eq.${expectedClosed["1d"]})`
+            ];
+            if (!symbols.includes("BTCUSDT")) {
+                tfFreshFilters.push("and(symbol.eq.BTCUSDT,timeframe_code.eq.1h)");
+            }
+            const [symRes, tfRes, sigRes, activeRes] = await Promise.all([
+                supabase.from("scanner_symbols").select("symbol, base_asset, quote_asset, quote_volume_24h, funding_rate, mark_price, unified_decision, unified_score").in("symbol", symbols),
+                supabase.from("scanner_tf_state")
+                    .select("symbol, timeframe_code, closed_candle_time, trend_bias, rsi14, payload_json")
+                    .in("symbol", symbolsWithBtc)
+                    .or(tfFreshFilters.join(",")),
+                supabase.from("trading_signals")
+                    .select("symbol, direction, entry_timeframe, candle_confirmation_time_ms")
+                    .in("symbol", symbols)
+                    .gte("candle_confirmation_time_ms", cooldownFloorMs),
+                supabase.from("trading_signals")
+                    .select("signal_id, symbol, direction, entry_timeframe, entry_price, entry_zone_low, entry_zone_high, stop_loss, tp1, tp2, tp3, candle_confirmation_time_ms, expires_at_ms, lifecycle_status, warning_reason, setup_fingerprint, decision_snapshot, last_monitored_at")
+                    .in("symbol", symbols)
+                    .in("lifecycle_status", ["ACTIVE", "WARNING", "TP1_HIT", "TP2_HIT"])
+            ]);
+            if (symRes.error) {
+                logger.warn("load_scanner_symbols", "SYMBOL_READ_WARN", symRes.error.message, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId }
+                });
+            }
+            if (tfRes.error) {
+                logger.warn("load_tf_cache", "TF_CACHE_READ_WARN", tfRes.error.message, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId }
+                });
+            }
+            if (sigRes.error) {
+                throw new Error(`recent trading_signals read failed: ${sigRes.error.message}`);
+            }
+            if (activeRes.error) {
+                logger.warn("load_active_signals", "ACTIVE_SIGNALS_READ_WARN", activeRes.error.message, {
+                    retryCount: batchRetryCount,
+                    details: { cycleId, batchId: claimedBatchId }
+                });
+            }
+            symRows = symRes.data ?? [];
+            tfRows = tfRes.data ?? [];
+            recentSignals = sigRes.data ?? [];
+            activeSignalRows = activeRes.data ?? [];
+        }
         const historicalCacheHits = cachedHistoricalMap.size;
-        if (symReadErr) {
-            logger.warn("load_scanner_symbols", "SYMBOL_READ_WARN", symReadErr.message, {
-                retryCount: batchRetryCount,
-                details: { cycleId, batchId: claimedBatchId }
-            });
-        }
-        if (tfReadErr) {
-            logger.warn("load_tf_cache", "TF_CACHE_READ_WARN", tfReadErr.message, {
-                retryCount: batchRetryCount,
-                details: { cycleId, batchId: claimedBatchId }
-            });
-        }
-        if (sigReadErr) {
-            throw new Error(`recent trading_signals read failed: ${sigReadErr.message}`);
-        }
-        if (activeSigReadErr) {
-            logger.warn("load_active_signals", "ACTIVE_SIGNALS_READ_WARN", activeSigReadErr.message, {
-                retryCount: batchRetryCount,
-                details: { cycleId, batchId: claimedBatchId }
-            });
-        }
 
         const activeSignalMap = new Map<string, any>();
         for (const sig of (activeSignalRows ?? [])) {
@@ -613,7 +655,7 @@ Deno.serve(async (req) => {
         const aiReviewUpserts: any[] = [];
         const insertedSignalIds: string[] = [];
         const symbolUpdates: any[] = [];
-        const analyzedBatch: Array<{ symbol: string; analysis: CloudAnalysisResult; reusedHtfCount: number }> = [];
+        const analyzedBatch: Array<{ symbol: string; analysis: CloudAnalysisResult; reusedHtfCount: number; candles15m: MonitoringCandleBar[] }> = [];
 
         // 3. Evaluate deterministic 4-TF quantitative pipeline in bounded concurrency pairs of 2
         for (let i = 0; i < symbols.length; i += 2) {
@@ -664,19 +706,21 @@ Deno.serve(async (req) => {
                     continue;
                 }
 
-                const { analysis, reusedHtfCount } = res.value;
+                const { analysis, reusedHtfCount, candles15m } = res.value;
                 totalReusedHtf += reusedHtfCount;
-                analyzedBatch.push({ symbol: sym, analysis, reusedHtfCount });
+                analyzedBatch.push({ symbol: sym, analysis, reusedHtfCount, candles15m });
                 successCount++;
             }
         }
 
-        // 4. Refresh worker lease heartbeat before AI review stage
-        await supabase.rpc("heartbeat_scanner_batch", {
-            p_batch_id: claimedBatchId,
-            p_worker_id: workerId,
-            p_lease_seconds: BATCH_LEASE_SECONDS
-        });
+        // 4. Refresh worker lease heartbeat only if deterministic phase ran long (lease is 120s)
+        if (Date.now() - batchStartedMs > 18_000) {
+            await supabase.rpc("heartbeat_scanner_batch", {
+                p_batch_id: claimedBatchId,
+                p_worker_id: workerId,
+                p_lease_seconds: BATCH_LEASE_SECONDS
+            });
+        }
 
         // 5. Prioritize Institutional AI shortlist (1. High Accuracy candidates, 2. Reversals, 3. Late-entry risk, 4. Structure changes)
         const rankedCandidates = analyzedBatch
@@ -747,11 +791,17 @@ Deno.serve(async (req) => {
 
         // 6. Prepare DB updates & persist confirmed signals gated by InstitutionalDecisionValidator
         for (const item of analyzedBatch) {
-            const { symbol: sym, analysis, reusedHtfCount } = item;
+            const { symbol: sym, analysis, reusedHtfCount, candles15m } = item;
             const review = aiReviewsBySymbol.get(sym) ?? null;
 
             for (const [tf, payload] of Object.entries(analysis.tfCachePayloads)) {
+                if (tf !== "1h" && tf !== "4h" && tf !== "1d") continue;
                 const snap = payload.snapshot;
+                const prevRow = tfCacheBySymbol.get(sym)?.get(tf);
+                const prevClosed = prevRow ? Number(prevRow.closed_candle_time) : 0;
+                if (prevRow && prevClosed === snap.closedAtMillis && isValidCachedPayload(prevRow.payload_json)) {
+                    continue;
+                }
                 tfUpserts.push({
                     symbol: sym,
                     timeframe_code: tf,
@@ -802,7 +852,9 @@ Deno.serve(async (req) => {
             });
 
             const primaryWave = analysis.elliottWave?.primaryCount ?? null;
-            if (analysis.elliottWave && primaryWave) {
+            const persistAllElliott = (Deno.env.get("PERSIST_ALL_ELLIOTT_ANALYSES") ?? "false").trim().toLowerCase() === "true";
+            const revState = analysis.elliottWave?.reversalSignal.state;
+            if (analysis.elliottWave && primaryWave && (persistAllElliott || analysis.decision !== "NO_TRADE" || revState === "CONFIRMED")) {
                 waveUpserts.push({
                     symbol: sym,
                     timeframe_code: analysis.timeframe,
@@ -834,7 +886,6 @@ Deno.serve(async (req) => {
                     updated_at: nowIso
                 });
 
-                const revState = analysis.elliottWave.reversalSignal.state;
                 if (revState === "CONFIRMED" || revState === "POTENTIAL") {
                     waveEventUpserts.push({
                         symbol: sym,
@@ -870,9 +921,7 @@ Deno.serve(async (req) => {
                 analysis.adaptiveReport?.selectedStrategy === "BEARISH_REVERSAL";
 
             if (existingActive) {
-                const isLong = existingActive.direction === "LONG" ||
-                    existingActive.direction === "CONFIRMED_BUY" ||
-                    existingActive.direction === "CONFIRMED_LONG";
+                const isLong = isLongSignalDirection(existingActive.direction);
                 const activeDirNormalized = isLong ? "CONFIRMED_LONG" : "CONFIRMED_SHORT";
                 const candidateDirForTransition = (analysis.allGatesPassed && analysis.decision !== "NO_TRADE")
                     ? analysis.decision
@@ -900,11 +949,17 @@ Deno.serve(async (req) => {
                 const obstacleWallAhead = analysis.adaptiveReport?.obstacleAssessment?.category === "STRONG_OBSTACLE" &&
                     analysis.adaptiveReport.obstacleAssessment.decision === "REJECT";
 
-                const structBreakOpposite = transition.supersedeActiveSignal || (
-                    analysis.adaptiveReport?.candidateDirection !== "NO_TRADE" &&
-                    (isLong
-                        ? analysis.adaptiveReport?.candidateDirection === "CONFIRMED_SHORT"
-                        : analysis.adaptiveReport?.candidateDirection === "CONFIRMED_LONG")
+                // Only hard-invalidate for opposing structure when a genuine confirmed reversal supersedes the signal
+                const structBreakOpposite = transition.supersedeActiveSignal;
+
+                const confirmTsMs = Number(existingActive.candle_confirmation_time_ms ?? 0);
+                const lastMonTsMs = existingActive.last_monitored_at ? Date.parse(String(existingActive.last_monitored_at)) : 0;
+                const checkFloorMs = Math.max(
+                    Number.isFinite(confirmTsMs) ? confirmTsMs : 0,
+                    Number.isFinite(lastMonTsMs) ? lastMonTsMs - 60_000 : 0
+                );
+                const recentClosedBars = (candles15m ?? []).filter(
+                    (c) => c.closeTime <= nowMs - 5_000 && c.closeTime > checkFloorMs
                 );
 
                 const monResult = evaluateActiveSignalMonitoring({
@@ -923,6 +978,7 @@ Deno.serve(async (req) => {
                     invalidationPrice: null,
                     decisionSnapshot: existingActive.decision_snapshot,
                     markPrice: analysis.entryPrice,
+                    recentClosedCandles: recentClosedBars.length > 0 ? recentClosedBars : null,
                     nowMs,
                     isDataUnavailable: !dataValid,
                     opposingDivergenceDetected: opposingDiv,
@@ -1074,7 +1130,7 @@ Deno.serve(async (req) => {
                         ai_decision_status: aiDisplayStatus,
                         ai_final_decision: aiFinalDecision,
                         candle_confirmation_time_ms: analysis.candleConfirmationTime,
-                        expires_at_ms: analysis.candleConfirmationTime + 4 * 15 * 60 * 1000,
+                        expires_at_ms: analysis.candleConfirmationTime + 6 * 60 * 60 * 1000,
                         lifecycle_status: SignalLifecycleState.ACTIVE,
                         setup_fingerprint: setupFingerprint,
                         decision_snapshot: decisionSnapshot,
@@ -1161,12 +1217,30 @@ Deno.serve(async (req) => {
         for (const item of analyzedBatch) {
             const { symbol: sym, analysis } = item;
             const review = aiReviewsBySymbol.get(sym) ?? null;
+            const mtfAssess = analysis.adaptiveReport?.mtfAssessment;
+            const mtfAlignedForWait =
+                !mtfAssess?.blocksSignal &&
+                mtfAssess?.mode !== "CONFLICTING" &&
+                (analysis.gates[0]?.passed === true);
+            const candidateDir = analysis.adaptiveReport?.candidateDirection;
+            const isShortDir = candidateDir === "CONFIRMED_SHORT";
+            const h1Bias = String(analysis.tfSnapshots["1h"]?.trendBias ?? "NEUTRAL");
+            const h4Bias = String(analysis.tfSnapshots["4h"]?.trendBias ?? "NEUTRAL");
+            const htfOpposes = isShortDir
+                ? (h4Bias.includes("BULLISH") || h1Bias === "STRONG_BULLISH")
+                : (h4Bias.includes("BEARISH") || h1Bias === "STRONG_BEARISH");
+
             const adaptiveMonitorEligible =
-                (analysis.decision !== "NO_TRADE") ||
-                (analysis.finalOutcome === "WAIT" && Boolean(analysis.adaptiveReport));
+                analysis.decision === "NO_TRADE" &&
+                analysis.finalOutcome === "WAIT" &&
+                Boolean(analysis.adaptiveReport) &&
+                !activeSignalMap.has(sym) &&
+                mtfAlignedForWait &&
+                !htfOpposes &&
+                analysis.confluenceScore >= 76 &&
+                (analysis.netRrTp1 ?? 0) >= 1.5;
+
             if (analysis.entryZoneLow && analysis.entryZoneHigh && adaptiveMonitorEligible) {
-                const isShortDir = analysis.decision === "CONFIRMED_SHORT" ||
-                    (analysis.decision === "NO_TRADE" && analysis.adaptiveReport?.candidateDirection === "CONFIRMED_SHORT");
                 const dir = isShortDir ? "SHORT" : "LONG";
                 const waitConds = analysis.waitCondition ? [analysis.waitCondition] : [
                     "15m closed candle holding zone",
@@ -1253,6 +1327,9 @@ Deno.serve(async (req) => {
 
         // 9. Persist durable notification_outbox rows BEFORE triggering fcm-notifier
         let outboxEnqueued = 0;
+        const hasMilestoneNotification = lifecycleNotificationEvents.some(
+            (ev) => ev.eventType === "TP1_HIT" || ev.eventType === "TP2_HIT" || ev.eventType === "TP3_HIT" || ev.eventType === "SIGNAL_STOPPED"
+        );
         if (insertedSignalIds.length > 0) {
             const { data: enqueueCount, error: enqueueErr } = await supabase.rpc("enqueue_signal_outbox_events", {
                 p_signal_ids: insertedSignalIds
@@ -1276,6 +1353,10 @@ Deno.serve(async (req) => {
             backgroundTasks.push(
                 callInternal("fcm-notifier", "trigger_fcm_notifier", { signalIds: insertedSignalIds }, cycleId, claimedBatchId, batchRetryCount)
             );
+        } else if (hasMilestoneNotification) {
+            backgroundTasks.push(
+                callInternal("fcm-notifier", "trigger_fcm_notifier", { mode: "retry_sweep" }, cycleId, claimedBatchId, batchRetryCount)
+            );
         }
 
         batchesCompletedInInvocation++;
@@ -1294,38 +1375,25 @@ Deno.serve(async (req) => {
 
         // 10. Self-chain once if QUEUED or due RETRY batches still remain within this cycle
         let chained = false;
-        if (cycleId && chainDepth < 80) {
-            const checkNowIso = new Date().toISOString();
-            const [
-                { count: queuedCount, error: qErr },
-                { count: dueRetryCount, error: rErr }
-            ] = await Promise.all([
-                supabase
+        if (cycleId && chainDepth < 80 && lastRemainingClaimable !== 0) {
+            let claimableCount = lastRemainingClaimable;
+            if (claimableCount === null) {
+                const checkNowIso = new Date().toISOString();
+                const { count, error: remErr } = await supabase
                     .from("scanner_batches")
                     .select("batch_id", { count: "exact", head: true })
                     .eq("cycle_id", cycleId)
-                    .eq("status", "QUEUED"),
-                supabase
-                    .from("scanner_batches")
-                    .select("batch_id", { count: "exact", head: true })
-                    .eq("cycle_id", cycleId)
-                    .eq("status", "RETRY")
-                    .lte("next_retry_at", checkNowIso)
-            ]);
-            if (qErr) {
-                logger.warn("check_queued_batches", "QUEUED_COUNT_WARN", qErr.message, {
-                    retryCount: batchRetryCount,
-                    details: { cycleId, batchId: claimedBatchId }
-                });
-            }
-            if (rErr) {
-                logger.warn("check_retry_batches", "RETRY_COUNT_WARN", rErr.message, {
-                    retryCount: batchRetryCount,
-                    details: { cycleId, batchId: claimedBatchId }
-                });
+                    .or(`status.eq.QUEUED,and(status.eq.RETRY,next_retry_at.lte.${checkNowIso})`);
+                if (remErr) {
+                    logger.warn("check_remaining_batches", "REMAINING_COUNT_WARN", remErr.message, {
+                        retryCount: batchRetryCount,
+                        details: { cycleId, batchId: claimedBatchId }
+                    });
+                }
+                claimableCount = count ?? 0;
             }
 
-            if ((queuedCount ?? 0) + (dueRetryCount ?? 0) > 0) {
+            if ((claimableCount ?? 0) > 0) {
                 chained = true;
                 backgroundTasks.push(
                     callInternal("scanner-worker", "self_chain_worker", {

@@ -1,0 +1,81 @@
+name: FuturesPulse External Scanner (15m Offload Runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force scan bypassing 10m cooldown guard'
+        required: false
+        default: 'true'
+        type: string
+  schedule:
+    # Runs every 15 minutes right after 15m candle close
+    - cron: '1,16,31,46 * * * *'
+
+concurrency:
+  group: futurespulse-external-scanner
+  cancel-in-progress: false
+
+jobs:
+  run-external-scan:
+    name: Run Offloaded 517-Pair Scanner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Trigger External Vercel Runner (If Configured)
+        id: trigger_http
+        env:
+          EXTERNAL_RUNNER_URL: ${{ secrets.EXTERNAL_RUNNER_URL }}
+          EXTERNAL_RUNNER_SECRET: ${{ secrets.EXTERNAL_RUNNER_SECRET }}
+          FORCE_FLAG: ${{ github.event.inputs.force || 'false' }}
+        run: |
+          if [ -z "${EXTERNAL_RUNNER_URL}" ]; then
+            echo "delegated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          TARGET_URL="${EXTERNAL_RUNNER_URL%/}/run"
+          echo "Triggering external runner at ${TARGET_URL}..."
+          HTTP_CODE=$(curl -sS -o /tmp/ext_resp.json -w "%{http_code}" \
+            -X POST "${TARGET_URL}" \
+            -H "Content-Type: application/json" \
+            -H "x-external-runner-secret: ${EXTERNAL_RUNNER_SECRET}" \
+            -d "{\"force\": ${FORCE_FLAG}, \"triggerSource\": \"github_trigger\"}" || echo "000")
+          cat /tmp/ext_resp.json 2>/dev/null || true
+          echo ""
+          if [ "${HTTP_CODE}" -ge 200 ] && [ "${HTTP_CODE}" -lt 300 ]; then
+            echo "delegated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::External HTTP runner returned HTTP ${HTTP_CODE}; falling back to GitHub Actions Node runner..."
+            echo "delegated=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout Repository (Fallback Local Runner)
+        if: steps.trigger_http.outputs.delegated != 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        if: steps.trigger_http.outputs.delegated != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Execute 517-Pair External Scan Cycle
+        if: steps.trigger_http.outputs.delegated != 'true'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
+          AXIOM_API_KEY: ${{ secrets.AXIOM_API_KEY }}
+          AXIOM_DATASET: ${{ secrets.AXIOM_DATASET || 'futurespulse-logs' }}
+          AXIOM_LOG_LEVEL: ${{ secrets.AXIOM_LOG_LEVEL || 'INFO' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TRIGGER_SOURCE: 'github_actions_cron'
+          FORCE_SCAN: ${{ github.event.inputs.force || 'false' }}
+        run: |
+          if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ]; then
+            echo "::notice::SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY secret not set yet; skipping external scan."
+            exit 0
+          fi
+          node --experimental-strip-types external-runner/cli_run.ts

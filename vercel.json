@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npx --yes esbuild external-runner/http_handler.ts --bundle --platform=node --format=esm --target=node22 --outfile=api/_runner.mjs",
+  "outputDirectory": "external-runner/public",
+  "functions": {
+    "api/*.mjs": {
+      "maxDuration": 300
+    }
+  },
+  "rewrites": [
+    { "source": "/run", "destination": "/api/run" },
+    { "source": "/health", "destination": "/api/health" },
+    { "source": "/", "destination": "/api/health" }
+  ]
+}

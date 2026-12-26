@@ -10,7 +10,7 @@ import {
 import { createFunctionLogger, persistExecutionLog, sanitizeLogMessage } from "../_shared/logger.ts";
 import { expectedLatestClosedTimeMs } from "../_shared/validator.ts";
 
-const BATCH_SIZE = 6;
+const BATCH_SIZE = 24;
 const DEFAULT_MAX_WORKERS = 3;
 
 function scheduleBackground(promise: Promise<unknown>) {
@@ -191,7 +191,7 @@ Deno.serve(async (req) => {
             });
         }
 
-        let body: { force?: boolean; maxWorkers?: number; triggerSource?: string } = {};
+        let body: { force?: boolean; maxWorkers?: number; triggerSource?: string; localOnly?: boolean } = {};
         try {
             if (req.method === "POST") {
                 const raw = await req.text();
@@ -213,6 +213,97 @@ Deno.serve(async (req) => {
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
         const latest15mClosedMs = expectedLatestClosedTimeMs("15m", nowMs);
+
+        // 0. External Offload Delegation: forward scan trigger directly to Deno Deploy runner when configured
+        const externalRunnerUrl = (Deno.env.get("EXTERNAL_RUNNER_URL") ?? "").trim().replace(/\/+$/, "");
+        const externalRunnerSecret = (Deno.env.get("EXTERNAL_RUNNER_SECRET") ?? "").trim();
+        if (externalRunnerUrl && body.localOnly !== true) {
+            const headers = buildInternalServiceHeaders(supabaseServiceKey, logger.requestId);
+            if (externalRunnerSecret) {
+                headers["x-external-runner-secret"] = externalRunnerSecret;
+            }
+            const extTask = fetch(`${externalRunnerUrl}/run`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ force, triggerSource }),
+                signal: AbortSignal.timeout(12_000)
+            });
+
+            try {
+                const extResp = await Promise.race([
+                    extTask,
+                    new Promise<null>((r) => setTimeout(() => r(null), 2000))
+                ]);
+                if (extResp === null) {
+                    scheduleBackground(extTask.then((r) => r.body?.cancel?.()).catch(() => {}));
+                    logger.info("delegate_external_runner", "Delegated scan cycle asynchronously to external runner", {
+                        httpStatus: 202,
+                        details: { triggerSource, force }
+                    });
+                    return new Response(JSON.stringify({
+                        success: true,
+                        delegated: true,
+                        target: "external_runner",
+                        inFlight: true,
+                        requestId: logger.requestId,
+                        executionId: logger.executionId
+                    }), { headers: logger.responseHeaders(), status: 200 });
+                }
+
+                const extBody = await extResp.text().catch(() => "");
+                if (extResp.ok) {
+                    let parsed: any = null;
+                    try { parsed = extBody ? JSON.parse(extBody) : null; } catch { /* ignore */ }
+                    logger.info("delegate_external_runner", "External runner completed delegated scan cycle", {
+                        httpStatus: 200,
+                        details: { triggerSource, cycleId: parsed?.cycleId ?? null }
+                    });
+                    return new Response(JSON.stringify({
+                        success: true,
+                        delegated: true,
+                        target: "external_runner",
+                        ...(parsed && typeof parsed === "object" ? parsed : {}),
+                        requestId: logger.requestId,
+                        executionId: logger.executionId
+                    }), { headers: logger.responseHeaders(), status: 200 });
+                }
+
+                logger.warn("delegate_external_runner", "EXTERNAL_RUNNER_HTTP_FALLBACK", `External runner returned HTTP ${extResp.status}; falling back cleanly to local batches`, {
+                    httpStatus: extResp.status
+                });
+            } catch (extErr) {
+                logger.warn("delegate_external_runner", "EXTERNAL_RUNNER_FETCH_FALLBACK", `External runner unreachable (${sanitizeLogMessage(extErr)}); falling back cleanly to local batches`, {
+                    httpStatus: 502
+                });
+            }
+        }
+
+        // Prevent duplicate Supabase batch churn when an external runner already completed recently
+        if (!force && triggerSource === "pg_cron") {
+            const externalGuardFloorIso = new Date(nowMs - 20 * 60 * 1000).toISOString();
+            const { data: recentExternalRows } = await supabase
+                .from("scanner_cycles")
+                .select("cycle_id,trigger_source,status,started_at")
+                .eq("status", "COMPLETED")
+                .or("trigger_source.like.deno_%,trigger_source.like.vercel_%,trigger_source.like.github_%,trigger_source.like.external_%")
+                .gte("started_at", externalGuardFloorIso)
+                .order("started_at", { ascending: false })
+                .limit(1);
+
+            if (Array.isArray(recentExternalRows) && recentExternalRows.length > 0) {
+                logger.info("dispatch_skipped", "Skipped pg_cron dispatch because external runner is active", {
+                    httpStatus: 200,
+                    details: { recentExternalCycleId: recentExternalRows[0].cycle_id, recentTrigger: recentExternalRows[0].trigger_source }
+                });
+                return new Response(JSON.stringify({
+                    skipped: true,
+                    action: "EXTERNAL_RUNNER_ACTIVE",
+                    cycleId: recentExternalRows[0].cycle_id,
+                    requestId: logger.requestId,
+                    executionId: logger.executionId
+                }), { headers: logger.responseHeaders(), status: 200 });
+            }
+        }
 
         // 1. Acquire DB-backed distributed scheduler lock or recover interrupted/stale cycles
         const { data: lockRows, error: lockErr } = await supabase.rpc("acquire_scanner_cycle_or_recover", {
@@ -531,20 +622,27 @@ Deno.serve(async (req) => {
         });
         const batchStates = await loadDurableBatchStates(supabase, cycle.cycle_id, logger);
 
-        scheduleBackground(
-            invokeInternalEdgeFunction({
-                supabaseUrl,
-                serviceKey: supabaseServiceKey,
-                functionName: "price-watcher",
-                body: { triggerSource: "scanner-dispatcher" },
-                logger,
-                operation: "trigger_price_watcher",
-                supabase,
-                cycleId: cycle.cycle_id,
-                timeoutMs: 30_000,
-                suppressTimeoutErrorLog: true
-            })
-        );
+        const { count: watchingZoneCount } = await supabase
+            .from("ai_entry_setups")
+            .select("id", { count: "exact", head: true })
+            .eq("setup_status", "WATCHING_ZONE");
+
+        if ((watchingZoneCount ?? 0) > 0) {
+            scheduleBackground(
+                invokeInternalEdgeFunction({
+                    supabaseUrl,
+                    serviceKey: supabaseServiceKey,
+                    functionName: "price-watcher",
+                    body: { triggerSource: "scanner-dispatcher" },
+                    logger,
+                    operation: "trigger_price_watcher",
+                    supabase,
+                    cycleId: cycle.cycle_id,
+                    timeoutMs: 30_000,
+                    suppressTimeoutErrorLog: true
+                })
+            );
+        }
 
         if (workerStats.attempted > 0 && workerStats.accepted === 0) {
             const entry = logger.error(

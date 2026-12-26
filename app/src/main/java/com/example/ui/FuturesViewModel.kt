@@ -12,6 +12,7 @@ import com.example.analysis.GeminiInstitutionalAiClient
 import com.example.analysis.GeminiPositionAnalystClient
 import com.example.analysis.LiveGeminiAiBriefing
 import com.example.data.AuthOperationResult
+import com.example.data.AutoManagementRepository
 import com.example.data.BotPreferencesStore
 import com.example.data.BybitTradingApiClient
 import com.example.data.CloudSignalSyncWorker
@@ -217,6 +218,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
 
     private val cloudScannerRepo = com.example.data.CloudScannerRepository(application)
+    private val autoManagementRepo = AutoManagementRepository(authRepo)
+    private val _autoManagementState = MutableStateFlow(com.example.model.AutoManagementDashboardState())
+    val autoManagementState: StateFlow<com.example.model.AutoManagementDashboardState> = _autoManagementState.asStateFlow()
     private val connectivityObserver = NetworkConnectivityObserver(application)
     private var lastCloudSyncAttemptMs = 0L
 
@@ -1874,6 +1878,144 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearBybitTestStatus() {
         _bybitTestStatus.value = null
+    }
+
+    // ---- Dual Exchange Full Auto Position Management (Server-Backed, Default OFF) ----
+
+    fun refreshAutoManagement() {
+        viewModelScope.launch {
+            _autoManagementState.update { it.copy(isLoading = true, errorMessage = null) }
+            val result = autoManagementRepo.fetchDashboard()
+            result.onSuccess { snapshot ->
+                _autoManagementState.value = snapshot.copy(
+                    isLoading = false,
+                    statusMessage = _autoManagementState.value.statusMessage
+                )
+            }.onFailure { err ->
+                _autoManagementState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "Unable to load Auto Management")
+                }
+            }
+        }
+    }
+
+    fun reconcileAutoManagementNow() {
+        viewModelScope.launch {
+            _autoManagementState.update { it.copy(isReconciling = true, errorMessage = null, statusMessage = null) }
+            autoManagementRepo.reconcileNow().onSuccess { msg ->
+                _autoManagementState.update { it.copy(isReconciling = false, statusMessage = msg) }
+                refreshAutoManagement()
+            }.onFailure { err ->
+                _autoManagementState.update { it.copy(isReconciling = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun updateAutoManagementGlobal(enabled: Boolean) = updateAutoManagementToggle {
+        autoManagementRepo.updateSettings(globalEnabled = enabled)
+    }
+
+    fun updateAutoManagementBinance(enabled: Boolean) = updateAutoManagementToggle {
+        autoManagementRepo.updateSettings(binanceEnabled = enabled)
+    }
+
+    fun updateAutoManagementBybit(enabled: Boolean) = updateAutoManagementToggle {
+        autoManagementRepo.updateSettings(bybitEnabled = enabled)
+    }
+
+    fun toggleManagedPosition(positionKey: String, enabled: Boolean) = updateAutoManagementToggle {
+        autoManagementRepo.togglePosition(positionKey, enabled)
+    }
+
+    fun triggerAutoManagementEmergencyStop() {
+        viewModelScope.launch {
+            _autoManagementState.update { it.copy(isMutating = true, errorMessage = null, statusMessage = null) }
+            autoManagementRepo.triggerEmergencyStop().onSuccess {
+                _autoManagementState.update {
+                    it.copy(
+                        isMutating = false,
+                        statusMessage = "Emergency Stop activated. All switches forced OFF; exchange SL/TP preserved."
+                    )
+                }
+                refreshAutoManagement()
+            }.onFailure { err ->
+                _autoManagementState.update { it.copy(isMutating = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun resetAutoManagementEmergencyStop() = updateAutoManagementToggle {
+        autoManagementRepo.resetEmergencyStop()
+    }
+
+    fun saveServerExchangeCredentials(
+        exchange: com.example.model.AutoExchangeId,
+        environment: com.example.model.AutoExchangeEnvironment,
+        apiKey: String,
+        apiSecret: String,
+        tradeOnlyConfirmed: Boolean,
+        withdrawalsDisabledConfirmed: Boolean,
+        ipWhitelistAck: Boolean,
+        migratedFromDevice: Boolean
+    ) {
+        viewModelScope.launch {
+            _autoManagementState.update { it.copy(isMutating = true, errorMessage = null, statusMessage = null) }
+            autoManagementRepo.saveServerSideCredentials(
+                exchange = exchange,
+                environment = environment,
+                apiKey = apiKey,
+                apiSecret = apiSecret,
+                tradeOnlyConfirmed = tradeOnlyConfirmed,
+                withdrawalsDisabledConfirmed = withdrawalsDisabledConfirmed,
+                ipWhitelistAck = ipWhitelistAck,
+                migratedFromDevice = migratedFromDevice
+            ).onSuccess { msg ->
+                _autoManagementState.update { it.copy(isMutating = false, statusMessage = msg) }
+                refreshAutoManagement()
+            }.onFailure { err ->
+                _autoManagementState.update { it.copy(isMutating = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun migrateLegacyBybitCredentialsToServer() {
+        viewModelScope.launch {
+            val cfg = prefsStore.getConfigSnapshot()
+            val key = cfg.exchangeApiKey.trim()
+            val secret = cfg.exchangeApiSecret.trim()
+            if (key.isBlank() || secret.isBlank()) {
+                _autoManagementState.update { it.copy(errorMessage = "No on-device Bybit key found to migrate.") }
+                return@launch
+            }
+            val env = if (cfg.exchangeType.contains("LIVE", ignoreCase = true)) {
+                com.example.model.AutoExchangeEnvironment.LIVE
+            } else {
+                com.example.model.AutoExchangeEnvironment.TESTNET
+            }
+            // Non-destructive migration: NEVER deletes local BotPreferencesStore credentials automatically
+            saveServerExchangeCredentials(
+                exchange = com.example.model.AutoExchangeId.BYBIT,
+                environment = env,
+                apiKey = key,
+                apiSecret = secret,
+                tradeOnlyConfirmed = true,
+                withdrawalsDisabledConfirmed = true,
+                ipWhitelistAck = true,
+                migratedFromDevice = true
+            )
+        }
+    }
+
+    private fun updateAutoManagementToggle(block: suspend () -> Result<Unit>) {
+        viewModelScope.launch {
+            _autoManagementState.update { it.copy(isMutating = true, errorMessage = null, statusMessage = null) }
+            block().onSuccess {
+                _autoManagementState.update { it.copy(isMutating = false) }
+                refreshAutoManagement()
+            }.onFailure { err ->
+                _autoManagementState.update { it.copy(isMutating = false, errorMessage = err.message) }
+            }
+        }
     }
 
     override fun onCleared() {

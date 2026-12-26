@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -54,8 +56,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +102,11 @@ import com.example.ui.components.CoinLogo
 import com.example.ui.components.PairPickerSheet
 import com.example.ui.components.SignalBadge
 import com.example.ui.components.V2Badge
+import com.example.ui.components.V2EmptyState
+import com.example.ui.components.V2GlassCard
+import com.example.ui.components.V2LiveDot
+import com.example.ui.components.V2RecessedTile
+import com.example.ui.components.V2SegmentedControl
 import com.example.ui.components.V2SheetTopBar
 import com.example.ui.components.V2Switch
 import com.example.ui.components.formatClockTime
@@ -117,6 +126,7 @@ import com.example.ui.theme.MonoMetric
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.PillShape
 import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalHighlightBorder
 import com.example.ui.theme.TerminalSurface
 import com.example.ui.theme.TerminalSurfaceHigh
 import com.example.ui.theme.TextMuted
@@ -179,11 +189,16 @@ fun AlertsScreen(
     }
 
     var showCreateRuleSheet by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val liveCloudCount = remember(cloudSignals) {
+        val now = System.currentTimeMillis()
+        cloudSignals.count { it.isLiveActive(now) }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBg),
+            .background(Color.Transparent),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
@@ -193,19 +208,26 @@ fun AlertsScreen(
                 .fillMaxSize()
                 .widthIn(max = 860.dp)
         ) {
-            // HTML v2 Alerts Header: "Real-Time Signal Alerts" + ButtonShape "+ New Rule"
+            // Header: "Signal Alerts & Push" + "+ New Rule"
             item(key = "alerts_header", contentType = "header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Real-Time Signal Alerts",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = TextPrimary,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                    )
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Signal Alerts & Push",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                            color = TextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "24/7 Cloud radar push, custom triggers & risk guards",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
 
                     Button(
                         onClick = { showCreateRuleSheet = true },
@@ -214,18 +236,79 @@ fun AlertsScreen(
                             containerColor = BinanceGold,
                             contentColor = Color(0xFF141414)
                         ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier
-                            .height(40.dp)
+                            .minimumInteractiveComponentSize()
                             .testTag("create_alert_rule_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "New Alert Trigger",
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("New Rule", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+
+            // Live Push & Monitor Status Hero Card
+            item(key = "alerts_status_hero", contentType = "hero") {
+                val monitorOn = alertPrefs.backgroundMonitorActive
+                val statusAccent = when {
+                    !hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> BearCrimson
+                    monitorOn -> BullEmerald
+                    else -> BinanceGold
+                }
+                V2GlassCard(accentColor = statusAccent) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                V2LiveDot(color = statusAccent, active = monitorOn && hasNotifPermission)
+                                Text(
+                                    text = if (monitorOn) "LIVE MONITOR • ${botConfig.watchlist.size} PAIRS" else "MONITOR STANDBY",
+                                    style = MonoCaption.copy(fontWeight = FontWeight.ExtraBold, fontSize = 11.sp),
+                                    color = statusAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            V2Badge(
+                                text = if (fcmSyncState.isSynced) "FCM CLOUD" else "LOCAL",
+                                fgColor = if (fcmSyncState.isSynced) BullEmerald else VioletSignal
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            V2RecessedTile(
+                                label = "CLOUD LIVE",
+                                value = "$liveCloudCount Active",
+                                valueColor = if (liveCloudCount > 0) BullEmerald else TextSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            V2RecessedTile(
+                                label = "RULES ON",
+                                value = "${alertRules.count { it.enabled }} / ${alertRules.size}",
+                                valueColor = BinanceGold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            V2RecessedTile(
+                                label = "LOGGED",
+                                value = "${triggeredAlerts.size} Today",
+                                valueColor = InfoCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
@@ -271,7 +354,7 @@ fun AlertsScreen(
                                     contentColor = Color(0xFF141414)
                                 ),
                                 modifier = Modifier
-                                    .height(44.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("grant_notifications_button")
                             ) {
                                 Text("Allow Signal Notifications", fontWeight = FontWeight.ExtraBold)
@@ -281,322 +364,363 @@ fun AlertsScreen(
                 }
             }
 
-            // Main Alert Controls Card matching HTML v2
-            item(key = "monitor_controls", contentType = "monitor_card") {
-                Surface(
-                    color = TerminalSurface,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    shape = CardShape,
+            // 3-Tab Segmented Workspace: Cloud & Log | Rules | Push & Prefs
+            item(key = "alerts_segmented_tabs", contentType = "tabs") {
+                V2SegmentedControl(
+                    options = listOf(
+                        "Cloud & Log",
+                        "Rules (${alertRules.size})",
+                        "Push & Prefs"
+                    ),
+                    selectedIndex = selectedTab,
+                    onSelect = { selectedTab = it },
+                    activeColor = BinanceGold,
+                    testTagPrefix = "alerts_tab",
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        V2ToggleRow(
-                            title = "Background Real-Time Monitor",
-                            subtitle = if (alertPrefs.backgroundMonitorActive) {
-                                "Scanning ${botConfig.watchlist.size} pairs every ${botConfig.scanIntervalSeconds}s"
-                            } else {
-                                "Watches the market even when the app is closed"
-                            },
-                            checked = alertPrefs.backgroundMonitorActive,
-                            useGreen = true,
-                            testTag = "background_monitor_switch",
-                            onCheckedChange = { enabled ->
-                                if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                                onToggleBackgroundMonitor(enabled)
-                            }
-                        )
-
-                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 8.dp))
-
-                        V2ToggleRow(
-                            title = "Auto-Alert Watchlist Signals",
-                            subtitle = if (botConfig.analysisMode == AnalysisMode.HIGH_ACCURACY) {
-                                "Notify when High Accuracy confirms ≥${botConfig.highAccuracyScoreThreshold}/100"
-                            } else {
-                                "Push when watchlist pairs reach ≥${botConfig.minConfidencePct}%"
-                            },
-                            checked = alertPrefs.autoWatchlistAlerts,
-                            useGreen = true,
-                            testTag = "auto_watchlist_alerts_switch",
-                            onCheckedChange = { enabled ->
-                                onUpdateAlertPrefs { it.copy(autoWatchlistAlerts = enabled) }
-                            }
-                        )
-
-                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 8.dp))
-
-                        V2ToggleRow(
-                            title = "Strong Signals Only",
-                            subtitle = "Skip standard LONG / SHORT alerts",
-                            checked = alertPrefs.strongSignalsOnly,
-                            useGreen = true,
-                            testTag = "strong_signals_only_switch",
-                            onCheckedChange = { enabled ->
-                                onUpdateAlertPrefs { it.copy(strongSignalsOnly = enabled) }
-                            }
-                        )
-
-                        HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 10.dp))
-
-                        Text(
-                            text = "SIGNAL COOLDOWN",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.2.sp
-                            ),
-                            color = TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(7.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            listOf(5, 15, 30, 60).forEach { mins ->
-                                val active = alertPrefs.cooldownMinutes == mins
-                                Surface(
-                                    color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
-                                    border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
-                                    shape = PillShape,
-                                    modifier = Modifier
-                                        .clip(PillShape)
-                                        .clickable {
-                                            onUpdateAlertPrefs { it.copy(cooldownMinutes = mins) }
-                                        }
-                                ) {
-                                    Text(
-                                        text = "${mins}m",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = if (active) BinanceGold else TextSecondary,
-                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(13.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                V2Badge(
-                                    text = "☁ CLOUD PUSH (FCM • SUPABASE)",
-                                    fgColor = if (fcmSyncState.isSynced) BullEmerald else VioletSignal
-                                )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = fcmSyncState.syncStatusMessage,
-                                    style = MonoCaption.copy(fontSize = 10.5.sp),
-                                    color = TextSecondary,
-                                    maxLines = 1
-                                )
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(
-                                    onClick = onSyncFcmToken,
-                                    shape = ButtonShape,
-                                    border = BorderStroke(1.dp, TerminalBorder),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("sync_fcm_token_button")
-                                ) {
-                                    Text("Sync", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                                }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        } else {
-                                            onSendTestAlert()
-                                        }
-                                    },
-                                    shape = ButtonShape,
-                                    border = BorderStroke(1.dp, TerminalBorder),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("test_notification_button")
-                                ) {
-                                    Text("Test Push", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                                }
-                            }
-                        }
-                    }
-                }
+                )
             }
 
-            // Monitored Asset Triggers grouped card matching HTML v2
-            item(key = "monitored_triggers_card", contentType = "rules_card") {
-                Surface(
-                    color = TerminalSurface,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    shape = CardShape,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            when (selectedTab) {
+                0 -> {
+                    // Live Cloud Health & Confirmed Signals feed card
+                    item(key = "cloud_signals_feed_card", contentType = "cloud_signals_card") {
+                        CloudSignalsFeedCard(
+                            cloudSignals = cloudSignals,
+                            latestCycle = latestCloudCycle,
+                            healthSummary = cloudHealthSummary,
+                            isLoading = isCloudScannerLoading,
+                            errorMessage = cloudScannerError,
+                            onRefresh = onRefreshCloudScanner,
+                            onOpenChart = onOpenChart
+                        )
+                    }
+
+                    // Triggered Signal Log unified card
+                    item(key = "triggered_log_card", contentType = "log_card") {
+                        Surface(
+                            color = TerminalSurface,
+                            border = BorderStroke(1.dp, TerminalHighlightBorder),
+                            shape = CardShape,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Monitored Asset Triggers",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
-                            )
-                            V2Badge(
-                                text = "${alertRules.size}",
-                                fgColor = TextSecondary,
-                                bgColor = TerminalSurfaceHigh,
-                                borderColor = TerminalBorder
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        if (alertDiagnostics.isNotEmpty()) {
-                            Surface(
-                                color = BinanceGold.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.45f)),
-                                shape = TileShape,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 10.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "RULE DATA DIAGNOSTICS",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = BinanceGold
+                                        text = "Triggered Signal Log",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary
                                     )
-                                    alertDiagnostics.take(3).forEach { msg ->
-                                        Text(
-                                            text = "• $msg",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (triggeredAlerts.isNotEmpty()) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(BadgeShape)
+                                                    .clickable { onClearHistory() }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Clear",
+                                                    style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                                                    color = BearCrimson
+                                                )
+                                            }
+                                        }
+                                        V2Badge(
+                                            text = if (triggeredAlerts.isNotEmpty()) "${triggeredAlerts.size} • TODAY" else "TODAY",
+                                            fgColor = TextSecondary,
+                                            bgColor = TerminalSurfaceHigh,
+                                            borderColor = TerminalBorder
                                         )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                if (triggeredAlerts.isEmpty()) {
+                                    V2EmptyState(
+                                        icon = Icons.Default.NotificationsNone,
+                                        title = "No Triggered Signals Logged Yet",
+                                        subtitle = "Confirmed Long/Short push triggers and SL/TP1 snapshots will appear here automatically.",
+                                        accentColor = InfoCyan
+                                    )
+                                } else {
+                                    triggeredAlerts.forEachIndexed { idx, event ->
+                                        TriggeredAlertLogRow(
+                                            event = event,
+                                            onClick = { onOpenChart(event.symbol, Timeframe.fromCode(event.timeframeCode)) }
+                                        )
+                                        if (idx < triggeredAlerts.lastIndex) {
+                                            HorizontalDivider(
+                                                color = TerminalBorder.copy(alpha = 0.55f),
+                                                modifier = Modifier.padding(vertical = 9.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                        if (alertRules.isEmpty()) {
-                            Text(
-                                text = "Tap \"+ New Rule\" to monitor any Binance perpetual for Strong Long/Short, RSI extremes, or target price breakouts.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
-                            )
-                        } else {
-                            alertRules.forEachIndexed { idx, rule ->
-                                AlertRuleRow(
-                                    rule = rule,
-                                    onToggle = { onToggleRule(rule.id) },
-                                    onDelete = { onDeleteRule(rule.id) },
-                                    onOpen = { onOpenChart(rule.symbol, rule.timeframe) }
-                                )
-                                if (idx < alertRules.lastIndex) {
-                                    HorizontalDivider(
-                                        color = TerminalBorder.copy(alpha = 0.55f),
-                                        modifier = Modifier.padding(vertical = 8.dp)
+                    }
+                }
+
+                1 -> {
+                    // Monitored Asset Triggers grouped card
+                    item(key = "monitored_triggers_card", contentType = "rules_card") {
+                        Surface(
+                            color = TerminalSurface,
+                            border = BorderStroke(1.dp, TerminalHighlightBorder),
+                            shape = CardShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Monitored Asset Triggers",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary
                                     )
+                                    V2Badge(
+                                        text = "${alertRules.size}",
+                                        fgColor = BinanceGold,
+                                        bgColor = TerminalSurfaceHigh,
+                                        borderColor = TerminalBorder
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                if (alertDiagnostics.isNotEmpty()) {
+                                    Surface(
+                                        color = BinanceGold.copy(alpha = 0.12f),
+                                        border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.45f)),
+                                        shape = TileShape,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 10.dp)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "RULE DATA DIAGNOSTICS",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = BinanceGold
+                                            )
+                                            alertDiagnostics.take(3).forEach { msg ->
+                                                Text(
+                                                    text = "• $msg",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = TextSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (alertRules.isEmpty()) {
+                                    V2EmptyState(
+                                        icon = Icons.Default.NotificationsActive,
+                                        title = "No Custom Trigger Rules",
+                                        subtitle = "Monitor any Binance perpetual for Strong Long/Short, RSI extremes, or target price breakouts.",
+                                        accentColor = BinanceGold,
+                                        actionLabel = "+ Create Signal Rule",
+                                        onAction = { showCreateRuleSheet = true }
+                                    )
+                                } else {
+                                    alertRules.forEachIndexed { idx, rule ->
+                                        AlertRuleRow(
+                                            rule = rule,
+                                            onToggle = { onToggleRule(rule.id) },
+                                            onDelete = { onDeleteRule(rule.id) },
+                                            onOpen = { onOpenChart(rule.symbol, rule.timeframe) }
+                                        )
+                                        if (idx < alertRules.lastIndex) {
+                                            HorizontalDivider(
+                                                color = TerminalBorder.copy(alpha = 0.55f),
+                                                modifier = Modifier.padding(vertical = 8.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // Trade Lifecycle Alerts Card matching HTML v2
-            item(key = "trade_lifecycle_alerts", contentType = "trade_alerts_config") {
-                TradeLifecycleAlertsConfigCard(
-                    prefs = tradeNotifPrefs,
-                    onUpdatePrefs = onUpdateTradeNotifPrefs
-                )
-            }
-
-            // Live Cloud Health & Confirmed Signals feed card
-            item(key = "cloud_signals_feed_card", contentType = "cloud_signals_card") {
-                CloudSignalsFeedCard(
-                    cloudSignals = cloudSignals,
-                    latestCycle = latestCloudCycle,
-                    healthSummary = cloudHealthSummary,
-                    isLoading = isCloudScannerLoading,
-                    errorMessage = cloudScannerError,
-                    onRefresh = onRefreshCloudScanner,
-                    onOpenChart = onOpenChart
-                )
-            }
-
-            // Triggered Signal Log unified card matching HTML v2
-            item(key = "triggered_log_card", contentType = "log_card") {
-                Surface(
-                    color = TerminalSurface,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    shape = CardShape,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                else -> {
+                    // Main Alert Controls Card
+                    item(key = "monitor_controls", contentType = "monitor_card") {
+                        Surface(
+                            color = TerminalSurface,
+                            border = BorderStroke(1.dp, TerminalHighlightBorder),
+                            shape = CardShape,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Triggered Signal Log",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (triggeredAlerts.isNotEmpty()) {
-                                    Text(
-                                        text = "Clear",
-                                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
-                                        color = TextSecondary,
-                                        modifier = Modifier
-                                            .clip(BadgeShape)
-                                            .clickable { onClearHistory() }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                                V2Badge(
-                                    text = if (triggeredAlerts.isNotEmpty()) "${triggeredAlerts.size} • TODAY" else "TODAY",
-                                    fgColor = TextSecondary,
-                                    bgColor = TerminalSurfaceHigh,
-                                    borderColor = TerminalBorder
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                V2ToggleRow(
+                                    title = "Background Real-Time Monitor",
+                                    subtitle = if (alertPrefs.backgroundMonitorActive) {
+                                        "Scanning ${botConfig.watchlist.size} pairs every ${botConfig.scanIntervalSeconds}s"
+                                    } else {
+                                        "Watches the market even when the app is closed"
+                                    },
+                                    checked = alertPrefs.backgroundMonitorActive,
+                                    useGreen = true,
+                                    testTag = "background_monitor_switch",
+                                    onCheckedChange = { enabled ->
+                                        if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                        onToggleBackgroundMonitor(enabled)
+                                    }
                                 )
-                            }
-                        }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-                        if (triggeredAlerts.isEmpty()) {
-                            Text(
-                                text = "Triggered push notifications will appear here with entry, stop loss, and TP1 levels.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
-                            )
-                        } else {
-                            triggeredAlerts.forEachIndexed { idx, event ->
-                                TriggeredAlertLogRow(
-                                    event = event,
-                                    onClick = { onOpenChart(event.symbol, Timeframe.fromCode(event.timeframeCode)) }
+                                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 8.dp))
+
+                                V2ToggleRow(
+                                    title = "Auto-Alert Watchlist Signals",
+                                    subtitle = if (botConfig.analysisMode == AnalysisMode.HIGH_ACCURACY) {
+                                        "Notify when High Accuracy confirms ≥${botConfig.highAccuracyScoreThreshold}/100"
+                                    } else {
+                                        "Push when watchlist pairs reach ≥${botConfig.minConfidencePct}%"
+                                    },
+                                    checked = alertPrefs.autoWatchlistAlerts,
+                                    useGreen = true,
+                                    testTag = "auto_watchlist_alerts_switch",
+                                    onCheckedChange = { enabled ->
+                                        onUpdateAlertPrefs { it.copy(autoWatchlistAlerts = enabled) }
+                                    }
                                 )
-                                if (idx < triggeredAlerts.lastIndex) {
-                                    HorizontalDivider(
-                                        color = TerminalBorder.copy(alpha = 0.55f),
-                                        modifier = Modifier.padding(vertical = 9.dp)
-                                    )
+
+                                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 8.dp))
+
+                                V2ToggleRow(
+                                    title = "Strong Signals Only",
+                                    subtitle = "Skip standard LONG / SHORT alerts",
+                                    checked = alertPrefs.strongSignalsOnly,
+                                    useGreen = true,
+                                    testTag = "strong_signals_only_switch",
+                                    onCheckedChange = { enabled ->
+                                        onUpdateAlertPrefs { it.copy(strongSignalsOnly = enabled) }
+                                    }
+                                )
+
+                                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 10.dp))
+
+                                Text(
+                                    text = "SIGNAL COOLDOWN",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.2.sp
+                                    ),
+                                    color = TextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(7.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    listOf(5, 15, 30, 60).forEach { mins ->
+                                        val active = alertPrefs.cooldownMinutes == mins
+                                        Surface(
+                                            color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
+                                            border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
+                                            shape = PillShape,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(PillShape)
+                                                .clickable {
+                                                    onUpdateAlertPrefs { it.copy(cooldownMinutes = mins) }
+                                                }
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${mins}m",
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
+                                                    color = if (active) BinanceGold else TextSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(13.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        V2Badge(
+                                            text = "☁ CLOUD PUSH (FCM • SUPABASE)",
+                                            fgColor = if (fcmSyncState.isSynced) BullEmerald else VioletSignal
+                                        )
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Text(
+                                            text = fcmSyncState.syncStatusMessage,
+                                            style = MonoCaption.copy(fontSize = 10.5.sp),
+                                            color = TextSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            onClick = onSyncFcmToken,
+                                            shape = ButtonShape,
+                                            border = BorderStroke(1.dp, TerminalBorder),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("sync_fcm_token_button")
+                                        ) {
+                                            Text("Sync", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                } else {
+                                                    onSendTestAlert()
+                                                }
+                                            },
+                                            shape = ButtonShape,
+                                            border = BorderStroke(1.dp, TerminalBorder),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("test_notification_button")
+                                        ) {
+                                            Text("Test Push", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
+
+                    // Trade Lifecycle Alerts Card
+                    item(key = "trade_lifecycle_alerts", contentType = "trade_alerts_config") {
+                        TradeLifecycleAlertsConfigCard(
+                            prefs = tradeNotifPrefs,
+                            onUpdatePrefs = onUpdateTradeNotifPrefs
+                        )
                     }
                 }
             }
@@ -716,7 +840,7 @@ private fun TradeLifecycleAlertsConfigCard(
 
     Surface(
         color = TerminalSurface,
-        border = BorderStroke(1.dp, TerminalBorder),
+        border = BorderStroke(1.dp, TerminalHighlightBorder),
         shape = CardShape,
         modifier = Modifier
             .fillMaxWidth()
@@ -726,6 +850,7 @@ private fun TradeLifecycleAlertsConfigCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
                     .clickable { expanded = !expanded }
             ) {
                 Row(
@@ -854,17 +979,22 @@ private fun TradeLifecycleAlertsConfigCard(
                                 border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
                                 shape = PillShape,
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(PillShape)
                                     .clickable {
                                         onUpdatePrefs { it.copy(approachingThresholdPct = pct) }
                                     }
                             ) {
-                                Text(
-                                    text = "${pct.toInt()}%",
-                                    style = MonoCaption.copy(fontWeight = FontWeight.Bold),
-                                    color = if (active) BinanceGold else TextSecondary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = "${pct.toInt()}%",
+                                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                                        color = if (active) BinanceGold else TextSecondary
+                                    )
+                                }
                             }
                         }
                     }
@@ -889,10 +1019,11 @@ private fun TradeLifecycleAlertsConfigCard(
                                 shape = PillShape,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .minimumInteractiveComponentSize()
                                     .clip(PillShape)
                                     .clickable { onUpdatePrefs { it.copy(targetPriceSource = source) } }
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
                                     Text(
                                         text = source.label,
                                         style = MonoCaption.copy(fontWeight = FontWeight.Bold),
@@ -908,8 +1039,9 @@ private fun TradeLifecycleAlertsConfigCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
                             .clickable { advancedExpanded = !advancedExpanded }
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -965,7 +1097,10 @@ private fun AlertRuleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onOpen() },
+            .minimumInteractiveComponentSize()
+            .clip(BadgeShape)
+            .clickable { onOpen() }
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -1005,7 +1140,10 @@ private fun AlertRuleRow(
                 onCheckedChange = { onToggle() },
                 useGreen = true
             )
-            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
                 Icon(
                     imageVector = Icons.Default.DeleteOutline,
                     contentDescription = "Delete rule for ${rule.symbol}",
@@ -1027,9 +1165,10 @@ private fun TriggeredAlertLogRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .minimumInteractiveComponentSize()
             .clip(BadgeShape)
             .clickable { onClick() }
-            .padding(vertical = 2.dp)
+            .padding(vertical = 4.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1111,10 +1250,11 @@ private fun CreateAlertRuleSheet(
 
             Surface(
                 color = TerminalSurface,
-                border = BorderStroke(1.dp, TerminalBorder),
+                border = BorderStroke(1.dp, TerminalHighlightBorder),
                 shape = CardShape,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
                     .clip(CardShape)
                     .clickable { showPairPicker = true }
             ) {
@@ -1152,15 +1292,20 @@ private fun CreateAlertRuleSheet(
                         border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
                         shape = PillShape,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(PillShape)
                             .clickable { selectedTimeframe = tf }
                     ) {
-                        Text(
-                            text = tf.label,
-                            style = MonoMetric,
-                            color = if (active) BinanceGold else TextSecondary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = tf.label,
+                                style = MonoMetric,
+                                color = if (active) BinanceGold else TextSecondary
+                            )
+                        }
                     }
                 }
             }
@@ -1180,15 +1325,20 @@ private fun CreateAlertRuleSheet(
                                 shape = TileShape,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .minimumInteractiveComponentSize()
                                     .clip(TileShape)
                                     .clickable { selectedCondition = cond }
                             ) {
-                                Text(
-                                    text = cond.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (active) BullEmerald else TextSecondary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.CenterStart,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+                                ) {
+                                    Text(
+                                        text = cond.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (active) BullEmerald else TextSecondary
+                                    )
+                                }
                             }
                         }
                     }
@@ -1286,7 +1436,7 @@ private fun CloudSignalsFeedCard(
 
     Surface(
         color = TerminalSurface,
-        border = BorderStroke(1.dp, if (errorMessage != null || healthStatus == "FAILED") BearCrimson.copy(alpha = 0.5f) else TerminalBorder),
+        border = BorderStroke(1.dp, if (errorMessage != null || healthStatus == "FAILED") BearCrimson.copy(alpha = 0.55f) else TerminalHighlightBorder),
         shape = CardShape,
         modifier = Modifier
             .fillMaxWidth()
@@ -1532,6 +1682,7 @@ private fun CloudSignalsFeedCard(
                     shape = BadgeShape,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
                         .clip(BadgeShape)
                         .clickable { expiredExpanded = !expiredExpanded }
                         .testTag("expired_signals_toggle")

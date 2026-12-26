@@ -1226,6 +1226,54 @@ assert(
     "Lifecycle 14.6: Terminal STOPPED state is immutable and cannot transition further"
 );
 
+const testConfirmedLongHealthy = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_8",
+    symbol: "SOLUSDT",
+    direction: "CONFIRMED_LONG",
+    currentStatus: SignalLifecycleState.ACTIVE,
+    entryPrice: 150.0,
+    entryZoneLow: 149.0,
+    entryZoneHigh: 151.0,
+    stopLoss: 145.0,
+    tp1: 156.0,
+    tp2: 162.0,
+    tp3: 170.0,
+    expiresAtMs: Date.now() + 6 * 3600_000,
+    markPrice: 152.5,
+    highPrice: 153.5,
+    lowPrice: 149.2,
+    nowMs: Date.now()
+});
+assert(
+    testConfirmedLongHealthy.nextStatus === SignalLifecycleState.ACTIVE && !testConfirmedLongHealthy.hasStatusChanged,
+    "Lifecycle 14.7: CONFIRMED_LONG above SL remains ACTIVE and is never misclassified as SHORT"
+);
+
+const testChronologicalTp1Pullback = evaluateActiveSignalMonitoring({
+    signalId: "sig_test_9",
+    symbol: "AVAXUSDT",
+    direction: "CONFIRM_LONG",
+    currentStatus: SignalLifecycleState.ACTIVE,
+    entryPrice: 30.0,
+    entryZoneLow: 29.5,
+    entryZoneHigh: 30.2,
+    stopLoss: 28.5,
+    tp1: 32.0,
+    tp2: 34.0,
+    tp3: 36.0,
+    expiresAtMs: Date.now() + 6 * 3600_000,
+    markPrice: 31.2,
+    recentClosedCandles: [
+        { openTime: 1000, closeTime: 2000, high: 32.4, low: 30.1, close: 31.9 },
+        { openTime: 2000, closeTime: 3000, high: 31.8, low: 30.9, close: 31.2 }
+    ],
+    nowMs: Date.now()
+});
+assert(
+    testChronologicalTp1Pullback.nextStatus === SignalLifecycleState.TP1_HIT && testChronologicalTp1Pullback.eventType === "TP1_HIT",
+    "Lifecycle 14.8: CONFIRM_LONG detects inter-scan TP1 hit from chronological closed candles even after pullback"
+);
+
 // 15. AI Profit Management Parity Tests
 console.log("\n--- 15. AI Profit Management Parity Tests ---");
 

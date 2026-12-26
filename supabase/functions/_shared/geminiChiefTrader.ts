@@ -93,9 +93,24 @@ export async function runGeminiChiefTraderAnalysis(params: {
 }): Promise<GeminiChiefTraderForecast> {
     const symbol = params.symbol.trim().toUpperCase();
     const nowMs = params.nowMs ?? Date.now();
-    const primaryModel = (params.model || Deno.env.get("GEMINI_MODEL") || DEFAULT_CHIEF_MODEL).trim() || DEFAULT_CHIEF_MODEL;
-    const fallbackModel = (params.fallbackModel || Deno.env.get("GEMINI_FALLBACK_MODEL") || DEFAULT_CHIEF_FALLBACK_MODEL).trim() || DEFAULT_CHIEF_FALLBACK_MODEL;
-    const apiKey = params.apiKey || Deno.env.get("GEMINI_API_KEY");
+    const readEnv = (k: string): string | undefined => {
+        try {
+            const d = (globalThis as any).Deno?.env?.get?.(k);
+            if (d !== undefined && d !== null) return String(d);
+        } catch {
+            // Ignore missing Deno
+        }
+        try {
+            const p = (globalThis as any).process?.env?.[k];
+            if (p !== undefined && p !== null) return String(p);
+        } catch {
+            // Ignore missing process
+        }
+        return undefined;
+    };
+    const primaryModel = (params.model || readEnv("GEMINI_MODEL") || DEFAULT_CHIEF_MODEL).trim() || DEFAULT_CHIEF_MODEL;
+    const fallbackModel = (params.fallbackModel || readEnv("GEMINI_FALLBACK_MODEL") || DEFAULT_CHIEF_FALLBACK_MODEL).trim() || DEFAULT_CHIEF_FALLBACK_MODEL;
+    const apiKey = params.apiKey || readEnv("GEMINI_API_KEY");
     const maxIterations = Math.max(1, Math.min(params.maxToolIterations ?? 4, 8));
 
     const toolLogs: ToolCallLog[] = [];

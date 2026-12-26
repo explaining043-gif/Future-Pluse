@@ -1,8 +1,13 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -52,14 +57,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -291,7 +299,7 @@ fun V2SegmentedControl(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = TerminalSurfaceHigh,
+        color = DeepNavyCanvas,
         border = BorderStroke(1.dp, TerminalBorder),
         shape = SegControlShape,
         modifier = modifier
@@ -299,17 +307,33 @@ fun V2SegmentedControl(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             options.forEachIndexed { idx, label ->
                 val selected = idx == selectedIndex
+                val bgColor by animateColorAsState(
+                    targetValue = if (selected) TerminalSurfaceHigh else Color.Transparent,
+                    animationSpec = tween(180),
+                    label = "segBg"
+                )
+                val borderColor by animateColorAsState(
+                    targetValue = if (selected) activeColor.copy(alpha = 0.55f) else Color.Transparent,
+                    animationSpec = tween(180),
+                    label = "segBorder"
+                )
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) activeColor else TextSecondary,
+                    animationSpec = tween(180),
+                    label = "segText"
+                )
                 Surface(
-                    color = if (selected) TerminalSurface else Color.Transparent,
-                    border = if (selected) BorderStroke(1.dp, TerminalBorder) else null,
+                    color = bgColor,
+                    border = if (selected) BorderStroke(1.dp, borderColor) else null,
                     shape = SegItemShape,
                     modifier = Modifier
                         .weight(1f)
+                        .minimumInteractiveComponentSize()
                         .clip(SegItemShape)
                         .clickable { onSelect(idx) }
                         .then(
@@ -319,15 +343,28 @@ fun V2SegmentedControl(
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                        modifier = Modifier
+                            .then(
+                                if (selected) {
+                                    Modifier.background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                activeColor.copy(alpha = 0.14f),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                                } else Modifier
+                            )
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 fontSize = 12.sp
                             ),
-                            color = if (selected) activeColor else TextSecondary,
+                            color = labelColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -451,17 +488,28 @@ fun V2RecessedTile(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = TerminalSurfaceHigh,
+        color = DeepNavyCanvas,
         border = BorderStroke(1.dp, TerminalBorder),
         shape = TileShape,
         modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+        Column(
+            modifier = Modifier
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            TerminalSurfaceHigh.copy(alpha = 0.42f),
+                            ObsidianBg.copy(alpha = 0.35f)
+                        )
+                    )
+                )
+                .padding(horizontal = 11.dp, vertical = 9.dp)
+        ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.3.sp
+                    letterSpacing = 0.4.sp
                 ),
                 color = TextSecondary,
                 maxLines = 1,
@@ -572,22 +620,27 @@ fun V2SheetTopBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 trailingExtra?.invoke()
-                Surface(
-                    color = TerminalSurfaceHigh,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    shape = ButtonShape,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(36.dp)
+                        .minimumInteractiveComponentSize()
                         .clip(ButtonShape)
                         .clickable { onDismiss() }
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close sheet",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
+                    Surface(
+                        color = TerminalSurfaceHigh,
+                        border = BorderStroke(1.dp, TerminalBorder),
+                        shape = ButtonShape,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close sheet",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -705,6 +758,8 @@ fun PairPickerSheet(
                             color = BinanceGold,
                             shape = ButtonShape,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(ButtonShape)
                                 .clickable {
                                     onAddAllPerps()
                                     onDismiss()
@@ -715,7 +770,7 @@ fun PairPickerSheet(
                                 text = "Scan All (${availableContracts.size})",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = Color(0xFF141100),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                             )
                         }
                     }
@@ -893,3 +948,252 @@ fun PairPickerSheet(
         }
     }
 }
+
+@Composable
+fun V2LiveDot(
+    color: Color = BullEmerald,
+    active: Boolean = true,
+    size: Dp = 7.dp,
+    modifier: Modifier = Modifier
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "v2LiveDot")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.28f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "v2LiveDotAlpha"
+    )
+    Box(
+        modifier = modifier
+            .size(size)
+            .alpha(if (active) pulseAlpha else 0.45f)
+            .clip(CircleShape)
+            .background(color)
+    )
+}
+
+@Composable
+fun V2GlassCard(
+    accentColor: Color? = null,
+    borderColor: Color = accentColor?.copy(alpha = 0.45f) ?: TerminalBorder,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, borderColor),
+        shape = CardShape,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            (accentColor ?: TextPrimary).copy(alpha = 0.085f),
+                            DeepNavyCanvas.copy(alpha = 0.38f),
+                            ObsidianBg.copy(alpha = 0.16f)
+                        )
+                    )
+                )
+        ) {
+            if (accentColor != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    accentColor.copy(alpha = 0.72f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+fun V2RangeBar(
+    lowLabel: String,
+    highLabel: String,
+    progress: Float,
+    accentColor: Color = BullEmerald,
+    modifier: Modifier = Modifier
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = tween(durationMillis = 360),
+        label = "rangeBarProgress"
+    )
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = lowLabel,
+                style = MonoCaption.copy(fontSize = 10.sp),
+                color = TextMuted
+            )
+            Text(
+                text = "${(clamped * 100).toInt()}% of 24h range",
+                style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                color = accentColor
+            )
+            Text(
+                text = highLabel,
+                style = MonoCaption.copy(fontSize = 10.sp),
+                color = TextMuted
+            )
+        }
+        Spacer(modifier = Modifier.height(5.dp))
+        Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(TerminalSurfaceHigh)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedProgress.coerceAtLeast(0.02f))
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(accentColor.copy(alpha = 0.35f), accentColor)
+                        )
+                    )
+            )
+        }
+    }
+}
+
+@Composable
+fun V2SectionTitle(
+    title: String,
+    subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = title.uppercase(Locale.US),
+                style = MonoCaption.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.8.sp
+                ),
+                color = TextSecondary
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
+            }
+        }
+        trailing?.invoke()
+    }
+}
+
+@Composable
+fun V2EmptyState(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accentColor: Color = BinanceGold,
+    actionLabel: String? = null,
+    actionTestTag: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, TerminalBorder),
+        shape = CardShape,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 28.dp)
+        ) {
+            Surface(
+                color = accentColor.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+                shape = CircleShape,
+                modifier = Modifier.size(52.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = TextPrimary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                textAlign = TextAlign.Center
+            )
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Surface(
+                    color = accentColor,
+                    shape = ButtonShape,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(ButtonShape)
+                        .clickable { onAction() }
+                        .then(if (actionTestTag != null) Modifier.testTag(actionTestTag) else Modifier)
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color(0xFF0A0D12),
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+

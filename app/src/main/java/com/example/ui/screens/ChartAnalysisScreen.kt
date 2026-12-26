@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -101,7 +102,12 @@ import com.example.ui.components.OscillatorCard
 import com.example.ui.components.PairPickerSheet
 import com.example.ui.components.SignalBadge
 import com.example.ui.components.V2Badge
+import com.example.ui.components.V2EmptyState
+import com.example.ui.components.V2GlassCard
+import com.example.ui.components.V2LiveDot
+import com.example.ui.components.V2RangeBar
 import com.example.ui.components.V2RecessedTile
+import com.example.ui.components.V2SegmentedControl
 import com.example.ui.components.V2StatGrid
 import com.example.ui.components.decisionColors
 import com.example.ui.components.formatClockTime
@@ -126,6 +132,7 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.OrangeEma
 import com.example.ui.theme.PillShape
 import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalHighlightBorder
 import com.example.ui.theme.TerminalSurface
 import com.example.ui.theme.TerminalSurfaceHigh
 import com.example.ui.theme.TextMuted
@@ -159,6 +166,11 @@ fun ChartAnalysisScreen(
     onDismissBacktest: () -> Unit = {},
     onTrackPositionDraft: (ManualPositionDraft) -> Unit = {},
     onToggleElliottWave: () -> Unit = {},
+    onToggleEma: () -> Unit = {},
+    onToggleBollinger: () -> Unit = {},
+    onToggleSupportResistance: () -> Unit = {},
+    onToggleTradePlan: () -> Unit = {},
+    onToggleVolume: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showPairPicker by remember { mutableStateOf(false) }
@@ -193,7 +205,7 @@ fun ChartAnalysisScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBg),
+            .background(Color.Transparent),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -201,7 +213,7 @@ fun ChartAnalysisScreen(
                 .fillMaxSize()
                 .widthIn(max = 860.dp)
         ) {
-            // HTML v2 Top AppBar: "BTC/USDT [PERP]" + live pulsing BOT pill + square Refresh + circular Avatar
+            // Top Workstation Bar: Pair Pill + Live BOT Pill + Refresh + Account
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -209,57 +221,64 @@ fun ChartAnalysisScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                    color = TerminalSurface,
+                    border = BorderStroke(1.dp, TerminalHighlightBorder),
+                    shape = PillShape,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clip(BadgeShape)
+                        .clip(PillShape)
                         .clickable { showPairPicker = true }
-                        .padding(end = 6.dp)
                         .testTag("pair_selector_button")
                 ) {
-                    val (base, quote) = splitPerpSymbol(config.selectedSymbol)
-                    CoinLogo(
-                        symbol = config.selectedSymbol,
-                        size = 24.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "$base/$quote",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = TextPrimary
-                    )
-                    Spacer(modifier = Modifier.width(7.dp))
-                    val isSpotFallback = (uiState as? ChartUiState.Success)
-                        ?.analysis?.ticker?.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR
-                    Surface(
-                        color = if (isSpotFallback) BinanceGold.copy(alpha = 0.14f) else TerminalSurfaceHigh,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isSpotFallback) BinanceGold.copy(alpha = 0.55f) else TerminalBorder
-                        ),
-                        shape = RoundedCornerShape(5.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 8.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
                     ) {
+                        val (base, quote) = splitPerpSymbol(config.selectedSymbol)
+                        CoinLogo(
+                            symbol = config.selectedSymbol,
+                            size = 24.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (isSpotFallback) "SPOT FALLBACK" else "PERP",
-                            style = MonoCaption.copy(
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 0.6.sp
+                            text = "$base/$quote",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold
                             ),
-                            color = if (isSpotFallback) BinanceGold else TextSecondary,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            color = TextPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val isSpotFallback = (uiState as? ChartUiState.Success)
+                            ?.analysis?.ticker?.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR
+                        Surface(
+                            color = if (isSpotFallback) BinanceGold.copy(alpha = 0.14f) else TerminalSurfaceHigh,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSpotFallback) BinanceGold.copy(alpha = 0.55f) else TerminalBorder
+                            ),
+                            shape = RoundedCornerShape(5.dp)
+                        ) {
+                            Text(
+                                text = if (isSpotFallback) "SPOT" else "PERP",
+                                style = MonoCaption.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.6.sp
+                                ),
+                                color = if (isSpotFallback) BinanceGold else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = "Select Futures pair",
+                            tint = BinanceGold,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Default.ArrowDropDown,
-                        contentDescription = "Select Futures pair",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
                 }
 
                 Row(
@@ -366,21 +385,22 @@ fun ChartAnalysisScreen(
                 }
             }
 
-            // HTML v2 Timeframe Selector Pills
+            // Timeframe Selector Pills with guaranteed 48dp touch targets
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Timeframe.entries.forEach { tf ->
                     val active = tf == config.timeframe
                     Surface(
-                        color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
+                        color = if (active) BinanceGold.copy(alpha = 0.16f) else TerminalSurface,
                         border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
                         shape = PillShape,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(PillShape)
                             .clickable { onSelectTimeframe(tf) }
                             .testTag("timeframe_chip_${tf.code}")
@@ -389,31 +409,52 @@ fun ChartAnalysisScreen(
                             text = tf.label,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
                             ),
                             color = if (active) BinanceGold else TextSecondary,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             when (uiState) {
                 is ChartUiState.Loading -> {
                     Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = BinanceGold)
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = "Fetching ${config.selectedSymbol} live candles & computing TA...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
-                            )
+                        V2GlassCard(accentColor = BinanceGold) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(28.dp)
+                            ) {
+                                CircularProgressIndicator(color = BinanceGold)
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    V2LiveDot(color = BullEmerald, active = true)
+                                    Text(
+                                        text = "Loading ${config.selectedSymbol} (${config.timeframe.label})",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = TextPrimary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Fetching Binance perpetual candles & MTF indicators...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -488,6 +529,12 @@ fun ChartAnalysisScreen(
                     var selectedCandleIndex by remember(analysis.symbol, analysis.timeframe) {
                         mutableStateOf<Int?>(null)
                     }
+                    var chartZoomOverride by remember(visibleCandlesCount, analysis.symbol, analysis.timeframe) {
+                        mutableStateOf<Int?>(null)
+                    }
+                    var chartPanOffset by remember(analysis.symbol, analysis.timeframe) {
+                        mutableIntStateOf(0)
+                    }
                     var selectedWaveCountId by rememberSaveable(
                         analysis.symbol,
                         analysis.timeframe,
@@ -495,9 +542,10 @@ fun ChartAnalysisScreen(
                     ) {
                         mutableStateOf(ewAnalysis?.overlay?.activeCountId)
                     }
+                    var chartWorkspaceTab by rememberSaveable { mutableIntStateOf(0) }
 
                     LazyColumn(
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -534,15 +582,6 @@ fun ChartAnalysisScreen(
                             TickerHeroCard(analysis = analysis)
                         }
 
-                        if (matchingCloudSignal != null) {
-                            item(key = "canonical_cloud_signal", contentType = "canonical_cloud_signal") {
-                                CanonicalCloudSignalCard(
-                                    signal = matchingCloudSignal,
-                                    isOfflineFallback = false
-                                )
-                            }
-                        }
-
                         item(key = "interactive_chart", contentType = "candlestick_chart") {
                             InteractiveFuturesChart(
                                 analysis = analysis,
@@ -553,17 +592,37 @@ fun ChartAnalysisScreen(
                                 onCycleZoom = onCycleZoom,
                                 selectedWaveCountId = selectedWaveCountId,
                                 onSelectWaveCount = { selectedWaveCountId = it },
-                                onToggleElliottWave = onToggleElliottWave
+                                onToggleElliottWave = onToggleElliottWave,
+                                onToggleEma = onToggleEma,
+                                onToggleBollinger = onToggleBollinger,
+                                onToggleSupportResistance = onToggleSupportResistance,
+                                onToggleTradePlan = onToggleTradePlan,
+                                onToggleVolume = onToggleVolume,
+                                externalZoomCount = chartZoomOverride,
+                                onExternalZoomCountChange = { chartZoomOverride = it },
+                                externalPanOffset = chartPanOffset,
+                                onExternalPanOffsetChange = { chartPanOffset = it }
                             )
                         }
 
                         item(key = "oscillator_pane", contentType = "oscillator_card") {
                             OscillatorCard(
                                 analysis = analysis,
-                                visibleCount = visibleCandlesCount,
+                                visibleCount = chartZoomOverride ?: visibleCandlesCount,
                                 oscillatorType = oscillatorType,
                                 selectedLocalIndex = selectedCandleIndex,
-                                onSelectOscillator = onSelectOscillator
+                                onSelectOscillator = onSelectOscillator,
+                                panOffsetFromRight = chartPanOffset
+                            )
+                        }
+
+                        item(key = "workspace_tab_bar", contentType = "workspace_tabs") {
+                            V2SegmentedControl(
+                                options = listOf("Plan & AI", "Wave & Hist", "Gates & Tech", "All"),
+                                selectedIndex = chartWorkspaceTab,
+                                onSelect = { chartWorkspaceTab = it },
+                                activeColor = BinanceGold,
+                                testTagPrefix = "chart_workspace_tab"
                             )
                         }
 
@@ -575,33 +634,65 @@ fun ChartAnalysisScreen(
                             }
                             ?.elliottInsight
 
-                        item(key = "live_gemini_ai_analyst", contentType = "live_gemini_ai") {
-                            LiveGeminiAiAnalystCard(
-                                aiState = geminiAiState,
-                                symbol = analysis.symbol,
-                                timeframe = analysis.timeframe,
-                                onAnalyzeClick = onRunGeminiAi
-                            )
-                        }
+                        val showPlanAi = chartWorkspaceTab == 0 || chartWorkspaceTab == 3
+                        val showWaveHist = chartWorkspaceTab == 1 || chartWorkspaceTab == 3
+                        val showGatesTech = chartWorkspaceTab == 2 || chartWorkspaceTab == 3
 
-                        if (haEval != null) {
-                            item(key = "high_acc_verdict", contentType = "ha_verdict") {
-                                HighAccuracyVerdictCard(
-                                    eval = haEval,
-                                    config = config,
-                                    onRunBacktest = onRunBacktest,
-                                    onTrackTrade = {
-                                        val draft = buildManualDraftFromHighAccuracy(
-                                            eval = haEval,
-                                            analysis = analysis,
-                                            config = config,
-                                            matchedSignalId = matchingCloudSignal?.signalId
-                                        )
-                                        if (draft != null) onTrackPositionDraft(draft)
-                                    }
-                                )
+                        if (showPlanAi) {
+                            if (matchingCloudSignal != null) {
+                                item(key = "canonical_cloud_signal", contentType = "canonical_cloud_signal") {
+                                    CanonicalCloudSignalCard(
+                                        signal = matchingCloudSignal,
+                                        isOfflineFallback = false
+                                    )
+                                }
                             }
 
+                            if (haEval != null) {
+                                item(key = "high_acc_verdict", contentType = "ha_verdict") {
+                                    HighAccuracyVerdictCard(
+                                        eval = haEval,
+                                        config = config,
+                                        onRunBacktest = onRunBacktest,
+                                        onTrackTrade = {
+                                            val draft = buildManualDraftFromHighAccuracy(
+                                                eval = haEval,
+                                                analysis = analysis,
+                                                config = config,
+                                                matchedSignalId = matchingCloudSignal?.signalId
+                                            )
+                                            if (draft != null) onTrackPositionDraft(draft)
+                                        }
+                                    )
+                                }
+                            } else {
+                                item(key = "bot_verdict", contentType = "std_verdict") {
+                                    BotVerdictCard(
+                                        analysis = analysis,
+                                        config = config,
+                                        onTrackTrade = {
+                                            val draft = buildManualDraftFromStandard(
+                                                analysis = analysis,
+                                                config = config,
+                                                matchedSignalId = matchingCloudSignal?.signalId
+                                            )
+                                            if (draft != null) onTrackPositionDraft(draft)
+                                        }
+                                    )
+                                }
+                            }
+
+                            item(key = "live_gemini_ai_analyst", contentType = "live_gemini_ai") {
+                                LiveGeminiAiAnalystCard(
+                                    aiState = geminiAiState,
+                                    symbol = analysis.symbol,
+                                    timeframe = analysis.timeframe,
+                                    onAnalyzeClick = onRunGeminiAi
+                                )
+                            }
+                        }
+
+                        if (showWaveHist) {
                             item(key = "elliott_wave_card", contentType = "elliott_wave_intelligence") {
                                 ElliottWaveIntelligenceCard(
                                     analysis = ewAnalysis,
@@ -613,63 +704,46 @@ fun ChartAnalysisScreen(
                                 )
                             }
 
-                            analysis.historicalIntelligence?.let { histRep ->
+                            val histRep = analysis.historicalIntelligence
+                            if (histRep != null) {
                                 item(key = "historical_intelligence_card", contentType = "historical_intelligence") {
                                     HistoricalIntelligenceCard(
                                         report = histRep,
-                                        evidenceImpact = haEval.historicalEvidenceImpact ?: histRep.evidenceImpact
+                                        evidenceImpact = haEval?.historicalEvidenceImpact ?: histRep.evidenceImpact
                                     )
                                 }
-                            }
-
-                            item(key = "high_acc_checklist", contentType = "ha_checklist") {
-                                HighAccuracyChecklistCard(eval = haEval)
-                            }
-
-                            haEval.explainableReport?.let { rep ->
-                                item(key = "explainable_analysis_report", contentType = "explainable_report") {
-                                    ExplainableAnalysisCard(report = rep)
-                                }
-                            }
-                        } else {
-                            item(key = "bot_verdict", contentType = "std_verdict") {
-                                BotVerdictCard(
-                                    analysis = analysis,
-                                    config = config,
-                                    onTrackTrade = {
-                                        val draft = buildManualDraftFromStandard(
-                                            analysis = analysis,
-                                            config = config,
-                                            matchedSignalId = matchingCloudSignal?.signalId
-                                        )
-                                        if (draft != null) onTrackPositionDraft(draft)
-                                    }
-                                )
-                            }
-
-                            item(key = "elliott_wave_card_std", contentType = "elliott_wave_intelligence") {
-                                ElliottWaveIntelligenceCard(
-                                    analysis = ewAnalysis,
-                                    selectedCountId = selectedWaveCountId,
-                                    onSelectCount = { selectedWaveCountId = it },
-                                    cloudWaveSummary = matchingCloudSignal?.elliottWaveSummary,
-                                    cloudAiInsight = matchingCloudSignal?.elliottAiInsight,
-                                    localAiInsight = localWaveAiInsight
-                                )
-                            }
-
-                            analysis.historicalIntelligence?.let { histRep ->
-                                item(key = "historical_intelligence_card_std", contentType = "historical_intelligence") {
-                                    HistoricalIntelligenceCard(report = histRep)
+                            } else if (chartWorkspaceTab == 1) {
+                                item(key = "historical_empty", contentType = "empty_state") {
+                                    V2EmptyState(
+                                        icon = Icons.Default.AutoGraph,
+                                        title = "Historical Analogues Pending",
+                                        subtitle = "Pull down or switch to 15m/1h/4h to compute historical regime performance for ${analysis.symbol}.",
+                                        accentColor = InfoCyan
+                                    )
                                 }
                             }
                         }
 
-                        item(key = "technical_breakdown", contentType = "technical_breakdown") {
-                            TechnicalBreakdownAccordion(
-                                analysis = analysis,
-                                ha = haEval
-                            )
+                        if (showGatesTech) {
+                            if (haEval != null) {
+                                item(key = "high_acc_checklist", contentType = "ha_checklist") {
+                                    HighAccuracyChecklistCard(eval = haEval)
+                                }
+
+                                haEval.explainableReport?.let { rep ->
+                                    item(key = "explainable_analysis_report", contentType = "explainable_report") {
+                                        ExplainableAnalysisCard(report = rep)
+                                    }
+                                }
+                            }
+
+                            item(key = "technical_breakdown", contentType = "technical_breakdown") {
+                                TechnicalBreakdownAccordion(
+                                    analysis = analysis,
+                                    ha = haEval,
+                                    initiallyExpanded = chartWorkspaceTab == 2
+                                )
+                            }
                         }
                     }
                 }
@@ -699,12 +773,12 @@ private fun TickerHeroCard(analysis: ChartAnalysis) {
     val ticker = analysis.ticker
     val isUp = ticker.priceChangePercent24h >= 0.0
     val changeColor = if (isUp) BullEmerald else BearCrimson
+    val rangeSpan = (ticker.high24h - ticker.low24h).takeIf { it > 0.0 } ?: 1.0
+    val rangeProgress = ((ticker.lastPrice - ticker.low24h) / rangeSpan).toFloat().coerceIn(0f, 1f)
 
-    Surface(
-        color = TerminalSurface,
-        border = BorderStroke(1.dp, TerminalBorder),
-        shape = CardShape,
-        modifier = Modifier.fillMaxWidth()
+    V2GlassCard(
+        accentColor = changeColor,
+        borderColor = TerminalHighlightBorder
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -715,19 +789,28 @@ private fun TickerHeroCard(analysis: ChartAnalysis) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = formatPrice(ticker.lastPrice),
-                        style = MonoPriceLarge.copy(fontSize = 27.sp),
+                        style = MonoPriceLarge.copy(fontSize = 30.sp, fontWeight = FontWeight.ExtraBold),
                         color = TextPrimary
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = changeColor.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, changeColor.copy(alpha = 0.38f)),
+                            shape = BadgeShape
+                        ) {
+                            Text(
+                                text = "${if (isUp) "▲ +" else "▼ "}${String.format(Locale.US, "%.2f", ticker.priceChangePercent24h)}%",
+                                style = MonoMetric.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                color = changeColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                         Text(
-                            text = "${if (isUp) "▲ +" else "▼ "}${String.format(Locale.US, "%.2f", ticker.priceChangePercent24h)}%",
-                            style = MonoMetric.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                            color = changeColor
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "today • ${ticker.feedSource.displayLabel}",
+                            text = ticker.feedSource.displayLabel,
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                             maxLines = 1,
@@ -753,7 +836,17 @@ private fun TickerHeroCard(analysis: ChartAnalysis) {
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            if (ticker.high24h > ticker.low24h) {
+                Spacer(modifier = Modifier.height(12.dp))
+                V2RangeBar(
+                    lowLabel = "L ${formatPrice(ticker.low24h)}",
+                    highLabel = "H ${formatPrice(ticker.high24h)}",
+                    progress = rangeProgress,
+                    accentColor = changeColor
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             val fourthLabel = if (ticker.fundingRate != null) "Funding" else "Regime"
             val fourthValue = if (ticker.fundingRate != null) {
@@ -789,11 +882,9 @@ private fun BotVerdictCard(
     val (accent, _) = signalColors(analysis.direction)
     var showRiskDetails by rememberSaveable(analysis.symbol, analysis.timeframe) { mutableStateOf(false) }
 
-    Surface(
-        color = TerminalSurface,
-        border = BorderStroke(1.dp, TerminalBorder),
-        shape = CardShape,
-        modifier = Modifier.fillMaxWidth()
+    V2GlassCard(
+        accentColor = if (analysis.direction != SignalDirection.NEUTRAL) accent else null,
+        borderColor = if (analysis.direction != SignalDirection.NEUTRAL) accent.copy(alpha = 0.45f) else TerminalBorder
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -1002,20 +1093,20 @@ private fun BotVerdictCard(
 @Composable
 private fun TechnicalBreakdownAccordion(
     analysis: ChartAnalysis,
-    ha: HighAccuracyEvaluation?
+    ha: HighAccuracyEvaluation?,
+    initiallyExpanded: Boolean = false
 ) {
-    var expanded by rememberSaveable(analysis.symbol, analysis.timeframe) { mutableStateOf(false) }
+    var expanded by rememberSaveable(analysis.symbol, analysis.timeframe, initiallyExpanded) {
+        mutableStateOf(initiallyExpanded)
+    }
 
-    Surface(
-        color = TerminalSurface,
-        border = BorderStroke(1.dp, TerminalBorder),
-        shape = CardShape,
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    V2GlassCard(borderColor = TerminalBorder) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(TileShape)
                     .clickable { expanded = !expanded },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -1184,13 +1275,10 @@ private fun CanonicalCloudSignalCard(
         else -> BinanceGold.copy(alpha = 0.45f)
     }
 
-    Surface(
-        color = TerminalSurface,
-        border = BorderStroke(1.dp, borderColor),
-        shape = CardShape,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("canonical_cloud_signal_card")
+    V2GlassCard(
+        accentColor = statusColor,
+        borderColor = borderColor,
+        modifier = Modifier.testTag("canonical_cloud_signal_card")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(

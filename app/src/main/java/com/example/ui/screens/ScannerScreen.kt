@@ -43,8 +43,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +87,9 @@ import com.example.ui.components.CoinLogo
 import com.example.ui.components.PairPickerSheet
 import com.example.ui.components.SignalBadge
 import com.example.ui.components.V2Badge
+import com.example.ui.components.V2EmptyState
+import com.example.ui.components.V2LiveDot
+import com.example.ui.components.V2SegmentedControl
 import com.example.ui.components.decisionColors
 import com.example.ui.components.formatClockTime
 import com.example.ui.components.formatPrice
@@ -97,6 +102,7 @@ import com.example.ui.theme.BinanceGold
 import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.ButtonShape
 import com.example.ui.theme.CardShape
+import com.example.ui.theme.DeepNavyCanvas
 import com.example.ui.theme.InfoCyan
 import com.example.ui.theme.MonoCaption
 import com.example.ui.theme.ObsidianBg
@@ -104,6 +110,7 @@ import com.example.ui.theme.PillShape
 import com.example.ui.theme.SegControlShape
 import com.example.ui.theme.SegItemShape
 import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalHighlightBorder
 import com.example.ui.theme.TerminalSurface
 import com.example.ui.theme.TerminalSurfaceHigh
 import com.example.ui.theme.TextMuted
@@ -136,16 +143,27 @@ fun ScannerScreen(
     modifier: Modifier = Modifier
 ) {
     var showAddPairSheet by remember { mutableStateOf(false) }
+    var scannerViewTab by rememberSaveable { mutableIntStateOf(0) }
 
     // 60 FPS Optimization: memoize sorted/filtered list rather than sorting inside composition
     val displayed = remember(scannerState.results, scannerState.filter, scannerState.sort) {
         scannerState.filteredResults
     }
 
+    val cloudStatusText = cloudHealthSummary?.healthStatus?.uppercase(Locale.US)?.takeIf { it.isNotBlank() }
+        ?: latestCloudCycle?.status?.uppercase(Locale.US)
+        ?: if (isCloudScannerLoading) "SYNCING" else "READY"
+    val cloudStatusColor = when (cloudStatusText) {
+        "HEALTHY", "COMPLETED", "OK" -> BullEmerald
+        "RUNNING", "PROCESSING", "SYNCING" -> BinanceGold
+        "FAILED", "OFFLINE" -> BearCrimson
+        else -> InfoCyan
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBg),
+            .background(Color.Transparent),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -153,18 +171,18 @@ fun ScannerScreen(
                 .fillMaxSize()
                 .widthIn(max = 860.dp)
         ) {
-            // HTML v2 Scanner Header
+            // Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
-                        text = "Binance Perp Scanner",
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "Perp Market Scanner",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
                         color = TextPrimary
                     )
                     val statusText = when {
@@ -184,15 +202,14 @@ fun ScannerScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(top = 2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val usingSpotFallback = scannerState.results.any {
                         it.ticker.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR
                     }
                     V2Badge(
                         text = when {
-                            usingSpotFallback -> "SPOT FALLBACK"
+                            usingSpotFallback -> "SPOT"
                             config.analysisMode == AnalysisMode.HIGH_ACCURACY -> "PERPS • HA"
                             else -> "PERPS"
                         },
@@ -202,27 +219,28 @@ fun ScannerScreen(
                     )
                     Surface(
                         color = TerminalSurfaceHigh,
-                        border = BorderStroke(1.dp, TerminalBorder),
-                        shape = BadgeShape,
+                        border = BorderStroke(1.dp, TerminalHighlightBorder),
+                        shape = PillShape,
                         modifier = Modifier
-                            .clip(BadgeShape)
+                            .minimumInteractiveComponentSize()
+                            .clip(PillShape)
                             .clickable { showAddPairSheet = true }
                             .testTag("add_pair_button")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Add,
                                 contentDescription = "Browse or add Binance perps",
                                 tint = BinanceGold,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(14.dp)
                             )
-                            Spacer(modifier = Modifier.width(2.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = "Perps",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                                 color = TextPrimary
                             )
                         }
@@ -230,264 +248,321 @@ fun ScannerScreen(
                 }
             }
 
-            // Full-width ButtonShape (10dp) Gold SCAN / STOP CTA matching HTML v2
-            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
-                if (scannerState.isScanning) {
-                    Button(
-                        onClick = onStopScan,
-                        shape = ButtonShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BearCrimson,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .testTag("stop_scan_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Stop,
-                            contentDescription = "Stop scan",
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("STOP SCAN", fontWeight = FontWeight.ExtraBold)
-                    }
-                } else {
-                    Button(
-                        onClick = onScanNow,
-                        shape = ButtonShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BinanceGold,
-                            contentColor = Color(0xFF141414)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .testTag("scan_all_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = "Scan selected universe",
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(7.dp))
-                        Text("SCAN", fontWeight = FontWeight.ExtraBold)
-                    }
-                }
-            }
-
-            if (scannerState.isScanning) {
-                val progress = if (scannerState.progressTotal > 0) {
-                    scannerState.progressDone.toFloat() / scannerState.progressTotal.toFloat()
-                } else 0f
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        color = BinanceGold,
-                        trackColor = TerminalSurfaceHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape)
-                    )
-                }
-            } else {
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-
-            // UNIVERSE Segmented Control matching HTML .seg
-            Column(modifier = Modifier.padding(horizontal = 14.dp)) {
-                Text(
-                    text = "UNIVERSE",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.2.sp
-                    ),
-                    color = TextSecondary
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    color = TerminalSurfaceHigh,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    shape = SegControlShape,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        ScannerUniverse.entries.forEach { universe ->
-                            val active = universe == config.scannerUniverse
-                            val label = when (universe) {
-                                ScannerUniverse.WATCHLIST -> "Watchlist (${config.watchlist.size})"
-                                ScannerUniverse.TOP_30 -> "Top 30 Vol"
-                                ScannerUniverse.ALL_PERPS -> "All Perps (${allPerpContracts.size})"
-                            }
-                            Surface(
-                                color = if (active) TerminalSurface else Color.Transparent,
-                                border = if (active) BorderStroke(1.dp, TerminalBorder) else null,
-                                shape = SegItemShape,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(SegItemShape)
-                                    .clickable { onSelectUniverse(universe) }
-                                    .testTag("scanner_universe_${universe.name.lowercase()}")
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp
-                                        ),
-                                        color = if (active) BinanceGold else TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Filter chips + SORT badge matching HTML
-            Row(
+            // Live 24/7 Cloud Pulse Banner (1-tap jump to Cloud Radar)
+            Surface(
+                color = TerminalSurface,
+                border = BorderStroke(1.dp, cloudStatusColor.copy(alpha = 0.45f)),
+                shape = TileShape,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 14.dp)
+                    .minimumInteractiveComponentSize()
+                    .clip(TileShape)
+                    .clickable { scannerViewTab = 1 }
             ) {
-                ScannerFilter.entries.forEach { filter ->
-                    val active = filter == scannerState.filter
-                    Surface(
-                        color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
-                        border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
-                        shape = PillShape,
-                        modifier = Modifier
-                            .clip(PillShape)
-                            .clickable { onSelectFilter(filter) }
-                            .testTag("scanner_filter_${filter.name.lowercase()}")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                listOf(
+                                    cloudStatusColor.copy(alpha = 0.08f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
+                        V2LiveDot(color = cloudStatusColor, active = cloudStatusText != "FAILED" && cloudStatusText != "OFFLINE")
+                        val cloudDone = cloudHealthSummary?.completedSymbols ?: latestCloudCycle?.completedSymbols ?: 0
+                        val cloudTotal = cloudHealthSummary?.totalSymbols ?: latestCloudCycle?.totalSymbols ?: cloudSymbols.size
                         Text(
-                            text = filter.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = if (active) BinanceGold else TextSecondary,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                            text = "Cloud 15m Engine: $cloudStatusText • $cloudDone/$cloudTotal pairs",
+                            style = MonoCaption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-
-                Spacer(modifier = Modifier.width(2.dp))
-                val nextSort = ScannerSort.entries[(scannerState.sort.ordinal + 1) % ScannerSort.entries.size]
-                Surface(
-                    color = TerminalSurfaceHigh,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    shape = BadgeShape,
-                    modifier = Modifier
-                        .clip(BadgeShape)
-                        .clickable { onSelectSort(nextSort) }
-                        .testTag("scanner_sort_button")
-                ) {
-                    Text(
-                        text = "SORT: ${scannerState.sort.label.uppercase()} ▾",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 10.5.sp,
-                            letterSpacing = 0.4.sp
-                        ),
-                        color = TextSecondary,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                    V2Badge(
+                        text = "${cloudSignals.size} SIGNALS",
+                        fgColor = if (cloudSignals.isNotEmpty()) BullEmerald else InfoCyan,
+                        shape = PillShape
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            LazyColumn(
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                if (displayed.isEmpty() && !scannerState.isScanning) {
-                    item(key = "scanner_empty_state", contentType = "empty_state") {
-                        Box(
+            // Primary Mode Switcher: Device Live Scan vs 24/7 Cloud Radar
+            V2SegmentedControl(
+                options = listOf(
+                    "Device Scan (${displayed.size})",
+                    "Cloud Radar (${cloudSignals.size})"
+                ),
+                selectedIndex = scannerViewTab,
+                onSelect = { scannerViewTab = it },
+                activeColor = BinanceGold,
+                testTagPrefix = "scanner_view_tab",
+                modifier = Modifier.padding(horizontal = 14.dp)
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (scannerViewTab == 0) {
+                // Full-width SCAN / STOP CTA
+                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    if (scannerState.isScanning) {
+                        Button(
+                            onClick = onStopScan,
+                            shape = ButtonShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BearCrimson,
+                                contentColor = Color.White
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 32.dp, horizontal = 24.dp),
-                            contentAlignment = Alignment.Center
+                                .height(48.dp)
+                                .testTag("stop_scan_button")
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    imageVector = Icons.Default.Radar,
-                                    contentDescription = null,
-                                    tint = TextMuted,
-                                    modifier = Modifier.size(42.dp)
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = scannerState.errorMessage ?: "No setups match the current filter.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextSecondary
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    items(
-                        items = displayed,
-                        key = { it.symbol },
-                        contentType = { "scanner_signal_card" }
-                    ) { item ->
-                        ScannerSignalCard(
-                            analysis = item,
-                            canRemove = config.scannerUniverse == ScannerUniverse.WATCHLIST && config.watchlist.size > 1,
-                            onClick = { onOpenChart(item.symbol) },
-                            onRemove = { onRemovePair(item.symbol) }
-                        )
-                    }
-
-                    if (displayed.isNotEmpty()) {
-                        item(key = "scanner_footer_meta", contentType = "footer_meta") {
-                            val updatedText = scannerState.lastScanMillis?.let { " • updated ${formatClockTime(it)}" } ?: ""
-                            Text(
-                                text = "${displayed.size} pairs shown$updatedText",
-                                style = MonoCaption.copy(fontSize = 11.sp),
-                                color = TextMuted,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 2.dp),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = "Stop scan",
+                                modifier = Modifier.size(17.dp)
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("STOP SCAN", fontWeight = FontWeight.ExtraBold)
+                        }
+                    } else {
+                        Button(
+                            onClick = onScanNow,
+                            shape = ButtonShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BinanceGold,
+                                contentColor = Color(0xFF141414)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("scan_all_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Scan selected universe",
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(7.dp))
+                            Text("SCAN UNIVERSE", fontWeight = FontWeight.ExtraBold)
                         }
                     }
                 }
 
-                item(key = "cloud_scanner_overview", contentType = "cloud_scanner_overview") {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    CloudScannerOverviewCard(
-                        latestCycle = latestCloudCycle,
-                        cloudSymbolsCount = cloudSymbols.size,
-                        cloudSignals = cloudSignals,
-                        healthSummary = cloudHealthSummary,
-                        isLoading = isCloudScannerLoading,
-                        errorMessage = cloudScannerError,
-                        onRefresh = onRefreshCloudScanner,
-                        onOpenChart = onOpenChart
-                    )
+                if (scannerState.isScanning) {
+                    val progress = if (scannerState.progressTotal > 0) {
+                        scannerState.progressDone.toFloat() / scannerState.progressTotal.toFloat()
+                    } else 0f
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = BinanceGold,
+                            trackColor = TerminalSurfaceHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape)
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                // UNIVERSE Segmented Control
+                Column(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    Surface(
+                        color = DeepNavyCanvas,
+                        border = BorderStroke(1.dp, TerminalBorder),
+                        shape = SegControlShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            ScannerUniverse.entries.forEach { universe ->
+                                val active = universe == config.scannerUniverse
+                                val label = when (universe) {
+                                    ScannerUniverse.WATCHLIST -> "Watchlist (${config.watchlist.size})"
+                                    ScannerUniverse.TOP_30 -> "Top 30 Vol"
+                                    ScannerUniverse.ALL_PERPS -> "All Perps (${allPerpContracts.size})"
+                                }
+                                Surface(
+                                    color = if (active) TerminalSurfaceHigh else Color.Transparent,
+                                    border = if (active) BorderStroke(1.dp, BinanceGold.copy(alpha = 0.42f)) else null,
+                                    shape = SegItemShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(SegItemShape)
+                                        .clickable { onSelectUniverse(universe) }
+                                        .testTag("scanner_universe_${universe.name.lowercase()}")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 9.dp)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                fontSize = 11.5.sp
+                                            ),
+                                            color = if (active) BinanceGold else TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Filter chips + SORT badge (48dp touch targets)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ScannerFilter.entries.forEach { filter ->
+                        val active = filter == scannerState.filter
+                        Surface(
+                            color = if (active) BinanceGold.copy(alpha = 0.16f) else TerminalSurface,
+                            border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
+                            shape = PillShape,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(PillShape)
+                                .clickable { onSelectFilter(filter) }
+                                .testTag("scanner_filter_${filter.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = filter.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                                ),
+                                color = if (active) BinanceGold else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(2.dp))
+                    val nextSort = ScannerSort.entries[(scannerState.sort.ordinal + 1) % ScannerSort.entries.size]
+                    Surface(
+                        color = TerminalSurfaceHigh,
+                        border = BorderStroke(1.dp, TerminalHighlightBorder),
+                        shape = BadgeShape,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(BadgeShape)
+                            .clickable { onSelectSort(nextSort) }
+                            .testTag("scanner_sort_button")
+                    ) {
+                        Text(
+                            text = "SORT: ${scannerState.sort.label.uppercase()} ▾",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 10.5.sp,
+                                letterSpacing = 0.4.sp
+                            ),
+                            color = TextSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (displayed.isEmpty() && !scannerState.isScanning) {
+                        item(key = "scanner_empty_state", contentType = "empty_state") {
+                            V2EmptyState(
+                                icon = Icons.Default.Radar,
+                                title = "No Matching Setups Yet",
+                                subtitle = scannerState.errorMessage
+                                    ?: "Tap SCAN UNIVERSE above to evaluate live Binance Futures setups, or check 24/7 confirmed setups in Cloud Radar.",
+                                accentColor = BinanceGold,
+                                actionLabel = "Open Cloud Radar (${cloudSignals.size})",
+                                onAction = { scannerViewTab = 1 }
+                            )
+                        }
+                    } else {
+                        items(
+                            items = displayed,
+                            key = { it.symbol },
+                            contentType = { "scanner_signal_card" }
+                        ) { item ->
+                            ScannerSignalCard(
+                                analysis = item,
+                                canRemove = config.scannerUniverse == ScannerUniverse.WATCHLIST && config.watchlist.size > 1,
+                                onClick = { onOpenChart(item.symbol) },
+                                onRemove = { onRemovePair(item.symbol) }
+                            )
+                        }
+
+                        if (displayed.isNotEmpty()) {
+                            item(key = "scanner_footer_meta", contentType = "footer_meta") {
+                                val updatedText = scannerState.lastScanMillis?.let { " • updated ${formatClockTime(it)}" } ?: ""
+                                Text(
+                                    text = "${displayed.size} pairs shown$updatedText",
+                                    style = MonoCaption.copy(fontSize = 11.sp),
+                                    color = TextMuted,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    item(key = "cloud_scanner_overview", contentType = "cloud_scanner_overview") {
+                        CloudScannerOverviewCard(
+                            latestCycle = latestCloudCycle,
+                            cloudSymbolsCount = cloudSymbols.size,
+                            cloudSignals = cloudSignals,
+                            healthSummary = cloudHealthSummary,
+                            isLoading = isCloudScannerLoading,
+                            errorMessage = cloudScannerError,
+                            onRefresh = onRefreshCloudScanner,
+                            onOpenChart = onOpenChart
+                        )
+                    }
                 }
             }
         }
@@ -525,9 +600,17 @@ private fun ScannerSignalCard(
     val (base, quote) = splitPerpSymbol(analysis.symbol)
     val sparkCloses = remember(analysis.candles) { analysis.candles.takeLast(24).map { it.close } }
 
+    val isConfirmedSetup = ha != null && (
+        ha.finalOutcome == FinalSignalOutcome.CONFIRMED_LONG ||
+            ha.finalOutcome == FinalSignalOutcome.CONFIRMED_SHORT
+        )
+
     Surface(
         color = TerminalSurface,
-        border = BorderStroke(1.dp, TerminalBorder),
+        border = BorderStroke(
+            width = if (isConfirmedSetup) 1.25.dp else 1.dp,
+            color = if (isConfirmedSetup) sigAccent.copy(alpha = 0.55f) else TerminalBorder
+        ),
         shape = CardShape,
         modifier = Modifier
             .fillMaxWidth()

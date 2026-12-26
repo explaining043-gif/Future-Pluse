@@ -238,10 +238,22 @@ export async function evaluateZoneConfirmation(params: {
     } else if (!riskFirewall.passed) {
         decision = "REJECT_SETUP";
         reason = `Risk Firewall veto: ${riskFirewall.rejectionReasons.join("; ")}`;
-    } else if (passedCount >= 8 && zoneHeld && isSlValid && rewardAcceptable) {
+    } else if (
+        passedCount >= 9 &&
+        structureStillValid &&
+        zoneHeld &&
+        candleClosedInZone &&
+        momentumConfirming &&
+        noOpposingObstacle &&
+        isSlValid &&
+        rewardAcceptable
+    ) {
         decision = isLong ? "CONFIRM_LONG" : "CONFIRM_SHORT";
         reason = `Zone confirmation verified (${passedCount}/12 gates passed). Risk Firewall approved.`;
-    } else if (passedCount >= 5 && notInvalidated) {
+    } else if (!structureStillValid) {
+        decision = "REJECT_SETUP";
+        reason = `15m market structure flipped against ${direction} setup (${passedCount}/12 gates passed).`;
+    } else if (passedCount >= 6 && notInvalidated) {
         decision = "WAIT";
         reason = `Zone reached but confirmation pending (${passedCount}/12 gates passed). Continuing to watch.`;
     } else {

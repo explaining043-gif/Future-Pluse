@@ -1,0 +1,183 @@
+package com.example.model
+
+enum class AutoExchangeId(val displayName: String) {
+    BINANCE("Binance"),
+    BYBIT("Bybit");
+
+    companion object {
+        fun fromRaw(raw: String?): AutoExchangeId =
+            if (raw?.trim()?.uppercase() == "BINANCE") BINANCE else BYBIT
+    }
+}
+
+enum class AutoExchangeEnvironment(val label: String) {
+    TESTNET("TESTNET"),
+    LIVE("LIVE");
+
+    companion object {
+        fun fromRaw(raw: String?): AutoExchangeEnvironment =
+            if (raw?.trim()?.uppercase() == "LIVE") LIVE else TESTNET
+    }
+}
+
+enum class AutoManagementEventType(val defaultTitle: String) {
+    POSITION_DETECTED("Position Detected"),
+    AUTO_MANAGEMENT_ENABLED("Auto Management Enabled"),
+    TP1_COMPLETED("TP1 Completed"),
+    TP2_COMPLETED("TP2 Completed"),
+    TP3_COMPLETED("TP3 Completed"),
+    BREAK_EVEN_ACTIVATED("Break-Even Activated"),
+    TRAILING_STOP_UPDATED("Trailing Stop Updated"),
+    PARTIAL_CLOSE_COMPLETED("Partial Close Completed"),
+    FINAL_POSITION_CLOSED("Final Position Closed"),
+    EXECUTION_FAILED("Execution Failed"),
+    EXCHANGE_DISCONNECTED("Exchange Disconnected"),
+    AUTOMATION_SUSPENDED("Automation Suspended"),
+    EMERGENCY_STOP_ACTIVATED("Emergency Stop Activated");
+
+    companion object {
+        fun fromRaw(raw: String?): AutoManagementEventType? =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+/**
+ * Default-OFF Auto Management Settings.
+ * Every execution switch defaults strictly to false.
+ */
+data class AutoManagementSettings(
+    val globalEnabled: Boolean = false,
+    val binanceEnabled: Boolean = false,
+    val bybitEnabled: Boolean = false,
+    val emergencyStop: Boolean = false,
+    val automationPauseLock: Boolean = false,
+    val passiveTrackingEnabled: Boolean = true,
+    val environment: AutoExchangeEnvironment = AutoExchangeEnvironment.TESTNET,
+    val liveTradingAuthorized: Boolean = false,
+    val testnetValidationPassed: Boolean = false,
+    val tp1Pct: Double = 30.0,
+    val tp2Pct: Double = 30.0,
+    val tp3Pct: Double = 20.0,
+    val runnerPct: Double = 20.0,
+    val breakEvenTriggerR: Double = 1.0,
+    val trailingMode: String = "HYBRID"
+)
+
+/**
+ * Client-safe metadata for server-side encrypted exchange credentials.
+ * Never contains plaintext API keys or secrets.
+ */
+data class ExchangeCredentialMetadata(
+    val exchange: AutoExchangeId,
+    val environment: AutoExchangeEnvironment,
+    val apiKeyMasked: String,
+    val connectionStatus: String,
+    val positionMode: String? = null,
+    val tradeOnlyConfirmed: Boolean = false,
+    val withdrawalsDisabledConfirmed: Boolean = false,
+    val lastVerifiedAt: String? = null,
+    val lastError: String? = null,
+    val migratedFromDevice: Boolean = false
+)
+
+data class ManagedPositionItem(
+    val positionKey: String,
+    val exchange: AutoExchangeId,
+    val environment: AutoExchangeEnvironment,
+    val symbol: String,
+    val side: String,
+    val positionIdx: Int = 0,
+    val positionMode: String = "ONE_WAY",
+    val autoManageEnabled: Boolean = false,
+    val lifecycleStatus: String = "DETECTED",
+    val syncStatus: String = "VERIFIED",
+    val originalAuthorizedQty: Double = 0.0,
+    val confirmedRemainingQty: Double = 0.0,
+    val executedPartialQty: Double = 0.0,
+    val entryPrice: Double = 0.0,
+    val markPrice: Double = 0.0,
+    val leverage: Double = 1.0,
+    val unrealizedPnlUsd: Double = 0.0,
+    val realizedPnlUsd: Double = 0.0,
+    val exchangeStopLoss: Double? = null,
+    val exchangeTakeProfit: Double? = null,
+    val liquidationPrice: Double? = null,
+    val tp1Completed: Boolean = false,
+    val tp2Completed: Boolean = false,
+    val tp3Completed: Boolean = false,
+    val breakEvenActivated: Boolean = false,
+    val netBreakEvenPrice: Double? = null,
+    val trailingStopPrice: Double? = null,
+    val trailingMode: String = "HYBRID",
+    val lastAiAction: String? = null,
+    val lastAiConfidencePct: Double? = null,
+    val lastAiStatus: String? = null,
+    val lastAiSummary: String? = null,
+    val lastExecutionStatus: String? = null,
+    val lastExecutionMessage: String? = null
+)
+
+data class ManagementAuditLogEntry(
+    val id: String,
+    val exchange: String?,
+    val environment: String?,
+    val symbol: String?,
+    val side: String?,
+    val actionType: String,
+    val outcome: String,
+    val reason: String,
+    val filledQty: Double? = null,
+    val avgFillPrice: Double? = null,
+    val createdAt: String = ""
+)
+
+data class ExternalAiBrainStatusUi(
+    val integrationVersion: String = "ext-ai-brain-v1.0.0",
+    val importStatus: String = "PENDING_EXTERNAL_SOURCE_IMPORT",
+    val missingModulesCount: Int = 12,
+    val notes: String = "Pending authentic export from your separate Google AI Studio project."
+)
+
+data class AutoManagementDashboardState(
+    val isLoading: Boolean = false,
+    val isMutating: Boolean = false,
+    val isReconciling: Boolean = false,
+    val settings: AutoManagementSettings = AutoManagementSettings(),
+    val credentials: List<ExchangeCredentialMetadata> = emptyList(),
+    val positions: List<ManagedPositionItem> = emptyList(),
+    val auditLogs: List<ManagementAuditLogEntry> = emptyList(),
+    val externalAiStatus: ExternalAiBrainStatusUi = ExternalAiBrainStatusUi(),
+    val hostingMode: String = "SCHEDULED_REST_RECONCILIATION_FREE_TIER",
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
+) {
+    fun connectionStatusFor(exchange: AutoExchangeId): String =
+        credentials.firstOrNull {
+            it.exchange == exchange && it.environment == settings.environment
+        }?.connectionStatus ?: "NOT_CONNECTED"
+
+    fun maskedKeyFor(exchange: AutoExchangeId): String? =
+        credentials.firstOrNull {
+            it.exchange == exchange && it.environment == settings.environment
+        }?.apiKeyMasked
+}
+
+object AutoManagementSafetyMath {
+    fun computeNormalizedTpRatios(
+        tp1Pct: Double,
+        tp2Pct: Double,
+        tp3Pct: Double,
+        runnerPct: Double
+    ): List<Double> {
+        val raw = listOf(tp1Pct, tp2Pct, tp3Pct, runnerPct).map { it.coerceAtLeast(0.0) }
+        val sum = raw.sum()
+        if (sum <= 0.0) return listOf(30.0, 30.0, 20.0, 20.0)
+        return if (sum > 100.0) raw.map { (it / sum) * 100.0 } else raw
+    }
+
+    fun maskKeyPreview(rawKey: String): String {
+        val clean = rawKey.trim()
+        if (clean.length <= 6) return "****"
+        return "${clean.take(4)}...${clean.takeLast(4)}"
+    }
+}

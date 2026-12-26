@@ -33,8 +33,19 @@ async function importPrivateKey(pem: string): Promise<CryptoKey> {
     );
 }
 
+let cachedOAuthToken: { token: string; clientEmail: string; expiresAtMs: number } | null = null;
+
 async function getGoogleAccessToken(clientEmail: string, privateKeyPem: string): Promise<string> {
-    const now = Math.floor(Date.now() / 1000);
+    const nowMs = Date.now();
+    if (
+        cachedOAuthToken &&
+        cachedOAuthToken.clientEmail === clientEmail &&
+        cachedOAuthToken.expiresAtMs - nowMs > 60_000
+    ) {
+        return cachedOAuthToken.token;
+    }
+
+    const now = Math.floor(nowMs / 1000);
     const header = { alg: "RS256", typ: "JWT" };
     const claimSet = {
         iss: clientEmail,
@@ -62,7 +73,8 @@ async function getGoogleAccessToken(clientEmail: string, privateKeyPem: string):
         body: new URLSearchParams({
             grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
             assertion: jwt
-        })
+        }),
+        signal: AbortSignal.timeout(5000)
     });
 
     if (!tokenRes.ok) {
@@ -74,6 +86,12 @@ async function getGoogleAccessToken(clientEmail: string, privateKeyPem: string):
     if (!tokenData.access_token) {
         throw new Error("OAuth response missing access_token");
     }
+    const expiresInSec = Math.max(300, Number(tokenData.expires_in ?? 3600) || 3600);
+    cachedOAuthToken = {
+        token: tokenData.access_token,
+        clientEmail,
+        expiresAtMs: nowMs + (expiresInSec - 300) * 1000
+    };
     return tokenData.access_token;
 }
 
@@ -126,21 +144,19 @@ Deno.serve(async (req) => {
             });
         }
 
-        let projectId = "futurespulse-1cf9b";
-        let accessToken: string;
+        let serviceAccount: { client_email: string; private_key: string; project_id?: string };
         try {
             const sa = JSON.parse(saEnv);
             if (!sa.client_email || !sa.private_key) {
                 throw new Error("Service account JSON missing client_email or private_key");
             }
-            projectId = sa.project_id || projectId;
-            accessToken = await getGoogleAccessToken(sa.client_email, sa.private_key);
+            serviceAccount = sa;
         } catch (authErr: any) {
-            logger.error("fcm_oauth", "FIREBASE_OAUTH_FAILED", `FIREBASE_SERVICE_ACCOUNT OAuth failed: ${sanitizeLogMessage(authErr)}`, {
+            logger.error("fcm_oauth", "FIREBASE_OAUTH_FAILED", `FIREBASE_SERVICE_ACCOUNT JSON invalid: ${sanitizeLogMessage(authErr)}`, {
                 httpStatus: 503
             });
             return new Response(JSON.stringify({
-                error: `FIREBASE_SERVICE_ACCOUNT OAuth failed: ${sanitizeLogMessage(authErr)}`,
+                error: `FIREBASE_SERVICE_ACCOUNT invalid: ${sanitizeLogMessage(authErr)}`,
                 requestId: logger.requestId,
                 executionId: logger.executionId
             }), {
@@ -188,8 +204,8 @@ Deno.serve(async (req) => {
             logger.warn("expire_outbox_rows", "OUTBOX_EXPIRE_WARN", expireErr.message);
         }
 
-        // 2. Load due PENDING/RETRY outbox rows
-        const maxBatch = Math.max(1, Math.min(100, Number(body.limit ?? 50) || 50));
+        // 2. Load due PENDING/RETRY outbox rows (bounded batch so Edge invocation always finishes fast)
+        const maxBatch = Math.max(1, Math.min(50, Number(body.limit ?? 20) || 20));
         let outboxQuery = supabase
             .from("notification_outbox")
             .select("*")
@@ -220,6 +236,25 @@ Deno.serve(async (req) => {
             });
         }
 
+        // Obtain Google OAuth token only when there are actually due events to send
+        const projectId = serviceAccount.project_id || "futurespulse-1cf9b";
+        let accessToken: string;
+        try {
+            accessToken = await getGoogleAccessToken(serviceAccount.client_email, serviceAccount.private_key);
+        } catch (authErr: any) {
+            logger.error("fcm_oauth", "FIREBASE_OAUTH_FAILED", `FIREBASE_SERVICE_ACCOUNT OAuth failed: ${sanitizeLogMessage(authErr)}`, {
+                httpStatus: 503
+            });
+            return new Response(JSON.stringify({
+                error: `FIREBASE_SERVICE_ACCOUNT OAuth failed: ${sanitizeLogMessage(authErr)}`,
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), {
+                headers: logger.responseHeaders(),
+                status: 503
+            });
+        }
+
         // 3. Load associated canonical signals and device tokens
         const signalIds = [...new Set(dueEvents.map((e: any) => e.signal_id))];
         const deviceIds = [...new Set(dueEvents.map((e: any) => e.device_id))];
@@ -247,8 +282,9 @@ Deno.serve(async (req) => {
         let retryCount = 0;
         let failedCount = 0;
         let skippedCount = 0;
+        const notificationLogsBatch: any[] = [];
 
-        for (const ev of dueEvents) {
+        const processOutboxEvent = async (ev: any) => {
             // Atomically claim this outbox row so concurrent invocations never double-send
             const nextAttempt = Number(ev.attempt_count ?? 0) + 1;
             const maxAttempts = Number(ev.max_attempts ?? 5);
@@ -266,7 +302,7 @@ Deno.serve(async (req) => {
 
             if (!claimedRow) {
                 skippedCount++;
-                continue;
+                return;
             }
 
             const sig = signalMap.get(ev.signal_id);
@@ -292,7 +328,7 @@ Deno.serve(async (req) => {
                     });
                 }
                 failedCount++;
-                continue;
+                return;
             }
 
             let httpCode: number | null = null;
@@ -316,7 +352,7 @@ Deno.serve(async (req) => {
                         "Authorization": `Bearer ${accessToken}`
                     },
                     body: JSON.stringify(fcmPayload),
-                    signal: AbortSignal.timeout(10_000)
+                    signal: AbortSignal.timeout(5_000)
                 });
 
                 httpCode = fcmRes.status;
@@ -397,7 +433,7 @@ Deno.serve(async (req) => {
                 });
             }
 
-            const { error: logInsErr } = await supabase.from("signal_notification_logs").insert({
+            notificationLogsBatch.push({
                 signal_id: sig.signal_id,
                 device_id: tok.device_id,
                 status: finalOutboxStatus,
@@ -405,9 +441,19 @@ Deno.serve(async (req) => {
                 error_message: errorMsg,
                 sent_at: finalOutboxStatus === "SENT" ? updateTimeIso : null
             });
+        };
+
+        for (let i = 0; i < dueEvents.length; i += 5) {
+            await Promise.allSettled(dueEvents.slice(i, i + 5).map(processOutboxEvent));
+        }
+
+        if (notificationLogsBatch.length > 0) {
+            const { error: logInsErr } = await supabase
+                .from("signal_notification_logs")
+                .insert(notificationLogsBatch);
             if (logInsErr) {
                 logger.warn("insert_notification_log", "NOTIFICATION_LOG_WARN", logInsErr.message, {
-                    retryCount: nextAttempt
+                    retryCount
                 });
             }
         }

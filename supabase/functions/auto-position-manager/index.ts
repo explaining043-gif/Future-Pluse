@@ -1,0 +1,674 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { isServiceRoleAuthorized } from "../_shared/auth.ts";
+import {
+    executeGuardedManagementAction,
+    evaluatePositionManagementCycle,
+    type PositionMarketSignals
+} from "../_shared/autoPositionManager.ts";
+import { BinanceFuturesAdapter } from "../_shared/binanceFuturesAdapter.ts";
+import { BybitV5Adapter } from "../_shared/bybitV5Adapter.ts";
+import {
+    decryptCredentialsPayload,
+    type EncryptedSecretEnvelope
+} from "../_shared/cryptoSigning.ts";
+import type { ExchangeEnvironment, ExchangeId, ExchangePosition } from "../_shared/exchangeTypes.ts";
+import {
+    createDefaultAutoManagementSettings,
+    type AutoManagementSettingsState
+} from "../_shared/executionFirewall.ts";
+import { getDefaultExternalAiBrainManifest } from "../_shared/externalAiAnalyst/index.ts";
+import { createFunctionLogger, sanitizeLogMessage } from "../_shared/logger.ts";
+import {
+    reconcileExchangePositions,
+    type TrackedPositionRecord
+} from "../_shared/positionTracker.ts";
+
+const CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+};
+
+function jsonResponse(body: unknown, status: number): Response {
+    return new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS }
+    });
+}
+
+function rowToSettings(userId: string, row: any): AutoManagementSettingsState {
+    if (!row) return createDefaultAutoManagementSettings(userId);
+    return {
+        userId,
+        globalEnabled: row.global_enabled === true,
+        binanceEnabled: row.binance_enabled === true,
+        bybitEnabled: row.bybit_enabled === true,
+        emergencyStop: row.emergency_stop === true,
+        automationPauseLock: row.automation_pause_lock === true,
+        passiveTrackingEnabled: row.passive_tracking_enabled !== false,
+        environment: row.environment === "LIVE" ? "LIVE" : "TESTNET",
+        liveTradingAuthorized: row.live_trading_authorized === true,
+        testnetValidationPassed: row.testnet_validation_passed === true,
+        tp1Pct: Number(row.tp1_pct ?? 30),
+        tp2Pct: Number(row.tp2_pct ?? 30),
+        tp3Pct: Number(row.tp3_pct ?? 20),
+        runnerPct: Number(row.runner_pct ?? 20),
+        breakEvenTriggerR: Number(row.break_even_trigger_r ?? 1.0),
+        trailingMode: row.trailing_mode === "ATR" || row.trailing_mode === "SWING" ? row.trailing_mode : "HYBRID",
+        maxDataStalenessMs: Number(row.max_data_staleness_ms ?? 180_000)
+    };
+}
+
+function rowToTracked(row: any): TrackedPositionRecord {
+    return {
+        userId: String(row.user_id),
+        positionKey: String(row.position_key),
+        exchange: row.exchange === "BINANCE" ? "BINANCE" : "BYBIT",
+        environment: row.environment === "LIVE" ? "LIVE" : "TESTNET",
+        symbol: String(row.symbol),
+        side: row.side === "SHORT" ? "SHORT" : "LONG",
+        positionIdx: Number(row.position_idx ?? 0),
+        positionMode: row.position_mode === "HEDGE" ? "HEDGE" : "ONE_WAY",
+        autoManageEnabled: row.auto_manage_enabled === true,
+        lifecycleStatus: row.lifecycle_status ?? "DETECTED",
+        syncStatus: row.sync_status ?? "VERIFIED",
+        originalAuthorizedQty: Number(row.original_authorized_qty ?? 0),
+        confirmedRemainingQty: Number(row.confirmed_remaining_qty ?? 0),
+        executedPartialQty: Number(row.executed_partial_qty ?? 0),
+        entryPrice: Number(row.entry_price ?? 0),
+        markPrice: Number(row.mark_price ?? 0),
+        leverage: Number(row.leverage ?? 1),
+        unrealizedPnlUsd: Number(row.unrealized_pnl_usd ?? 0),
+        realizedPnlUsd: Number(row.realized_pnl_usd ?? 0),
+        exchangeStopLoss: row.exchange_stop_loss !== null ? Number(row.exchange_stop_loss) : null,
+        exchangeTakeProfit: row.exchange_take_profit !== null ? Number(row.exchange_take_profit) : null,
+        liquidationPrice: row.liquidation_price !== null ? Number(row.liquidation_price) : null,
+        tp1Completed: row.tp1_completed === true,
+        tp2Completed: row.tp2_completed === true,
+        tp3Completed: row.tp3_completed === true,
+        tp1ExecutedQty: Number(row.tp1_executed_qty ?? 0),
+        tp2ExecutedQty: Number(row.tp2_executed_qty ?? 0),
+        tp3ExecutedQty: Number(row.tp3_executed_qty ?? 0),
+        breakEvenActivated: row.break_even_activated === true,
+        netBreakEvenPrice: row.net_break_even_price !== null ? Number(row.net_break_even_price) : null,
+        trailingStopPrice: row.trailing_stop_price !== null ? Number(row.trailing_stop_price) : null,
+        exchangeUpdatedAtMs: Number(row.exchange_updated_at_ms ?? 0),
+        lastReconciledAtMs: Number(row.last_reconciled_at_ms ?? 0),
+        openedAtMs: Number(row.opened_at_ms ?? 0),
+        closedAtMs: row.closed_at_ms !== null ? Number(row.closed_at_ms) : null
+    };
+}
+
+function trackedToRow(rec: TrackedPositionRecord) {
+    return {
+        user_id: rec.userId,
+        position_key: rec.positionKey,
+        exchange: rec.exchange,
+        environment: rec.environment,
+        symbol: rec.symbol,
+        side: rec.side,
+        position_idx: rec.positionIdx,
+        position_mode: rec.positionMode,
+        auto_manage_enabled: rec.autoManageEnabled,
+        lifecycle_status: rec.lifecycleStatus,
+        sync_status: rec.syncStatus,
+        original_authorized_qty: rec.originalAuthorizedQty,
+        confirmed_remaining_qty: rec.confirmedRemainingQty,
+        executed_partial_qty: rec.executedPartialQty,
+        entry_price: rec.entryPrice,
+        mark_price: rec.markPrice,
+        leverage: rec.leverage,
+        unrealized_pnl_usd: rec.unrealizedPnlUsd,
+        realized_pnl_usd: rec.realizedPnlUsd,
+        exchange_stop_loss: rec.exchangeStopLoss,
+        exchange_take_profit: rec.exchangeTakeProfit,
+        liquidation_price: rec.liquidationPrice,
+        tp1_completed: rec.tp1Completed,
+        tp2_completed: rec.tp2Completed,
+        tp3_completed: rec.tp3Completed,
+        tp1_executed_qty: rec.tp1ExecutedQty,
+        tp2_executed_qty: rec.tp2ExecutedQty,
+        tp3_executed_qty: rec.tp3ExecutedQty,
+        break_even_activated: rec.breakEvenActivated,
+        net_break_even_price: rec.netBreakEvenPrice,
+        trailing_stop_price: rec.trailingStopPrice,
+        exchange_updated_at_ms: rec.exchangeUpdatedAtMs,
+        last_reconciled_at_ms: rec.lastReconciledAtMs,
+        opened_at_ms: rec.openedAtMs,
+        closed_at_ms: rec.closedAtMs,
+        updated_at: new Date().toISOString()
+    };
+}
+
+async function resolveCallerUser(
+    req: Request,
+    supabaseUrl: string,
+    anonKey: string
+): Promise<string | null> {
+    const authHeader = req.headers.get("authorization") ?? req.headers.get("Authorization") ?? "";
+    const token = authHeader.replace(/^\s*Bearer\s+/i, "").trim();
+    if (!token) return null;
+    const authClient = createClient(supabaseUrl, anonKey, {
+        global: { headers: { Authorization: `Bearer ${token}` } },
+        auth: { persistSession: false }
+    });
+    const { data, error } = await authClient.auth.getUser(token);
+    if (error || !data?.user?.id) return null;
+    return data.user.id;
+}
+
+async function reconcileForUser(params: {
+    admin: any;
+    userId: string;
+    masterKey: string;
+    nowMs: number;
+    allowExecution: boolean;
+}) {
+    const { admin, userId, masterKey, nowMs, allowExecution } = params;
+    const { data: settingsRow } = await admin
+        .from("auto_management_settings")
+        .select("*")
+        .eq("user_id", userId)
+        .maybeSingle();
+    const settings = rowToSettings(userId, settingsRow);
+
+    const { data: credRows } = await admin
+        .from("exchange_credentials")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("environment", settings.environment);
+
+    const { data: posRows } = await admin
+        .from("managed_positions")
+        .select("*")
+        .eq("user_id", userId);
+    const existingRecords = (posRows ?? []).map(rowToTracked);
+
+    const { data: evRows } = await admin
+        .from("position_management_events")
+        .select("dedup_key")
+        .eq("user_id", userId)
+        .order("occurred_at_ms", { ascending: false })
+        .limit(300);
+    const dedupKeys = new Set<string>((evRows ?? []).map((e: any) => String(e.dedup_key)));
+
+    const { data: idemRows } = await admin
+        .from("execution_idempotency")
+        .select("idempotency_key")
+        .eq("user_id", userId)
+        .in("status", ["VERIFIED_FILLED", "VERIFIED_PARTIAL", "SUBMITTED", "CLAIMED"]);
+    const executedKeys = new Set<string>((idemRows ?? []).map((i: any) => String(i.idempotency_key)));
+
+    let syncedExchanges = 0;
+    let totalDetected = 0;
+    let totalClosed = 0;
+    let totalExecuted = 0;
+    const errors: string[] = [];
+
+    for (const cred of (credRows ?? [])) {
+        const exchange = cred.exchange as ExchangeId;
+        const environment = cred.environment as ExchangeEnvironment;
+        if (!masterKey || masterKey.length < 32) {
+            errors.push(`EXCHANGE_CREDENTIALS_MASTER_KEY missing; cannot decrypt ${exchange} credentials`);
+            continue;
+        }
+        let decrypted: { apiKey: string; apiSecret: string };
+        try {
+            const raw = await decryptCredentialsPayload(cred.encrypted_payload as EncryptedSecretEnvelope, masterKey);
+            decrypted = JSON.parse(raw);
+        } catch {
+            errors.push(`Failed to decrypt ${exchange} (${environment}) credentials`);
+            continue;
+        }
+
+        const adapter = exchange === "BINANCE"
+            ? new BinanceFuturesAdapter({ exchange, environment, apiKey: decrypted.apiKey, apiSecret: decrypted.apiSecret })
+            : new BybitV5Adapter({ exchange, environment, apiKey: decrypted.apiKey, apiSecret: decrypted.apiSecret });
+
+        let livePositions: ExchangePosition[] = [];
+        let reachable = true;
+        try {
+            livePositions = await adapter.fetchOpenPositions();
+            syncedExchanges++;
+            await admin
+                .from("exchange_credentials")
+                .update({ connection_status: "CONNECTED", last_verified_at: new Date(nowMs).toISOString(), last_error: null })
+                .eq("id", cred.id);
+        } catch (err: unknown) {
+            reachable = false;
+            const msg = sanitizeLogMessage(err);
+            errors.push(`${exchange}: ${msg}`);
+            await admin
+                .from("exchange_credentials")
+                .update({ connection_status: "DISCONNECTED", last_error: msg.slice(0, 200) })
+                .eq("id", cred.id);
+        }
+
+        const recon = reconcileExchangePositions({
+            userId,
+            exchange,
+            environment,
+            existingRecords,
+            livePositions,
+            existingDedupKeys: dedupKeys,
+            nowMs,
+            exchangeReachable: reachable
+        });
+        totalDetected += recon.newlyDetectedCount;
+        totalClosed += recon.closedCount;
+
+        for (const rec of recon.updatedRecords) {
+            await admin.from("managed_positions").upsert(trackedToRow(rec), { onConflict: "user_id,position_key" });
+        }
+        for (const ev of recon.emittedEvents) {
+            await admin.from("position_management_events").upsert({
+                user_id: ev.userId,
+                position_key: ev.positionKey,
+                dedup_key: ev.dedupKey,
+                event_type: ev.eventType,
+                severity: ev.severity,
+                exchange: ev.exchange,
+                symbol: ev.symbol,
+                title: ev.title,
+                body: ev.body,
+                payload: ev.payload,
+                occurred_at_ms: ev.occurredAtMs
+            }, { onConflict: "user_id,dedup_key" });
+        }
+
+        if (!allowExecution || !reachable || settings.emergencyStop || settings.automationPauseLock) continue;
+        if (!settings.globalEnabled || (exchange === "BINANCE" && !settings.binanceEnabled) || (exchange === "BYBIT" && !settings.bybitEnabled)) {
+            continue;
+        }
+
+        const liveByKey = new Map(livePositions.map((p) => [`${p.exchange}:${p.environment}:${p.symbol}:${p.side}:${p.positionIdx}`, p]));
+        for (const rec of recon.updatedRecords) {
+            if (!rec.autoManageEnabled || rec.lifecycleStatus !== "ACTIVE" || rec.syncStatus !== "VERIFIED") continue;
+            const livePos = liveByKey.get(rec.positionKey);
+            if (!livePos) continue;
+
+            const ownerId = `worker_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+            const lockKey = `pos_${userId}_${rec.positionKey}`;
+            const { data: lockAcquired } = await admin.rpc("claim_position_execution_lock", {
+                p_lock_key: lockKey,
+                p_user_id: userId,
+                p_position_key: rec.positionKey,
+                p_owner_id: ownerId,
+                p_ttl_seconds: 45
+            });
+            if (!lockAcquired) continue;
+
+            try {
+                const rules = await adapter.fetchSymbolRules(rec.symbol);
+                // Safe conservative baseline signals until full MTF snapshot + imported external AI brain are attached
+                const signals: PositionMarketSignals = {
+                    atr14: livePos.markPrice * 0.012,
+                    adx14: 22,
+                    emaAligned: true,
+                    trendStrengthScore: 55,
+                    reversalRiskScore: 25,
+                    confirmedReversalAgainstPosition: false,
+                    earlyReversalWarningAgainstPosition: false,
+                    invalidationTriggeredByEngine: false,
+                    structuralInvalidationPrice: livePos.stopLoss,
+                    swingTrailingCandidate: null,
+                    hasStrongObstacleAhead: false,
+                    mtfAlignedCount: 2,
+                    totalMtfCount: 4,
+                    fundingRatePer8hPct: 0.01,
+                    marketDataTimestampMs: livePos.exchangeUpdatedAtMs || nowMs,
+                    tp1TargetPrice: null,
+                    tp2TargetPrice: null,
+                    tp3TargetPrice: null,
+                    aiDecision: null
+                };
+
+                const evaluation = evaluatePositionManagementCycle({
+                    record: rec,
+                    livePosition: livePos,
+                    settings,
+                    rules,
+                    signals,
+                    nowMs
+                });
+
+                await admin.from("managed_positions").update({
+                    net_break_even_price: evaluation.netBreakEvenPrice,
+                    last_ai_status: getDefaultExternalAiBrainManifest().importStatus,
+                    updated_at: new Date(nowMs).toISOString()
+                }).eq("user_id", userId).eq("position_key", rec.positionKey);
+
+                if (!evaluation.proposedAction) continue;
+
+                const execRes = await executeGuardedManagementAction({
+                    actorUserId: userId,
+                    credentialOwnerUserId: String(cred.user_id),
+                    settings,
+                    record: rec,
+                    livePosition: livePos,
+                    rules,
+                    action: evaluation.proposedAction,
+                    alreadyExecutedKeys: executedKeys,
+                    marketDataTimestampMs: signals.marketDataTimestampMs,
+                    hasExecutionLock: true,
+                    nowMs,
+                    executeClose: (adjustedQty, idempotencyKey) =>
+                        adapter.executeReduceOnlyClose({
+                            symbol: livePos.symbol,
+                            positionSide: livePos.side,
+                            positionIdx: livePos.positionIdx,
+                            positionMode: livePos.positionMode,
+                            quantity: adjustedQty,
+                            confirmedRemainingQty: livePos.quantity,
+                            orderType: "MARKET",
+                            idempotencyKey,
+                            rules
+                        }),
+                    executeStopLossUpdate: (stopLoss, idempotencyKey) =>
+                        adapter.updateStopLoss({
+                            symbol: livePos.symbol,
+                            positionSide: livePos.side,
+                            positionIdx: livePos.positionIdx,
+                            positionMode: livePos.positionMode,
+                            newStopLoss: stopLoss,
+                            currentStopLoss: livePos.stopLoss,
+                            rules,
+                            idempotencyKey
+                        })
+                });
+
+                await admin.from("management_audit_logs").insert({
+                    user_id: userId,
+                    position_key: rec.positionKey,
+                    exchange: rec.exchange,
+                    environment: rec.environment,
+                    symbol: rec.symbol,
+                    side: rec.side,
+                    action_type: evaluation.proposedAction.actionKind,
+                    outcome: !execRes.allowed ? "VETOED" : execRes.executed ? "CONFIRMED" : "FAILED",
+                    reason: execRes.message,
+                    idempotency_key: evaluation.proposedAction.idempotencyKey,
+                    exchange_order_id: execRes.orderId,
+                    requested_qty: evaluation.proposedAction.requestedQty ?? null,
+                    filled_qty: execRes.filledQty || null,
+                    requested_price: evaluation.proposedAction.proposedStopLoss ?? null,
+                    avg_fill_price: execRes.appliedStopLoss
+                });
+
+                if (execRes.executed) {
+                    totalExecuted++;
+                    executedKeys.add(evaluation.proposedAction.idempotencyKey);
+                    await admin.from("execution_idempotency").upsert({
+                        user_id: userId,
+                        idempotency_key: evaluation.proposedAction.idempotencyKey,
+                        position_key: rec.positionKey,
+                        action_type: evaluation.proposedAction.actionKind,
+                        status: "VERIFIED_FILLED",
+                        exchange_order_id: execRes.orderId,
+                        updated_at: new Date(nowMs).toISOString()
+                    }, { onConflict: "user_id,idempotency_key" });
+
+                    await admin.from("managed_positions").upsert({
+                        ...trackedToRow(execRes.updatedRecord),
+                        last_execution_status: "CONFIRMED",
+                        last_execution_message: execRes.message,
+                        last_execution_at_ms: nowMs
+                    }, { onConflict: "user_id,position_key" });
+                }
+
+                if (execRes.event) {
+                    await admin.from("position_management_events").upsert({
+                        user_id: execRes.event.userId,
+                        position_key: execRes.event.positionKey,
+                        dedup_key: execRes.event.dedupKey,
+                        event_type: execRes.event.eventType,
+                        severity: execRes.event.severity,
+                        exchange: execRes.event.exchange,
+                        symbol: execRes.event.symbol,
+                        title: execRes.event.title,
+                        body: execRes.event.body,
+                        payload: execRes.event.payload,
+                        occurred_at_ms: execRes.event.occurredAtMs
+                    }, { onConflict: "user_id,dedup_key" });
+                }
+            } finally {
+                await admin.rpc("release_position_execution_lock", {
+                    p_lock_key: lockKey,
+                    p_owner_id: ownerId
+                }).catch(() => null);
+            }
+        }
+    }
+
+    return { syncedExchanges, totalDetected, totalClosed, totalExecuted, errors };
+}
+
+Deno.serve(async (req) => {
+    if (req.method === "OPTIONS") {
+        return new Response("ok", { headers: CORS_HEADERS });
+    }
+    const logger = createFunctionLogger("auto-position-manager", req);
+
+    try {
+        const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim().replace(/\/+$/, "");
+        const serviceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
+        const anonKey = (Deno.env.get("SUPABASE_ANON_KEY") ?? serviceKey).trim();
+        const masterKey = (Deno.env.get("EXCHANGE_CREDENTIALS_MASTER_KEY") ?? "").trim();
+
+        if (!supabaseUrl || !serviceKey) {
+            return jsonResponse({ error: "Missing Supabase environment variables" }, 500);
+        }
+
+        const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
+        const nowMs = Date.now();
+
+        // MODE 1: Scheduled server-side reconciliation cycle (service_role only)
+        if (await isServiceRoleAuthorized(req, supabaseUrl, serviceKey)) {
+            const { data: usersRows } = await admin
+                .from("exchange_credentials")
+                .select("user_id");
+            const uniqueUserIds = [...new Set((usersRows ?? []).map((r: any) => String(r.user_id)))];
+            const summary = [];
+            for (const uid of uniqueUserIds) {
+                const res = await reconcileForUser({
+                    admin,
+                    userId: uid,
+                    masterKey,
+                    nowMs,
+                    allowExecution: true
+                });
+                summary.push({ userId: uid, ...res });
+            }
+            return jsonResponse({ mode: "scheduled_cycle", usersProcessed: uniqueUserIds.length, summary }, 200);
+        }
+
+        // MODE 2: Authenticated user dashboard controls & reconciliation
+        const userId = await resolveCallerUser(req, supabaseUrl, anonKey);
+        if (!userId) {
+            return jsonResponse({ error: "Unauthorized" }, 401);
+        }
+
+        if (req.method === "GET") {
+            const [{ data: settingsRow }, { data: credRows }, { data: posRows }, { data: auditRows }, { data: evRows }] = await Promise.all([
+                admin.from("auto_management_settings").select("*").eq("user_id", userId).maybeSingle(),
+                admin.from("exchange_credentials").select("id, exchange, environment, api_key_masked, connection_status, position_mode, trade_only_confirmed, withdrawals_disabled_confirmed, last_verified_at, last_error, migrated_from_device").eq("user_id", userId),
+                admin.from("managed_positions").select("*").eq("user_id", userId).order("updated_at", { ascending: false }),
+                admin.from("management_audit_logs").select("*").eq("user_id", userId).order("created_at", { ascending: false }).limit(40),
+                admin.from("position_management_events").select("*").eq("user_id", userId).order("occurred_at_ms", { ascending: false }).limit(30)
+            ]);
+            const manifest = getDefaultExternalAiBrainManifest();
+            return jsonResponse({
+                settings: settingsRow ?? {
+                    user_id: userId,
+                    global_enabled: false,
+                    binance_enabled: false,
+                    bybit_enabled: false,
+                    emergency_stop: false,
+                    automation_pause_lock: false,
+                    passive_tracking_enabled: true,
+                    environment: "TESTNET",
+                    live_trading_authorized: false,
+                    testnet_validation_passed: false,
+                    tp1_pct: 30,
+                    tp2_pct: 30,
+                    tp3_pct: 20,
+                    runner_pct: 20,
+                    break_even_trigger_r: 1.0,
+                    trailing_mode: "HYBRID"
+                },
+                credentials: credRows ?? [],
+                positions: posRows ?? [],
+                auditLogs: auditRows ?? [],
+                events: evRows ?? [],
+                externalAiStatus: {
+                    integrationVersion: manifest.integrationVersion,
+                    importStatus: manifest.importStatus,
+                    missingModulesCount: manifest.modules.filter((m) => !m.imported).length,
+                    notes: manifest.notes
+                },
+                hostingMode: "SCHEDULED_REST_RECONCILIATION_FREE_TIER"
+            }, 200);
+        }
+
+        if (req.method === "POST") {
+            const body = await req.json().catch(() => null) as Record<string, unknown> | null;
+            if (!body) return jsonResponse({ error: "Invalid JSON body" }, 400);
+            const action = String(body.action ?? "").trim().toUpperCase();
+
+            if (action === "UPDATE_SETTINGS") {
+                const { data: current } = await admin
+                    .from("auto_management_settings")
+                    .select("*")
+                    .eq("user_id", userId)
+                    .maybeSingle();
+
+                const patch: Record<string, unknown> = {
+                    user_id: userId,
+                    updated_at: new Date(nowMs).toISOString()
+                };
+                if (typeof body.globalEnabled === "boolean") patch.global_enabled = body.globalEnabled;
+                if (typeof body.binanceEnabled === "boolean") patch.binance_enabled = body.binanceEnabled;
+                if (typeof body.bybitEnabled === "boolean") patch.bybit_enabled = body.bybitEnabled;
+                if (typeof body.passiveTrackingEnabled === "boolean") patch.passive_tracking_enabled = body.passiveTrackingEnabled;
+                if (body.environment === "TESTNET" || body.environment === "LIVE") {
+                    // Never allow switching to LIVE unless testnet validation passed
+                    if (body.environment === "LIVE" && current?.testnet_validation_passed !== true) {
+                        return jsonResponse({ error: "Complete Binance & Bybit Testnet validation before switching to LIVE." }, 400);
+                    }
+                    patch.environment = body.environment;
+                }
+                if (body.trailingMode === "ATR" || body.trailingMode === "SWING" || body.trailingMode === "HYBRID") {
+                    patch.trailing_mode = body.trailingMode;
+                }
+                await admin.from("auto_management_settings").upsert(patch, { onConflict: "user_id" });
+                return jsonResponse({ ok: true, action }, 200);
+            }
+
+            if (action === "EMERGENCY_STOP") {
+                await admin.from("auto_management_settings").upsert({
+                    user_id: userId,
+                    emergency_stop: true,
+                    global_enabled: false,
+                    binance_enabled: false,
+                    bybit_enabled: false,
+                    automation_pause_lock: true,
+                    pause_reason: "User activated Emergency Stop",
+                    updated_at: new Date(nowMs).toISOString()
+                }, { onConflict: "user_id" });
+                await admin.from("managed_positions").update({
+                    auto_manage_enabled: false,
+                    lifecycle_status: "PAUSED",
+                    updated_at: new Date(nowMs).toISOString()
+                }).eq("user_id", userId).neq("lifecycle_status", "CLOSED");
+
+                await admin.from("position_management_events").upsert({
+                    user_id: userId,
+                    position_key: "GLOBAL",
+                    dedup_key: `ESTOP_${userId}_${Math.floor(nowMs / 1000)}`,
+                    event_type: "EMERGENCY_STOP_ACTIVATED",
+                    severity: "CRITICAL",
+                    title: "EMERGENCY STOP ACTIVATED",
+                    body: "All automated execution halted immediately. Existing exchange stop-loss and take-profit orders remain untouched.",
+                    occurred_at_ms: nowMs
+                }, { onConflict: "user_id,dedup_key" });
+
+                await admin.from("management_audit_logs").insert({
+                    user_id: userId,
+                    action_type: "EMERGENCY_STOP",
+                    outcome: "EMERGENCY_STOP",
+                    reason: "User activated Emergency Stop. All switches forced OFF; exchange SL/TP preserved."
+                });
+                return jsonResponse({ ok: true, emergencyStop: true }, 200);
+            }
+
+            if (action === "RESET_EMERGENCY_STOP") {
+                // Resets stop lock while keeping ALL switches strictly OFF for explicit re-enable
+                await admin.from("auto_management_settings").upsert({
+                    user_id: userId,
+                    emergency_stop: false,
+                    automation_pause_lock: false,
+                    pause_reason: null,
+                    global_enabled: false,
+                    binance_enabled: false,
+                    bybit_enabled: false,
+                    updated_at: new Date(nowMs).toISOString()
+                }, { onConflict: "user_id" });
+                return jsonResponse({ ok: true, emergencyStop: false }, 200);
+            }
+
+            if (action === "TOGGLE_POSITION") {
+                const positionKey = String(body.positionKey ?? "").trim();
+                const enabled = body.enabled === true;
+                if (!positionKey) return jsonResponse({ error: "positionKey required" }, 400);
+
+                const { data: pos } = await admin
+                    .from("managed_positions")
+                    .select("*")
+                    .eq("user_id", userId)
+                    .eq("position_key", positionKey)
+                    .maybeSingle();
+                if (!pos) return jsonResponse({ error: "Position not found" }, 404);
+
+                await admin.from("managed_positions").update({
+                    auto_manage_enabled: enabled,
+                    lifecycle_status: enabled ? "ACTIVE" : "PAUSED",
+                    updated_at: new Date(nowMs).toISOString()
+                }).eq("user_id", userId).eq("position_key", positionKey);
+
+                if (enabled) {
+                    await admin.from("position_management_events").upsert({
+                        user_id: userId,
+                        position_key: positionKey,
+                        dedup_key: `ENABLED_${positionKey}_${Math.floor(nowMs / 60_000)}`,
+                        event_type: "AUTO_MANAGEMENT_ENABLED",
+                        severity: "INFO",
+                        exchange: pos.exchange,
+                        symbol: pos.symbol,
+                        title: `Auto Management Enabled · ${pos.symbol}`,
+                        body: `Authorized FuturePlus to manage this existing ${pos.side} position on ${pos.exchange}.`,
+                        occurred_at_ms: nowMs
+                    }, { onConflict: "user_id,dedup_key" });
+                }
+                return jsonResponse({ ok: true, positionKey, enabled }, 200);
+            }
+
+            if (action === "RECONCILE_NOW") {
+                const res = await reconcileForUser({
+                    admin,
+                    userId,
+                    masterKey,
+                    nowMs,
+                    allowExecution: false // Manual UI refresh reconciles passively only
+                });
+                return jsonResponse({ ok: true, ...res }, 200);
+            }
+
+            return jsonResponse({ error: `Unsupported action: ${action}` }, 400);
+        }
+
+        return jsonResponse({ error: "Method not allowed" }, 405);
+    } catch (err: unknown) {
+        logger.error("auto_pos_mgr_err", "AUTO_POS_MGR_ERROR", sanitizeLogMessage(err));
+        return jsonResponse({ error: "Internal auto-position-manager error" }, 500);
+    }
+});

@@ -12,6 +12,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -31,6 +35,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -72,6 +77,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -94,6 +103,7 @@ import com.example.ui.FuturesViewModel
 import com.example.ui.components.AccountAuthSheet
 import com.example.ui.components.ManualPositionEntryDialog
 import com.example.ui.screens.AlertsScreen
+import com.example.ui.screens.AutoManagementScreen
 import com.example.ui.screens.BotConfigScreen
 import com.example.ui.screens.ChartAnalysisScreen
 import com.example.ui.screens.IntroSplashSessionGuard
@@ -106,8 +116,11 @@ import com.example.ui.theme.BinanceGoldContainer
 import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.DeepNavyCanvas
 import com.example.ui.theme.FuturesPulseTheme
+import com.example.ui.theme.InfoCyan
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalGlass
+import com.example.ui.theme.TerminalHighlightBorder
 import com.example.ui.theme.TerminalSurface
 import com.example.ui.theme.TerminalSurfaceHigh
 import com.example.ui.theme.TextMuted
@@ -345,6 +358,8 @@ fun FuturesPulseApp(
     val isProfitGuidanceRefreshing by viewModel.isProfitGuidanceRefreshing.collectAsStateWithLifecycle()
     val isProfitActionExecuting by viewModel.isProfitActionExecuting.collectAsStateWithLifecycle()
     val profitGuidanceError by viewModel.profitGuidanceError.collectAsStateWithLifecycle()
+    val autoManagementState by viewModel.autoManagementState.collectAsStateWithLifecycle()
+    var showAutoManagementScreen by rememberSaveable { mutableStateOf(false) }
     var chartManualPositionDraft by remember { mutableStateOf<ManualPositionDraft?>(null) }
     val activeLiveTradesCount = remember(profitGuidanceSnapshot.activePositions) {
         profitGuidanceSnapshot.activePositions.count {
@@ -448,11 +463,27 @@ fun FuturesPulseApp(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBg)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(BinanceGold.copy(alpha = 0.055f), Color.Transparent),
+                        center = Offset(size.width * 0.12f, size.height * 0.06f),
+                        radius = size.maxDimension * 0.55f
+                    )
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(InfoCyan.copy(alpha = 0.045f), Color.Transparent),
+                        center = Offset(size.width * 0.88f, size.height * 0.82f),
+                        radius = size.maxDimension * 0.58f
+                    )
+                )
+            }
     ) {
         val useNavRail = maxWidth >= 680.dp
 
         Scaffold(
-            containerColor = ObsidianBg,
+            containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = {
                 SnackbarHost(hostState = snackbarHostState) { data ->
@@ -486,6 +517,26 @@ fun FuturesPulseApp(
                 if (useNavRail) {
                     NavigationRail(
                         containerColor = DeepNavyCanvas,
+                        header = {
+                            Surface(
+                                color = BinanceGold.copy(alpha = 0.14f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, BinanceGold.copy(alpha = 0.45f)),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .padding(top = 8.dp, bottom = 12.dp)
+                                    .size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "FP",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = BinanceGold
+                                        )
+                                    )
+                                }
+                            }
+                        },
                         modifier = Modifier.fillMaxHeight()
                     ) {
                         BotDestination.entries.forEach { dest ->
@@ -516,6 +567,12 @@ fun FuturesPulseApp(
                             )
                         }
                     }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(1.dp)
+                            .background(TerminalBorder)
+                    )
                 }
 
                 Crossfade(
@@ -552,6 +609,31 @@ fun FuturesPulseApp(
                                 viewModel.updateBotSettings { cfg ->
                                     cfg.copy(showElliottWave = !cfg.showElliottWave)
                                 }
+                            },
+                            onToggleEma = {
+                                viewModel.updateBotSettings { cfg ->
+                                    cfg.copy(showEma = !cfg.showEma)
+                                }
+                            },
+                            onToggleBollinger = {
+                                viewModel.updateBotSettings { cfg ->
+                                    cfg.copy(showBollinger = !cfg.showBollinger)
+                                }
+                            },
+                            onToggleSupportResistance = {
+                                viewModel.updateBotSettings { cfg ->
+                                    cfg.copy(showSupportResistance = !cfg.showSupportResistance)
+                                }
+                            },
+                            onToggleTradePlan = {
+                                viewModel.updateBotSettings { cfg ->
+                                    cfg.copy(showTradePlan = !cfg.showTradePlan)
+                                }
+                            },
+                            onToggleVolume = {
+                                viewModel.updateBotSettings { cfg ->
+                                    cfg.copy(showVolume = !cfg.showVolume)
+                                }
                             }
                         )
 
@@ -580,7 +662,11 @@ fun FuturesPulseApp(
                             onAnalyzePositionWithGemini = { key ->
                                 viewModel.analyzePositionWithGemini(key, forceRefresh = true)
                             },
-                            onRemoveClosedPosition = viewModel::removeClosedPosition
+                            onRemoveClosedPosition = viewModel::removeClosedPosition,
+                            onOpenAutoManagement = {
+                                showAutoManagementScreen = true
+                                viewModel.refreshAutoManagement()
+                            }
                         )
 
                         BotDestination.SCANNER -> ScannerScreen(
@@ -697,6 +783,29 @@ fun FuturesPulseApp(
             onDismiss = { chartManualPositionDraft = null }
         )
     }
+
+    if (showAutoManagementScreen) {
+        AutoManagementScreen(
+            state = autoManagementState,
+            isSignedIn = authState.isSignedIn,
+            hasLegacyBybitCredentialsOnDevice = config.exchangeApiKey.isNotBlank() && config.exchangeApiSecret.isNotBlank(),
+            onBack = { showAutoManagementScreen = false },
+            onRefresh = viewModel::refreshAutoManagement,
+            onReconcileNow = viewModel::reconcileAutoManagementNow,
+            onUpdateGlobal = viewModel::updateAutoManagementGlobal,
+            onUpdateBinance = viewModel::updateAutoManagementBinance,
+            onUpdateBybit = viewModel::updateAutoManagementBybit,
+            onTogglePosition = viewModel::toggleManagedPosition,
+            onEmergencyStop = viewModel::triggerAutoManagementEmergencyStop,
+            onResetEmergencyStop = viewModel::resetAutoManagementEmergencyStop,
+            onSaveCredentials = viewModel::saveServerExchangeCredentials,
+            onMigrateLegacyBybit = viewModel::migrateLegacyBybitCredentialsToServer,
+            onOpenAccountSheet = { showAccountSheet = true },
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        )
+    }
 }
 
 @Composable
@@ -707,43 +816,71 @@ private fun V2BottomNavBar(
     onSelectTab: (BotDestination) -> Unit
 ) {
     Surface(
-        color = androidx.compose.ui.graphics.Color(0xF7101318),
+        color = TerminalGlass,
         tonalElevation = 0.dp
     ) {
         Column(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
-            HorizontalDivider(color = TerminalBorder, thickness = 1.dp)
+            HorizontalDivider(color = TerminalHighlightBorder.copy(alpha = 0.7f), thickness = 1.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
-                    .padding(horizontal = 4.dp),
+                    .height(68.dp)
+                    .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BotDestination.entries.forEach { dest ->
                     val selected = currentTab == dest
-                    val iconColor = if (selected) BinanceGold else TextSecondary
-                    val labelColor = if (selected) TextPrimary else TextSecondary
+                    val iconColor by animateColorAsState(
+                        targetValue = if (selected) BinanceGold else TextSecondary,
+                        animationSpec = tween(180),
+                        label = "navIconColor"
+                    )
+                    val labelColor by animateColorAsState(
+                        targetValue = if (selected) TextPrimary else TextSecondary,
+                        animationSpec = tween(180),
+                        label = "navLabelColor"
+                    )
+                    val pillColor by animateColorAsState(
+                        targetValue = if (selected) BinanceGold.copy(alpha = 0.16f) else Color.Transparent,
+                        animationSpec = tween(180),
+                        label = "navPillColor"
+                    )
+                    val pillWidth by animateDpAsState(
+                        targetValue = if (selected) 54.dp else 36.dp,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "navPillWidth"
+                    )
+                    val topBarWidth by animateDpAsState(
+                        targetValue = if (selected) 24.dp else 0.dp,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "navTopBarWidth"
+                    )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+                        verticalArrangement = Arrangement.Top,
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .minimumInteractiveComponentSize()
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
                             .clickable { onSelectTab(dest) }
-                            .padding(vertical = 5.dp)
                             .testTag("nav_tab_${dest.name.lowercase()}")
                     ) {
                         Box(
+                            modifier = Modifier
+                                .width(topBarWidth)
+                                .height(2.5.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) BinanceGold else Color.Transparent)
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(width = 46.dp, height = 28.dp)
+                                .size(width = pillWidth, height = 30.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (selected) BinanceGold.copy(alpha = 0.18f)
-                                    else androidx.compose.ui.graphics.Color.Transparent
-                                )
+                                .background(pillColor)
                         ) {
                             DestinationIcon(
                                 dest = dest,
@@ -757,13 +894,14 @@ private fun V2BottomNavBar(
                         Text(
                             text = dest.label,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 fontSize = 10.5.sp
                             ),
                             color = labelColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }

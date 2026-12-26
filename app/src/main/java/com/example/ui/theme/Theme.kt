@@ -43,16 +43,16 @@ private val FuturesDarkColorScheme = darkColorScheme(
 val FuturesShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(26.dp)
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 val PillShape = RoundedCornerShape(24.dp)
-val CardShape = RoundedCornerShape(16.dp)
+val CardShape = RoundedCornerShape(18.dp)
 val ButtonShape = RoundedCornerShape(12.dp)
 val BadgeShape = RoundedCornerShape(8.dp)
-val TileShape = RoundedCornerShape(12.dp)
+val TileShape = RoundedCornerShape(13.dp)
 val SegControlShape = RoundedCornerShape(14.dp)
 val SegItemShape = RoundedCornerShape(10.dp)
 

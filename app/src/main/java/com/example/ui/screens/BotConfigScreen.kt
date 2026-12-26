@@ -24,12 +24,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -49,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -72,7 +76,10 @@ import com.example.model.BotConfig
 import com.example.model.MtfProfile
 import com.example.model.Timeframe
 import com.example.ui.components.V2Badge
+import com.example.ui.components.V2GlassCard
 import com.example.ui.components.V2GoldSlider
+import com.example.ui.components.V2LiveDot
+import com.example.ui.components.V2RecessedTile
 import com.example.ui.components.V2Switch
 import com.example.ui.theme.BinanceGold
 import com.example.ui.theme.BullEmerald
@@ -83,6 +90,7 @@ import com.example.ui.theme.MonoCaption
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.PillShape
 import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalHighlightBorder
 import com.example.ui.theme.TerminalSurface
 import com.example.ui.theme.TerminalSurfaceHigh
 import com.example.ui.theme.TextMuted
@@ -115,11 +123,16 @@ fun BotConfigScreen(
     modifier: Modifier = Modifier
 ) {
     var showAdvancedGates by rememberSaveable { mutableStateOf(false) }
+    var selectedCategory by rememberSaveable { mutableIntStateOf(0) }
+    val showStrategy = selectedCategory == 0 || selectedCategory == 1
+    val showRisk = selectedCategory == 0 || selectedCategory == 2
+    val showCharts = selectedCategory == 0 || selectedCategory == 3
+    val showCloudApi = selectedCategory == 0 || selectedCategory == 4
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBg),
+            .background(Color.Transparent),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
@@ -129,31 +142,126 @@ fun BotConfigScreen(
                 .fillMaxSize()
                 .widthIn(max = 860.dp)
         ) {
-            // HTML v2 Header
+            // Header
             item(key = "config_header", contentType = "header") {
                 Column {
                     Text(
-                        text = "Bot Engine & Risk Parameters",
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "Engine & Risk Console",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
                         color = TextPrimary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Signal engine, sizing and chart behaviour",
+                        text = "Signal precision, sizing guards, chart layers & cloud sync",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                 }
             }
 
+            // Active Profile Hero Summary Card
+            item(key = "config_summary_hero", contentType = "hero") {
+                val isHighAcc = config.analysisMode == AnalysisMode.HIGH_ACCURACY
+                V2GlassCard(accentColor = if (isHighAcc) BinanceGold else InfoCyan) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                V2LiveDot(
+                                    color = if (config.autoScanEnabled) BullEmerald else BinanceGold,
+                                    active = config.autoScanEnabled
+                                )
+                                Text(
+                                    text = if (isHighAcc) "HIGH ACCURACY ENGINE" else "STANDARD ENGINE",
+                                    style = MonoCaption.copy(fontWeight = FontWeight.ExtraBold, fontSize = 11.sp),
+                                    color = if (isHighAcc) BinanceGold else InfoCyan
+                                )
+                            }
+                            V2Badge(
+                                text = if (authState.isSignedIn) "CLOUD SYNCED" else "LOCAL MODE",
+                                fgColor = if (authState.isSignedIn) BullEmerald else TextSecondary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            V2RecessedTile(
+                                label = "EQUITY / RISK",
+                                value = "$${String.format(Locale.US, "%,d", config.accountEquityUsd.roundToInt())} • ${String.format(Locale.US, "%.1f", config.riskPerTradePct)}%",
+                                valueColor = TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            V2RecessedTile(
+                                label = "LEV / ATR SL",
+                                value = "${config.leverage}x • ${String.format(Locale.US, "%.1f", config.atrSlMultiplier)}x",
+                                valueColor = BinanceGold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            V2RecessedTile(
+                                label = "SCANNER",
+                                value = if (config.autoScanEnabled) "Auto ${config.scanIntervalSeconds}s" else "Manual",
+                                valueColor = if (config.autoScanEnabled) BullEmerald else TextSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Category Filter Strip
+            item(key = "config_category_filters", contentType = "filters") {
+                val categories = listOf("All", "Strategy", "Risk", "Charts", "Cloud & API")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    categories.forEachIndexed { idx, label ->
+                        val active = selectedCategory == idx
+                        Surface(
+                            color = if (active) BinanceGold.copy(alpha = 0.16f) else TerminalSurface,
+                            border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
+                            shape = PillShape,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(PillShape)
+                                .clickable { selectedCategory = idx }
+                                .testTag("config_category_$idx")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                                    ),
+                                    color = if (active) BinanceGold else TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1. Signal Engine Mode Card (Radio Rows + MTF STACK + Cooldown + Thresholds)
+            if (showStrategy) {
             item(key = "signal_engine_mode", contentType = "config_card") {
                 val isHighAcc = config.analysisMode == AnalysisMode.HIGH_ACCURACY
                 Surface(
                     color = TerminalSurface,
                     border = BorderStroke(
                         1.dp,
-                        if (isHighAcc) BinanceGold.copy(alpha = 0.40f) else TerminalBorder
+                        if (isHighAcc) BinanceGold.copy(alpha = 0.45f) else TerminalHighlightBorder
                     ),
                     shape = CardShape,
                     modifier = Modifier.fillMaxWidth()
@@ -164,11 +272,19 @@ fun BotConfigScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Signal Engine Mode",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.Bolt,
+                                    contentDescription = null,
+                                    tint = if (isHighAcc) BinanceGold else InfoCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Signal Engine Mode",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                            }
                             V2Badge(
                                 text = if (isHighAcc) "HIGH ACCURACY" else "STANDARD",
                                 fgColor = if (isHighAcc) BinanceGold else InfoCyan
@@ -185,12 +301,13 @@ fun BotConfigScreen(
                                 "Single-TF weighted heuristic scanner with higher signal frequency"
                             }
                             Surface(
-                                color = if (selected) BinanceGold.copy(alpha = 0.06f) else TerminalSurfaceHigh,
+                                color = if (selected) BinanceGold.copy(alpha = 0.08f) else TerminalSurfaceHigh,
                                 border = BorderStroke(1.dp, if (selected) BinanceGold else TerminalBorder),
                                 shape = RoundedCornerShape(11.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 8.dp)
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(11.dp))
                                     .clickable { onUpdateConfig { it.copy(analysisMode = mode) } }
                                     .testTag("mode_option_${mode.name.lowercase()}")
@@ -265,6 +382,7 @@ fun BotConfigScreen(
                                     ),
                                     shape = PillShape,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clip(PillShape)
                                         .clickable {
                                             onUpdateConfig {
@@ -274,12 +392,16 @@ fun BotConfigScreen(
                                         .testTag("mtf_optional_1m_toggle")
                                 ) {
                                     val optTimingLabel = if (config.mtfProfile == MtfProfile.SWING_4H_15M) "5m" else "1m"
-                                    Text(
-                                        text = if (config.mtfOptionalTimingEnabled) "+$optTimingLabel Timing ON" else "+$optTimingLabel Timing OFF",
-                                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
-                                        color = if (config.mtfOptionalTimingEnabled) BinanceGold else TextSecondary,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (config.mtfOptionalTimingEnabled) "+$optTimingLabel Timing ON" else "+$optTimingLabel Timing OFF",
+                                            style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                                            color = if (config.mtfOptionalTimingEnabled) BinanceGold else TextSecondary
+                                        )
+                                    }
                                 }
                             }
                             Spacer(modifier = Modifier.height(7.dp))
@@ -301,16 +423,21 @@ fun BotConfigScreen(
                                         border = BorderStroke(1.dp, if (selected) BinanceGold else TerminalBorder),
                                         shape = PillShape,
                                         modifier = Modifier
+                                            .minimumInteractiveComponentSize()
                                             .clip(PillShape)
                                             .clickable { onUpdateConfig { it.copy(mtfProfile = profile) } }
                                             .testTag("mtf_profile_${profile.name.lowercase()}")
                                     ) {
-                                        Text(
-                                            text = label,
-                                            style = MonoCaption.copy(fontWeight = FontWeight.Bold),
-                                            color = if (selected) BinanceGold else TextSecondary,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                                                color = if (selected) BinanceGold else TextSecondary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -387,16 +514,21 @@ fun BotConfigScreen(
                                             border = BorderStroke(1.dp, if (selected) BinanceGold else TerminalBorder),
                                             shape = PillShape,
                                             modifier = Modifier
+                                                .minimumInteractiveComponentSize()
                                                 .clip(PillShape)
                                                 .clickable { onUpdateConfig { it.copy(signalCooldownMinutes = mins) } }
                                                 .testTag("signal_cooldown_${mins}m")
                                         ) {
-                                            Text(
-                                                text = "${mins}m",
-                                                style = MonoCaption.copy(fontWeight = FontWeight.Bold),
-                                                color = if (selected) BinanceGold else TextSecondary,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            )
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${mins}m",
+                                                    style = MonoCaption.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (selected) BinanceGold else TextSecondary
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -406,8 +538,9 @@ fun BotConfigScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
                                     .clickable { showAdvancedGates = !showAdvancedGates }
-                                    .padding(vertical = 2.dp),
+                                    .padding(vertical = 6.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -485,12 +618,14 @@ fun BotConfigScreen(
                     }
                 }
             }
+            }
 
             // 2. Auto-Scan Engine Card
+            if (showStrategy) {
             item(key = "auto_scan_engine", contentType = "config_card") {
                 Surface(
                     color = TerminalSurface,
-                    border = BorderStroke(1.dp, TerminalBorder),
+                    border = BorderStroke(1.dp, TerminalHighlightBorder),
                     shape = CardShape,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -545,40 +680,55 @@ fun BotConfigScreen(
                                     border = BorderStroke(1.dp, if (selected) BinanceGold else TerminalBorder),
                                     shape = PillShape,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clip(PillShape)
                                         .clickable { onUpdateConfig { it.copy(scanIntervalSeconds = sec) } }
                                         .testTag("cadence_chip_${sec}s")
                                 ) {
-                                    Text(
-                                        text = "${sec}s",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = if (selected) BinanceGold else TextSecondary,
-                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = "${sec}s",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = if (selected) BinanceGold else TextSecondary
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+            }
 
             // 3. Position Sizing & Futures Risk Card
+            if (showRisk) {
             item(key = "risk_sizing", contentType = "config_card") {
                 Surface(
                     color = TerminalSurface,
-                    border = BorderStroke(1.dp, TerminalBorder),
+                    border = BorderStroke(1.dp, TerminalHighlightBorder),
                     shape = CardShape,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "Position Sizing & Futures Risk",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Security,
+                                contentDescription = null,
+                                tint = BullEmerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Position Sizing & Futures Risk",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
 
                         V2GoldSlider(
@@ -634,7 +784,7 @@ fun BotConfigScreen(
             item(key = "smart_risk_management", contentType = "config_card") {
                 Surface(
                     color = TerminalSurface,
-                    border = BorderStroke(1.dp, TerminalBorder),
+                    border = BorderStroke(1.dp, TerminalHighlightBorder),
                     shape = CardShape,
                     modifier = Modifier.fillMaxWidth().testTag("config_smart_risk_card")
                 ) {
@@ -831,8 +981,10 @@ fun BotConfigScreen(
                     }
                 }
             }
+            }
 
             // 4. Chart Technical Overlays Card
+            if (showCharts) {
             item(key = "chart_overlays", contentType = "config_card") {
                 val enabledCount = listOf(
                     config.showEma,
@@ -845,7 +997,7 @@ fun BotConfigScreen(
 
                 Surface(
                     color = TerminalSurface,
-                    border = BorderStroke(1.dp, TerminalBorder),
+                    border = BorderStroke(1.dp, TerminalHighlightBorder),
                     shape = CardShape,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -855,11 +1007,19 @@ fun BotConfigScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Chart Technical Overlays",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.CandlestickChart,
+                                    contentDescription = null,
+                                    tint = InfoCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Chart Technical Overlays",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                            }
                             V2Badge(
                                 text = "$enabledCount ON",
                                 fgColor = TextSecondary,
@@ -895,8 +1055,10 @@ fun BotConfigScreen(
                     }
                 }
             }
+            }
 
             // 4b. Exchange & Auto Trading Card (Bybit / Binance Testnet API & Auto-execution)
+            if (showCloudApi) {
             item(key = "exchange_auto_trading_card", contentType = "config_card") {
                 var apiKeyInput by remember(config.exchangeApiKey) { mutableStateOf(config.exchangeApiKey) }
                 var apiSecretInput by remember(config.exchangeApiSecret) { mutableStateOf(config.exchangeApiSecret) }
@@ -939,9 +1101,11 @@ fun BotConfigScreen(
                                     shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
                                         .clickable { onUpdateConfig { it.copy(exchangeType = exType) } }
                                 ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
                                         Text(
                                             text = when (exType) {
                                                 "BYBIT_DEMO" -> "Bybit Demo"
@@ -950,7 +1114,7 @@ fun BotConfigScreen(
                                                 "BINANCE_DEMO" -> "Binance"
                                                 else -> exType.replace("_", " ")
                                             },
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
                                             color = if (selected) BinanceGold else TextSecondary,
                                             maxLines = 1
                                         )
@@ -1065,7 +1229,11 @@ fun BotConfigScreen(
                             Button(
                                 onClick = onTestBybitConnection,
                                 enabled = !isTestingBybit && apiKeyInput.isNotBlank() && apiSecretInput.isNotBlank(),
-                                modifier = Modifier.weight(1.2f).height(42.dp).testTag("test_bybit_connection_button"),
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("test_bybit_connection_button"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = BinanceGold),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
@@ -1085,7 +1253,11 @@ fun BotConfigScreen(
                             OutlinedButton(
                                 onClick = onPlaceBybitTestOrder,
                                 enabled = !isTestingBybit && apiKeyInput.isNotBlank() && apiSecretInput.isNotBlank(),
-                                modifier = Modifier.weight(0.8f).height(42.dp).testTag("place_test_order_button"),
+                                modifier = Modifier
+                                    .weight(0.8f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("place_test_order_button"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                                 border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.7f)),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
@@ -1160,10 +1332,11 @@ fun BotConfigScreen(
             item(key = "account_cloud_card", contentType = "account_card") {
                 Surface(
                     color = TerminalSurface,
-                    border = BorderStroke(1.dp, TerminalBorder),
+                    border = BorderStroke(1.dp, TerminalHighlightBorder),
                     shape = CardShape,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
                         .clip(CardShape)
                         .clickable { onOpenAccountSheet() }
                         .testTag("config_account_button")
@@ -1228,7 +1401,7 @@ fun BotConfigScreen(
             item(key = "local_backup_card", contentType = "backup_card") {
                 Surface(
                     color = TerminalSurface,
-                    border = BorderStroke(1.dp, TerminalBorder),
+                    border = BorderStroke(1.dp, TerminalHighlightBorder),
                     shape = CardShape,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -1269,6 +1442,7 @@ fun BotConfigScreen(
                                 shape = RoundedCornerShape(9.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
                                     .clickable { onClearBackupStatus() }
                             ) {
                                 Text(
@@ -1333,6 +1507,7 @@ fun BotConfigScreen(
                         }
                     }
                 }
+            }
             }
 
             // 6. Cyan-Bordered Quantitative Analysis Disclaimer matching HTML v2

@@ -17,9 +17,11 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
     [/sb_secret_[A-Za-z0-9_\-]+/gi, "sb_secret_[REDACTED]"],
     [/sb_publishable_[A-Za-z0-9_\-]+/gi, "sb_publishable_[REDACTED]"],
     [/eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}/g, "[REDACTED_JWT]"],
+    [/xaat-[A-Za-z0-9_\-]{16,}/gi, "xaat-[REDACTED]"],
+    [/ddp_[A-Za-z0-9_\-]{16,}/gi, "ddp_[REDACTED]"],
     [/AIza[0-9A-Za-z\-_]{20,}/g, "[REDACTED_API_KEY]"],
     [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
-    [/(password|secret|private_key|access_token|service_role_key|apikey|auth_token|secret_access_key|access_key_id)\s*[:=]\s*["']?[^"',\s}]+["']?/gi, "$1=[REDACTED]"]
+    [/(password|secret|private_key|access_token|service_role_key|apikey|auth_token|rest_token|deploy_token|secret_access_key|access_key_id)\s*[:=]\s*["']?[^"',\s}]+["']?/gi, "$1=[REDACTED]"]
 ];
 
 export function sanitizeLogMessage(raw: unknown): string {
@@ -52,9 +54,69 @@ export function extractOrCreateRequestId(req?: Request): string {
     return `req_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 }
 
+const AXIOM_INGEST_BASE = "https://api.axiom.co/v1/datasets";
+
+function readEnv(key: string): string {
+    try {
+        const denoVal = (globalThis as any).Deno?.env?.get?.(key);
+        if (denoVal !== undefined && denoVal !== null) return String(denoVal).trim();
+    } catch {
+        // Ignore missing Deno global
+    }
+    try {
+        const nodeVal = (globalThis as any).process?.env?.[key];
+        if (nodeVal !== undefined && nodeVal !== null) return String(nodeVal).trim();
+    } catch {
+        // Ignore missing process global
+    }
+    return "";
+}
+
+function shouldEmitForLevel(level: "INFO" | "WARN" | "ERROR", configuredLevel: string): boolean {
+    const norm = configuredLevel.trim().toUpperCase();
+    if (norm === "ERROR") return level === "ERROR";
+    if (norm === "WARN") return level === "WARN" || level === "ERROR";
+    return true;
+}
+
 export function createFunctionLogger(functionName: string, req?: Request) {
     const requestId = extractOrCreateRequestId(req);
     const executionId = `exec_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const axiomBuffer: Array<Record<string, unknown>> = [];
+
+    const flush = async (): Promise<void> => {
+        if (axiomBuffer.length === 0) return;
+        const axiomKey = readEnv("AXIOM_API_KEY");
+        if (!axiomKey) {
+            axiomBuffer.length = 0;
+            return;
+        }
+        const dataset = readEnv("AXIOM_DATASET") || "futurespulse-logs";
+        const batch = axiomBuffer.splice(0, axiomBuffer.length);
+        try {
+            const resp = await fetch(`${AXIOM_INGEST_BASE}/${encodeURIComponent(dataset)}/ingest`, {
+                method: "POST",
+                headers: {
+                    "Authorization": `Bearer ${axiomKey}`,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify(batch),
+                signal: AbortSignal.timeout(4000)
+            });
+            await resp.text().catch(() => "");
+        } catch {
+            // Never fail or trigger extra Supabase console.error logs if Axiom ingest rejects
+        }
+    };
+
+    const scheduleAxiomFlush = () => {
+        if (axiomBuffer.length === 0 || !readEnv("AXIOM_API_KEY")) return;
+        const p = flush();
+        const rt = (globalThis as any).EdgeRuntime;
+        if (rt && typeof rt.waitUntil === "function") {
+            rt.waitUntil(p);
+        }
+    };
 
     const emit = (
         level: "INFO" | "WARN" | "ERROR",
@@ -80,14 +142,15 @@ export function createFunctionLogger(functionName: string, req?: Request) {
             ...(params.details ? { details: params.details } : {})
         };
 
-        const configuredLevel = (() => {
-            try {
-                return String((globalThis as any).Deno?.env?.get?.("LOG_LEVEL") ?? "INFO").trim().toUpperCase();
-            } catch {
-                return "INFO";
+        if (readEnv("AXIOM_API_KEY")) {
+            const axiomLevel = readEnv("AXIOM_LOG_LEVEL") || "INFO";
+            if (shouldEmitForLevel(level, axiomLevel)) {
+                axiomBuffer.push({ _time: entry.timestamp, level, ...entry });
             }
-        })();
-        if (level === "INFO" && (configuredLevel === "WARN" || configuredLevel === "ERROR")) {
+        }
+
+        const configuredLevel = readEnv("LOG_LEVEL") || "INFO";
+        if (!shouldEmitForLevel(level, configuredLevel)) {
             return entry;
         }
 
@@ -102,16 +165,20 @@ export function createFunctionLogger(functionName: string, req?: Request) {
         return entry;
     };
 
-    const responseHeaders = (extra: Record<string, string> = {}): Record<string, string> => ({
-        "Content-Type": "application/json",
-        "x-request-id": requestId,
-        "x-execution-id": executionId,
-        ...extra
-    });
+    const responseHeaders = (extra: Record<string, string> = {}): Record<string, string> => {
+        scheduleAxiomFlush();
+        return {
+            "Content-Type": "application/json",
+            "x-request-id": requestId,
+            "x-execution-id": executionId,
+            ...extra
+        };
+    };
 
     return {
         requestId,
         executionId,
+        flush,
         info: (
             operation: string,
             message: unknown,

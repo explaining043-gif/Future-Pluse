@@ -235,6 +235,57 @@ function buildFallbackCausalStructure(pa: PriceActionSetup): CausalStructureResu
     };
 }
 
+export function compactTfCachedPayload(payload: TfCachedPayload): TfCachedPayload {
+    const cs = payload.causalStructure;
+    const liq = payload.liquidity;
+    const lc = payload.lifecycleReport;
+    return {
+        snapshot: payload.snapshot,
+        priceAction: {
+            confirmedBreakout: payload.priceAction.confirmedBreakout,
+            breakoutRetest: payload.priceAction.breakoutRetest,
+            structure: payload.priceAction.structure,
+            candlePattern: payload.priceAction.candlePattern,
+            srReaction: payload.priceAction.srReaction,
+            swingHighs: payload.priceAction.swingHighs.slice(-4),
+            swingLows: payload.priceAction.swingLows.slice(-4),
+            details: [],
+            resistanceLevels: payload.priceAction.resistanceLevels.filter((l) => !l.isInvalidated),
+            supportLevels: payload.priceAction.supportLevels.filter((l) => !l.isInvalidated)
+        },
+        causalStructure: cs
+            ? {
+                analysis: {
+                    ...cs.analysis,
+                    latestBos: null,
+                    latestChoch: null,
+                    details: []
+                },
+                pivotHighs: [],
+                pivotLows: []
+            }
+            : undefined,
+        waveSnapshot: payload.waveSnapshot,
+        liquidity: liq
+            ? {
+                buySidePools: [],
+                sellSidePools: [],
+                equalHighs: [],
+                equalLows: [],
+                sweeps: [],
+                latestSweep: liq.latestSweep,
+                summary: liq.summary
+            }
+            : undefined,
+        lifecycleReport: lc
+            ? {
+                ...lc,
+                reasons: []
+            }
+            : undefined
+    };
+}
+
 export function analyzeSingleTimeframe(
     timeframe: string,
     candles: Candle[]
@@ -632,15 +683,14 @@ export function evaluateCloudSymbolWithCache(
                 htfLiquidities[tf] = analyzed.liquidity;
                 htfLifecycles[tf] = analyzed.lifecycleReport;
                 if (analyzed.waveSnapshot) htfWaveSnapshots[tf] = analyzed.waveSnapshot;
-                freshCachePayloads[tf] = {
+                freshCachePayloads[tf] = compactTfCachedPayload({
                     snapshot: analyzed.snapshot,
                     priceAction: analyzed.priceAction,
                     causalStructure: analyzed.causalStructure,
                     waveSnapshot: analyzed.waveSnapshot,
-                    regimeReport: analyzed.regimeReport,
                     liquidity: analyzed.liquidity,
                     lifecycleReport: analyzed.lifecycleReport
-                };
+                });
             }
         }
     }
@@ -689,17 +739,8 @@ export function evaluateCloudSymbolWithCache(
         };
     }
 
-    // Analyze 15m strictly on closed candles
+    // Analyze 15m strictly on closed candles (15m cache is never persisted to scanner_tf_state)
     const a15m = analyzeSingleTimeframe("15m", closedEntryCandles);
-    freshCachePayloads["15m"] = {
-        snapshot: a15m.snapshot,
-        priceAction: a15m.priceAction,
-        causalStructure: a15m.causalStructure,
-        waveSnapshot: a15m.waveSnapshot,
-        regimeReport: a15m.regimeReport,
-        liquidity: a15m.liquidity,
-        lifecycleReport: a15m.lifecycleReport
-    };
 
     const tfSnapshots: Record<string, TimeframeAnalysisSnapshot> = {};
     if (htfSnapshots["1d"]) tfSnapshots["1d"] = htfSnapshots["1d"]!;

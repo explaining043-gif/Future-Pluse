@@ -86,10 +86,29 @@ export interface CanonicalDecisionSnapshot {
     createdAtMs: number;
 }
 
+export interface MonitoringCandleBar {
+    openTime: number;
+    closeTime: number;
+    high: number;
+    low: number;
+    close: number;
+}
+
 export interface ActiveSignalMonitoringInput {
     signalId: string;
     symbol: string;
-    direction: "CONFIRMED_BUY" | "CONFIRMED_SELL" | "LONG" | "SHORT";
+    direction:
+        | "CONFIRMED_BUY"
+        | "CONFIRMED_SELL"
+        | "CONFIRMED_LONG"
+        | "CONFIRMED_SHORT"
+        | "CONFIRM_LONG"
+        | "CONFIRM_SHORT"
+        | "STRONG_LONG"
+        | "STRONG_SHORT"
+        | "LONG"
+        | "SHORT"
+        | string;
     currentStatus: SignalLifecycleState;
     entryPrice: number;
     entryZoneLow: number | null;
@@ -104,6 +123,7 @@ export interface ActiveSignalMonitoringInput {
     markPrice?: number | null;
     highPrice?: number | null;
     lowPrice?: number | null;
+    recentClosedCandles?: MonitoringCandleBar[] | null;
     nowMs: number;
     isDataUnavailable?: boolean;
     // Current technical context for warning/invalidation evaluation
@@ -112,6 +132,18 @@ export interface ActiveSignalMonitoringInput {
     structuralBreakOpposite?: boolean;
     structuralObstacleWallAhead?: boolean;
     hardInvalidationReason?: string | null;
+}
+
+export function isLongSignalDirection(direction: string | null | undefined): boolean {
+    const norm = String(direction ?? "").trim().toUpperCase();
+    return (
+        norm === "LONG" ||
+        norm === "CONFIRMED_LONG" ||
+        norm === "CONFIRM_LONG" ||
+        norm === "CONFIRMED_BUY" ||
+        norm === "STRONG_LONG" ||
+        norm === "BUY"
+    );
 }
 
 export interface ActiveSignalMonitoringResult {
@@ -271,9 +303,7 @@ export function evaluateActiveSignalMonitoring(
     }
 
     const price = input.markPrice;
-    const high = input.highPrice ?? price;
-    const low = input.lowPrice ?? price;
-    const isLong = input.direction === "LONG" || input.direction === "CONFIRMED_BUY";
+    const isLong = isLongSignalDirection(input.direction);
 
     // 1. Check Hard Invalidation First (Independent of Stop Loss)
     if (input.hardInvalidationReason) {
@@ -316,62 +346,86 @@ export function evaluateActiveSignalMonitoring(
         }
     }
 
-    // 2. Check Stop Loss -> produces STOPPED (not INVALIDATED)
-    const slHit = isLong ? low <= input.stopLoss : high >= input.stopLoss;
-    if (slHit) {
-        if (canTransitionLifecycle(current, SignalLifecycleState.STOPPED)) {
+    // 2 & 3. Chronological Stop Loss & Take Profit evaluation across recent closed candles (if provided) or latest snapshot
+    const chronologicalBars: Array<{ high: number; low: number; close: number }> =
+        Array.isArray(input.recentClosedCandles) && input.recentClosedCandles.length > 0
+            ? [...input.recentClosedCandles]
+                .sort((a, b) => a.closeTime - b.closeTime)
+                .map((b) => ({ high: b.high, low: b.low, close: b.close }))
+            : [{ high: input.highPrice ?? price, low: input.lowPrice ?? price, close: price }];
+
+    let simulatedStatus: SignalLifecycleState = current;
+    let highestMilestoneResult: ActiveSignalMonitoringResult | null = null;
+
+    for (const bar of chronologicalBars) {
+        const barHigh = Math.max(bar.high, bar.close);
+        const barLow = Math.min(bar.low, bar.close);
+
+        // Conservative tie-breaker: if SL and TP trigger inside the exact same candle, SL takes precedence
+        const slHit = isLong ? barLow <= input.stopLoss : barHigh >= input.stopLoss;
+        if (slHit && canTransitionLifecycle(simulatedStatus, SignalLifecycleState.STOPPED)) {
             return {
                 nextStatus: SignalLifecycleState.STOPPED,
                 hasStatusChanged: true,
                 warningReason: null,
-                terminalReason: `Stop loss ${input.stopLoss} triggered at price ${isLong ? low : high}`,
+                terminalReason: `Stop loss ${input.stopLoss} triggered at price ${isLong ? barLow : barHigh}`,
                 monitoringStatus: "STOPPED",
                 eventType: "SIGNAL_STOPPED"
             };
         }
-    }
 
-    // 3. Check Take Profit Targets (TP3, TP2, TP1)
-    if (input.tp3 > 0) {
-        const tp3Hit = isLong ? high >= input.tp3 : low <= input.tp3;
-        if (tp3Hit && canTransitionLifecycle(current, SignalLifecycleState.TP3_HIT)) {
-            return {
-                nextStatus: SignalLifecycleState.TP3_HIT,
-                hasStatusChanged: true,
-                warningReason: null,
-                terminalReason: `Full target TP3 ${input.tp3} reached`,
-                monitoringStatus: "TP3_TARGET_ACHIEVED",
-                eventType: "TP3_HIT"
-            };
+        if (input.tp3 > 0) {
+            const tp3Hit = isLong ? barHigh >= input.tp3 : barLow <= input.tp3;
+            if (tp3Hit && canTransitionLifecycle(simulatedStatus, SignalLifecycleState.TP3_HIT)) {
+                return {
+                    nextStatus: SignalLifecycleState.TP3_HIT,
+                    hasStatusChanged: true,
+                    warningReason: null,
+                    terminalReason: `Full target TP3 ${input.tp3} reached`,
+                    monitoringStatus: "TP3_TARGET_ACHIEVED",
+                    eventType: "TP3_HIT"
+                };
+            }
+        }
+
+        if (input.tp2 > 0) {
+            const tp2Hit = isLong ? barHigh >= input.tp2 : barLow <= input.tp2;
+            if (tp2Hit && simulatedStatus !== SignalLifecycleState.TP2_HIT && canTransitionLifecycle(simulatedStatus, SignalLifecycleState.TP2_HIT)) {
+                simulatedStatus = SignalLifecycleState.TP2_HIT;
+                highestMilestoneResult = {
+                    nextStatus: SignalLifecycleState.TP2_HIT,
+                    hasStatusChanged: true,
+                    warningReason: null,
+                    terminalReason: null,
+                    monitoringStatus: "TP2_TARGET_HIT",
+                    eventType: "TP2_HIT"
+                };
+            }
+        }
+
+        if (input.tp1 > 0) {
+            const tp1Hit = isLong ? barHigh >= input.tp1 : barLow <= input.tp1;
+            if (
+                tp1Hit &&
+                simulatedStatus !== SignalLifecycleState.TP1_HIT &&
+                simulatedStatus !== SignalLifecycleState.TP2_HIT &&
+                canTransitionLifecycle(simulatedStatus, SignalLifecycleState.TP1_HIT)
+            ) {
+                simulatedStatus = SignalLifecycleState.TP1_HIT;
+                highestMilestoneResult = {
+                    nextStatus: SignalLifecycleState.TP1_HIT,
+                    hasStatusChanged: true,
+                    warningReason: null,
+                    terminalReason: null,
+                    monitoringStatus: "TP1_TARGET_HIT",
+                    eventType: "TP1_HIT"
+                };
+            }
         }
     }
 
-    if (input.tp2 > 0) {
-        const tp2Hit = isLong ? high >= input.tp2 : low <= input.tp2;
-        if (tp2Hit && current !== SignalLifecycleState.TP2_HIT && canTransitionLifecycle(current, SignalLifecycleState.TP2_HIT)) {
-            return {
-                nextStatus: SignalLifecycleState.TP2_HIT,
-                hasStatusChanged: true,
-                warningReason: null,
-                terminalReason: null,
-                monitoringStatus: "TP2_TARGET_HIT",
-                eventType: "TP2_HIT"
-            };
-        }
-    }
-
-    if (input.tp1 > 0) {
-        const tp1Hit = isLong ? high >= input.tp1 : low <= input.tp1;
-        if (tp1Hit && current !== SignalLifecycleState.TP1_HIT && current !== SignalLifecycleState.TP2_HIT && canTransitionLifecycle(current, SignalLifecycleState.TP1_HIT)) {
-            return {
-                nextStatus: SignalLifecycleState.TP1_HIT,
-                hasStatusChanged: true,
-                warningReason: null,
-                terminalReason: null,
-                monitoringStatus: "TP1_TARGET_HIT",
-                eventType: "TP1_HIT"
-            };
-        }
+    if (highestMilestoneResult) {
+        return highestMilestoneResult;
     }
 
     // 4. Check Maximum Expiry Time

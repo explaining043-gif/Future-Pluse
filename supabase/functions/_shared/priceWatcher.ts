@@ -5,10 +5,11 @@
  */
 
 import { buildInternalServiceHeaders } from "./auth.ts";
-import { fetchBinanceMarkPrice } from "./binance.ts";
+import { fetchBinanceKlines, fetchBinanceMarkPrice } from "./binance.ts";
 import { evaluateZoneConfirmation, type ZoneConfirmationOutcome } from "./geminiConfirmationEngine.ts";
 import type { PredictiveEntryZone } from "./geminiChiefTrader.ts";
 import { sanitizeLogMessage } from "./logger.ts";
+import { evaluateCloudSymbolWithCache } from "./mtfEngine.ts";
 import { buildSetupFingerprint } from "./signalLifecycle.ts";
 
 export interface ActiveSetupRow {
@@ -82,7 +83,7 @@ export async function runPriceWatcherCycle(
         .eq("setup_status", "WATCHING_ZONE")
         .gt("expires_at_ms", nowMs)
         .order("created_at", { ascending: false })
-        .limit(30);
+        .limit(20);
 
     if (error) {
         throw new Error(`Failed to load active ai_entry_setups: ${error.message}`);
@@ -91,6 +92,15 @@ export async function runPriceWatcherCycle(
         return result;
     }
 
+    // Load active trading_signals for candidate symbols once so Canonical Signal Lock prevents duplicates/conflicts
+    const setupSymbols = [...new Set((setups as ActiveSetupRow[]).map((s) => s.symbol))];
+    const { data: activeSigRows } = await supabase
+        .from("trading_signals")
+        .select("symbol")
+        .in("symbol", setupSymbols)
+        .in("lifecycle_status", ["ACTIVE", "WARNING", "TP1_HIT", "TP2_HIT"]);
+    const activeSymbolSet = new Set<string>((activeSigRows ?? []).map((r: any) => String(r.symbol)));
+
     result.scannedCount = setups.length;
 
     // 2. Process each setup
@@ -98,6 +108,10 @@ export async function runPriceWatcherCycle(
         const symbol = setup.symbol;
         const direction = setup.direction;
         const isLong = direction === "LONG";
+
+        if (activeSymbolSet.has(symbol)) {
+            continue;
+        }
 
         // Fetch current live mark price
         const markInfo = await fetchBinanceMarkPrice(symbol).catch((priceErr) => {
@@ -209,13 +223,80 @@ export async function runPriceWatcherCycle(
         }
 
         if (confirmationOutcome.decision === "CONFIRM_LONG" || confirmationOutcome.decision === "CONFIRM_SHORT") {
-            const confirmedStatus = confirmationOutcome.decision;
+            // Mandatory 4-TF quantitative verification so price-watcher NEVER emits counter-trend 15m-only signals
+            let mtfAnalysis: ReturnType<typeof evaluateCloudSymbolWithCache> | null = null;
+            let mtfAligned = false;
+            let mtfBlockReason = "4-TF MTF verification unavailable";
+            try {
+                const [c15m, c1h, c4h, c1d] = await Promise.all([
+                    fetchBinanceKlines(symbol, "15m", 250),
+                    fetchBinanceKlines(symbol, "1h", 250),
+                    fetchBinanceKlines(symbol, "4h", 250),
+                    fetchBinanceKlines(symbol, "1d", 100)
+                ]);
+                mtfAnalysis = evaluateCloudSymbolWithCache(
+                    symbol,
+                    c15m,
+                    {
+                        "1h": { kind: "candles", candles: c1h },
+                        "4h": { kind: "candles", candles: c4h },
+                        "1d": { kind: "candles", candles: c1d }
+                    },
+                    null,
+                    nowMs,
+                    false,
+                    null,
+                    "BINANCE_FUTURES"
+                );
+                const dataOk = mtfAnalysis.gates[0]?.passed === true;
+                const mtfAssess = mtfAnalysis.adaptiveReport?.mtfAssessment;
+                const mtfBlocks = Boolean(mtfAssess?.blocksSignal) || mtfAssess?.mode === "CONFLICTING";
+                const h1Bias = String(mtfAnalysis.tfSnapshots["1h"]?.trendBias ?? "NEUTRAL");
+                const h4Bias = String(mtfAnalysis.tfSnapshots["4h"]?.trendBias ?? "NEUTRAL");
+                const htfOpposes = isLong
+                    ? (h4Bias.includes("BEARISH") || h1Bias === "STRONG_BEARISH")
+                    : (h4Bias.includes("BULLISH") || h1Bias === "STRONG_BULLISH");
+                const expectedCandDir = isLong ? "CONFIRMED_LONG" : "CONFIRMED_SHORT";
+                const dirMatches =
+                    mtfAnalysis.decision === expectedCandDir ||
+                    (mtfAnalysis.adaptiveReport?.candidateDirection === expectedCandDir && !mtfBlocks && !htfOpposes);
+
+                if (!dataOk) {
+                    mtfBlockReason = mtfAnalysis.rejectionReasons[0] ?? "4-TF market data invalid/stale";
+                } else if (mtfBlocks || htfOpposes) {
+                    mtfBlockReason = `4-TF MTF conflict (${mtfAssess?.mode ?? "HTF_OPPOSED"}: 1h=${h1Bias}, 4h=${h4Bias})`;
+                } else if (!dirMatches) {
+                    mtfBlockReason = `4-TF directional thesis shifted away from ${direction}`;
+                } else if (mtfAnalysis.confluenceScore < 75) {
+                    mtfBlockReason = `4-TF confluence score ${mtfAnalysis.confluenceScore}/100 below 75`;
+                } else {
+                    mtfAligned = true;
+                }
+            } catch (mtfErr) {
+                mtfBlockReason = `4-TF fetch failed: ${sanitizeLogMessage(mtfErr)}`;
+            }
+
+            if (!mtfAligned || !mtfAnalysis) {
+                result.rejectedCount++;
+                await supabase.from("ai_entry_setups").update({
+                    setup_status: "REJECTED",
+                    status_reason: `Blocked by 4-TF alignment filter: ${mtfBlockReason}`,
+                    updated_at: nowIso
+                }).eq("id", setup.id);
+                continue;
+            }
+
+            const canonicalDirection = isLong ? "CONFIRMED_LONG" : "CONFIRMED_SHORT";
+            const confirmedStatus = canonicalDirection;
+            const realScore = Math.max(75, Math.min(98, Math.round(mtfAnalysis.confluenceScore)));
+            const confirmCandleTimeMs = mtfAnalysis.candleConfirmationTime || nowMs;
             result.confirmedTradesCount++;
+            activeSymbolSet.add(symbol);
 
             // Update setup status to CONFIRMED
             const { error: updErr } = await supabase.from("ai_entry_setups").update({
                 setup_status: confirmedStatus,
-                status_reason: confirmationOutcome.reason,
+                status_reason: `${confirmationOutcome.reason} | ${mtfAnalysis.timeframeSummary}`,
                 confirmed_at: nowIso,
                 updated_at: nowIso
             }).eq("id", setup.id);
@@ -223,20 +304,20 @@ export async function runPriceWatcherCycle(
                 console.warn(`[price-watcher] ai_entry_setups confirm update warning (${symbol}): ${sanitizeLogMessage(updErr.message)}`);
             }
 
-            // Insert into trading_signals with deterministic dedupe_key based on setup id
-            const dedupeKey = `ai_setup_${setup.id}_${confirmationOutcome.decision}`;
+            // Insert into trading_signals with canonical CONFIRMED_LONG/CONFIRMED_SHORT and 6-hour lifespan
+            const dedupeKey = `${symbol}_15m_${canonicalDirection}_${confirmCandleTimeMs}`;
             const fingerprint = buildSetupFingerprint({
                 exchange: "BINANCE_FUTURES",
                 symbol,
                 entryTimeframe: "15m",
-                direction: confirmationOutcome.decision,
-                strategyId: "ZONE",
-                confirmationCandleTimeMs: nowMs,
+                direction: canonicalDirection,
+                strategyId: mtfAnalysis.adaptiveReport?.selectedStrategy ?? "ZONE",
+                confirmationCandleTimeMs: confirmCandleTimeMs,
                 structuralSetupId: setup.id
             });
             const { data: insertedSignals, error: sigErr } = await supabase.from("trading_signals").upsert({
                 symbol,
-                direction: confirmationOutcome.decision,
+                direction: canonicalDirection,
                 entry_timeframe: "15m",
                 entry_price: confirmationOutcome.executionPrice,
                 entry_zone_low: setup.entry_zone_low,
@@ -246,17 +327,22 @@ export async function runPriceWatcherCycle(
                 tp2: confirmationOutcome.tp2,
                 tp3: confirmationOutcome.tp3,
                 net_rr_tp1: confirmationOutcome.netRr,
-                confidence_score: 85,
-                signal_quality: "INSTITUTIONAL_AI_CONFIRMED",
-                regime: "TREND_ZONE_CONFIRMED",
+                confidence_score: realScore,
+                signal_quality: realScore >= 86 ? "ELITE" : "HIGH",
+                regime: mtfAnalysis.regime || "TREND_ZONE_CONFIRMED",
                 engine_version: "v4-gemini-chief-trader",
-                signal_reason: confirmationOutcome.reason,
+                signal_reason: `${confirmationOutcome.reason} (${mtfAnalysis.timeframeSummary})`,
                 invalidation_condition: `Close beyond ${confirmationOutcome.stopLoss}`,
-                score_summary: `12-Gate Confirmation: ${confirmationOutcome.audit.passedCheckCount}/12 passed`,
+                score_summary: `4-TF + 12-Gate Zone (${confirmationOutcome.audit.passedCheckCount}/12, MTF ${realScore}/100)`,
+                timeframe_summary: {
+                    summary: mtfAnalysis.timeframeSummary,
+                    snapshots: mtfAnalysis.tfSnapshots,
+                    adaptive: mtfAnalysis.institutionalContext?.adaptiveIntelligence ?? null
+                },
                 ai_decision_status: "AI APPROVED",
                 ai_final_decision: "TRADE",
-                candle_confirmation_time_ms: nowMs,
-                expires_at_ms: nowMs + 4 * 15 * 60 * 1000,
+                candle_confirmation_time_ms: confirmCandleTimeMs,
+                expires_at_ms: confirmCandleTimeMs + 6 * 60 * 60 * 1000,
                 lifecycle_status: "ACTIVE",
                 setup_fingerprint: fingerprint,
                 last_monitored_at: nowIso,
@@ -279,13 +365,21 @@ export async function runPriceWatcherCycle(
 
                 const envGet = (k: string): string | undefined => {
                     try {
-                        return (globalThis as any).Deno?.env?.get?.(k);
+                        const d = (globalThis as any).Deno?.env?.get?.(k);
+                        if (d !== undefined && d !== null) return String(d);
                     } catch {
-                        return undefined;
+                        // Ignore
                     }
+                    try {
+                        const p = (globalThis as any).process?.env?.[k];
+                        if (p !== undefined && p !== null) return String(p);
+                    } catch {
+                        // Ignore
+                    }
+                    return undefined;
                 };
-                const supabaseUrl = (envGet("SUPABASE_URL") ?? "").trim().replace(/\/+$/, "");
-                const supabaseServiceKey = (envGet("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
+                const supabaseUrl = (envGet("SUPABASE_URL") ?? (supabase as any)?.baseUrl ?? "").trim().replace(/\/+$/, "");
+                const supabaseServiceKey = (envGet("SUPABASE_SERVICE_ROLE_KEY") ?? (supabase as any)?.serviceKey ?? "").trim();
                 if (supabaseUrl && supabaseServiceKey && signalIds.length > 0) {
                     try {
                         const fcmResp = await fetch(`${supabaseUrl}/functions/v1/fcm-notifier`, {

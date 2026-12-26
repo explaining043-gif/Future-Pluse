@@ -40,6 +40,7 @@ jobs:
           node --experimental-strip-types scripts/test_parity.ts
           node --experimental-strip-types scripts/test_gemini_chief_trader.ts
           node --experimental-strip-types scripts/test_three_layer_archive.ts
+          node --experimental-strip-types scripts/test_external_offload.ts
 
   deploy-supabase:
     name: Deploy Supabase Backend (Migrations & Edge Functions)
@@ -94,7 +95,7 @@ jobs:
             node scripts/push_migrations_via_api.mjs
           fi
 
-      - name: Sync Edge Function Optional Secrets (Gemini, FCM, Turso Archive, Cloudflare R2)
+      - name: Sync Edge Function Optional Secrets (Gemini, FCM, Axiom, Upstash, External Runner, Turso, R2)
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
@@ -102,6 +103,14 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AXIOM_API_KEY: ${{ secrets.AXIOM_API_KEY }}
+          AXIOM_DATASET: ${{ secrets.AXIOM_DATASET }}
+          AXIOM_LOG_LEVEL: ${{ secrets.AXIOM_LOG_LEVEL }}
+          LOG_LEVEL: ${{ secrets.LOG_LEVEL }}
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
+          EXTERNAL_RUNNER_URL: ${{ secrets.EXTERNAL_RUNNER_URL }}
+          EXTERNAL_RUNNER_SECRET: ${{ secrets.EXTERNAL_RUNNER_SECRET }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
@@ -114,7 +123,7 @@ jobs:
           set -euo pipefail
           PROJECT_REF="${SUPABASE_PROJECT_REF:-uxmnryqyfawlqskwsqxo}"
           SECRET_ARGS=()
-          for VAR_NAME in SERVICE_ROLE_KEY FIREBASE_SERVICE_ACCOUNT_JSON GEMINI_API_KEY TURSO_DATABASE_URL TURSO_AUTH_TOKEN R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET_NAME R2_ENDPOINT R2_REGION; do
+          for VAR_NAME in SERVICE_ROLE_KEY FIREBASE_SERVICE_ACCOUNT_JSON GEMINI_API_KEY AXIOM_API_KEY AXIOM_DATASET AXIOM_LOG_LEVEL LOG_LEVEL UPSTASH_REDIS_REST_URL UPSTASH_REDIS_REST_TOKEN EXTERNAL_RUNNER_URL EXTERNAL_RUNNER_SECRET TURSO_DATABASE_URL TURSO_AUTH_TOKEN R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET_NAME R2_ENDPOINT R2_REGION; do
             VAR_VAL="${!VAR_NAME:-}"
             if [ -n "${VAR_VAL}" ]; then
               SECRET_ARGS+=("${VAR_NAME}=${VAR_VAL}")
@@ -159,6 +168,32 @@ jobs:
               exit 1
             fi
           done
+
+  deploy-external-runner:
+    name: Deploy Deno Deploy External Scanner Runner (Optional)
+    runs-on: ubuntu-latest
+    needs: verify-tests
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Deploy External Runner to Deno Deploy
+        env:
+          DENO_DEPLOY_TOKEN: ${{ secrets.DENO_DEPLOY_TOKEN }}
+          DENO_DEPLOY_PROJECT: ${{ secrets.DENO_DEPLOY_PROJECT }}
+        run: |
+          if [ -z "${DENO_DEPLOY_TOKEN}" ] || [ -z "${DENO_DEPLOY_PROJECT}" ]; then
+            echo "::notice::DENO_DEPLOY_TOKEN or DENO_DEPLOY_PROJECT secret not set; skipping external Deno Deploy deployment."
+            exit 0
+          fi
+          curl -fsSL https://deno.land/install.sh | sh
+          export PATH="$HOME/.deno/bin:$PATH"
+          deno run -A jsr:@deno/deployctl deploy \
+            --project="${DENO_DEPLOY_PROJECT}" \
+            --token="${DENO_DEPLOY_TOKEN}" \
+            --entrypoint="external-runner/main.ts" \
+            --prod
 
   build-android:
     name: Build Android APK

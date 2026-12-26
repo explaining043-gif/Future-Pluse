@@ -99,14 +99,27 @@ export function buildCoinNotificationImageUrl(pairSymbol: unknown): string | und
     return `https://bin.bnbstatic.com/static/assets/logos/${encodeURIComponent(baseCoin)}.png`;
 }
 
-function formatSignalNotificationText(sig: any, aiStatus: string): { title: string; body: string; color: string; image?: string } {
+function formatSignalNotificationText(
+    sig: any,
+    aiStatus: string,
+    eventType: string = "SIGNAL_CONFIRMED"
+): { title: string; body: string; color: string; image?: string } {
     const dirUpper = String(sig?.direction ?? "").trim().toUpperCase();
     const isLong = dirUpper.includes("LONG");
     const dirLabel = isLong ? "LONG" : "SHORT";
     const symbol = asFcmStr(sig?.symbol, "MARKET");
     const tf = asFcmStr(sig?.entry_timeframe, "15m");
     const aiTag = aiStatus.toUpperCase() === "AI APPROVED" ? " • AI" : "";
-    const title = `${dirLabel} ${symbol} (${tf})${aiTag}`;
+    const normEvt = String(eventType || "SIGNAL_CONFIRMED").toUpperCase();
+    const prefix =
+        normEvt === "TP1_HIT" ? "TP1 HIT • "
+        : normEvt === "TP2_HIT" ? "TP2 HIT • "
+        : normEvt === "TP3_HIT" ? "TP3 TARGET HIT • "
+        : normEvt === "SIGNAL_STOPPED" ? "STOPPED • "
+        : normEvt === "SIGNAL_INVALIDATED" ? "INVALIDATED • "
+        : normEvt === "SIGNAL_WARNING" ? "WARNING • "
+        : "";
+    const title = `${prefix}${dirLabel} ${symbol} (${tf})${aiTag}`;
 
     const parts: string[] = [];
     const entry = Number(sig?.entry_price);
@@ -161,7 +174,7 @@ export function buildHighPriorityDataFcmPayload(params: {
         sig?.ai_decision_status || aiSummary?.ai_display_status,
         "AI NOT REVIEWED"
     );
-    const notif = formatSignalNotificationText(sig, aiStatus);
+    const notif = formatSignalNotificationText(sig, aiStatus, eventType);
     const normalizedPriority = String(priority).toUpperCase();
     const channelId = normalizedPriority === "LOW"
         ? "futures_priority_low"

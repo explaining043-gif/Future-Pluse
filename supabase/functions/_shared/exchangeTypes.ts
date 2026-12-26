@@ -5,7 +5,7 @@
  */
 
 export type ExchangeId = "BINANCE" | "BYBIT";
-export type ExchangeEnvironment = "TESTNET" | "LIVE";
+export type ExchangeEnvironment = "DEMO" | "TESTNET" | "LIVE";
 export type PositionMode = "ONE_WAY" | "HEDGE";
 export type PositionSide = "LONG" | "SHORT";
 

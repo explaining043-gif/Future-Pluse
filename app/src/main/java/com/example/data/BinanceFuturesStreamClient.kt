@@ -400,11 +400,7 @@ class BinanceFuturesStreamClient(
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     synchronized(this@BinanceFuturesStreamClient) {
                         if (connId != activeConnectionId.get()) return
-                        val httpCode = response?.code
-                        val err = buildString {
-                            if (httpCode != null) append("HTTP $httpCode ")
-                            append(t.message ?: t::class.java.simpleName)
-                        }.trim()
+                        val err = formatWebSocketFailure(response?.code, t)
                         handleDisconnect(err)
                     }
                 }
@@ -469,6 +465,17 @@ class BinanceFuturesStreamClient(
             .addLast(KotlinJsonAdapterFactory())
             .build()
         private val envelopeAdapter = moshi.adapter(WsStreamEnvelopeDto::class.java)
+
+        internal fun formatWebSocketFailure(httpCode: Int?, t: Throwable): String {
+            return when {
+                httpCode == 451 -> "Binance market stream blocked in this region (HTTP 451); REST fallback active."
+                httpCode != null -> "Binance market stream HTTP $httpCode (${t.message ?: "handshake failed"})"
+                t is java.net.UnknownHostException -> "Binance market stream DNS unreachable (offline or blocked)."
+                t is java.net.SocketTimeoutException -> "Binance market stream timed out; retrying."
+                t is javax.net.ssl.SSLException -> "Binance market stream TLS/SSL error (${t.message ?: "proxy/cert"})."
+                else -> "Binance market stream error: ${t.message ?: t::class.java.simpleName}"
+            }
+        }
 
         fun parseCombinedStreamMessage(
             jsonText: String,

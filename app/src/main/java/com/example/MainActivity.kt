@@ -665,7 +665,9 @@ fun FuturesPulseApp(
                             onRemoveClosedPosition = viewModel::removeClosedPosition,
                             onOpenAutoManagement = {
                                 showAutoManagementScreen = true
-                                viewModel.refreshAutoManagement()
+                                if (authState.isSignedIn) {
+                                    viewModel.refreshAutoManagement()
+                                }
                             }
                         )
 
@@ -782,6 +784,12 @@ fun FuturesPulseApp(
             },
             onDismiss = { chartManualPositionDraft = null }
         )
+    }
+
+    LaunchedEffect(showAutoManagementScreen, authState.isSignedIn) {
+        if (showAutoManagementScreen && authState.isSignedIn) {
+            viewModel.refreshAutoManagement()
+        }
     }
 
     if (showAutoManagementScreen) {

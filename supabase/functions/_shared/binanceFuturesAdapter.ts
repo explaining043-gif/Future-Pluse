@@ -35,13 +35,14 @@ import {
     type VerifiedOrderResult
 } from "./exchangeTypes.ts";
 
-export const BINANCE_FUTURES_ENDPOINTS: Record<ExchangeEnvironment, string> = {
+export const BINANCE_FUTURES_ENDPOINTS: Record<"LIVE" | "TESTNET", string> = {
     LIVE: "https://fapi.binance.com",
     TESTNET: "https://testnet.binancefuture.com"
 };
 
 export function getBinanceFuturesBaseUrl(env: ExchangeEnvironment): string {
-    return BINANCE_FUTURES_ENDPOINTS[env];
+    if (env === "LIVE") return BINANCE_FUTURES_ENDPOINTS.LIVE;
+    return BINANCE_FUTURES_ENDPOINTS.TESTNET;
 }
 
 export async function signBinanceQueryString(

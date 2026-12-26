@@ -85,7 +85,8 @@ Deno.serve(async (req) => {
             const url = new URL(req.url);
             const exchange = (url.searchParams.get("exchange") ?? "").trim().toUpperCase();
             const env = (url.searchParams.get("environment") ?? "TESTNET").trim().toUpperCase();
-            if ((exchange !== "BINANCE" && exchange !== "BYBIT") || (env !== "TESTNET" && env !== "LIVE")) {
+            if ((exchange !== "BINANCE" && exchange !== "BYBIT") ||
+                (env !== "DEMO" && env !== "TESTNET" && env !== "LIVE")) {
                 return jsonResponse({ error: "Valid exchange and environment required" }, 400);
             }
             const { error } = await admin
@@ -129,8 +130,11 @@ Deno.serve(async (req) => {
             if (exchange !== "BINANCE" && exchange !== "BYBIT") {
                 return jsonResponse({ error: "exchange must be BINANCE or BYBIT" }, 400);
             }
-            if (environment !== "TESTNET" && environment !== "LIVE") {
-                return jsonResponse({ error: "environment must be TESTNET or LIVE" }, 400);
+            if (environment !== "DEMO" && environment !== "TESTNET" && environment !== "LIVE") {
+                return jsonResponse({ error: "environment must be DEMO, TESTNET, or LIVE" }, 400);
+            }
+            if (exchange === "BINANCE" && environment === "DEMO") {
+                return jsonResponse({ error: "Binance Futures supports TESTNET and LIVE only. Select DEMO only for Bybit Demo Trading keys." }, 400);
             }
             if (apiKey.length < 8 || apiSecret.length < 12) {
                 return jsonResponse({ error: "API key and secret appear invalid" }, 400);

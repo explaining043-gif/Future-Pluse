@@ -262,12 +262,16 @@ fun TradesDashboardScreen(
                     }
 
                     val syncBadgeText = when {
-                        hasExchangeCredentials -> "BYBIT + WS"
+                        hasExchangeCredentials && streamConnectionStatus == TrackingConnectionStatus.CONNECTED_WS -> "BYBIT + WS"
+                        hasExchangeCredentials && streamConnectionStatus == TrackingConnectionStatus.RECONNECTING -> "BYBIT • WS RETRY"
+                        hasExchangeCredentials -> "BYBIT • REST"
                         streamConnectionStatus == TrackingConnectionStatus.CONNECTED_WS -> "BINANCE WS"
+                        streamConnectionStatus == TrackingConnectionStatus.RECONNECTING -> "WS RETRY"
                         else -> "LIVE"
                     }
                     val syncBadgeColor = when {
-                        hasExchangeCredentials -> BullEmerald
+                        hasExchangeCredentials && streamConnectionStatus == TrackingConnectionStatus.CONNECTED_WS -> BullEmerald
+                        hasExchangeCredentials -> BinanceGold
                         streamConnectionStatus == TrackingConnectionStatus.CONNECTED_WS -> InfoCyan
                         else -> BinanceGold
                     }

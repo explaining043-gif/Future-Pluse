@@ -276,7 +276,15 @@ data class BybitDiagnosticReport(
     val advice: String? = null
 )
 
+data class BybitServerTimeResult(
+    @Json(name = "timeSecond") val timeSecond: String? = null,
+    @Json(name = "timeNano") val timeNano: String? = null
+)
+
 interface BybitTradingApi {
+    @GET("v5/market/time")
+    suspend fun getServerTime(): BybitApiResponse<BybitServerTimeResult>
+
     @GET("v5/user/query-api")
     suspend fun queryApiKey(): BybitApiResponse<BybitApiKeyInfo>
 
@@ -356,11 +364,14 @@ class BybitTradingApiClient(
         .addLast(KotlinJsonAdapterFactory())
         .build()
 
+    @Volatile
+    private var serverTimeOffsetMs: Long = 0L
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
-            .addInterceptor(BybitAuthInterceptor(apiKey.trim(), apiSecret.trim()))
+            .addInterceptor(BybitAuthInterceptor(apiKey.trim(), apiSecret.trim()) { serverTimeOffsetMs })
             .addInterceptor(HttpLoggingInterceptor().apply {
                 level = HttpLoggingInterceptor.Level.HEADERS
                 redactHeader("X-BAPI-API-KEY")
@@ -395,15 +406,26 @@ class BybitTradingApiClient(
             )
         }
 
+        // STAGE 0: Best-effort server time sync (prevents Error 10002 clock drift)
+        runCatching { api.getServerTime() }.getOrNull()?.let { timeRes ->
+            val serverMs = timeRes.time
+                ?: timeRes.result?.timeNano?.toLongOrNull()?.div(1_000_000L)
+                ?: timeRes.result?.timeSecond?.toLongOrNull()?.times(1_000L)
+            if (serverMs != null && serverMs > 0L) {
+                serverTimeOffsetMs = serverMs - System.currentTimeMillis()
+            }
+        }
+
         // STAGE 1: Authentication & API Key Query (GET /v5/user/query-api)
         val apiInfoRes = runCatching { api.queryApiKey() }.getOrElse { err ->
+            val netDiag = diagnoseBybitNetworkError(err, environment)
             return Result.success(
                 BybitDiagnosticReport(
                     isSuccess = false,
                     stage = "Stage 1: API Reachability & Auth",
                     environment = environment,
-                    diagnosticSummary = "Failed to connect to ${environment.displayName} (${environment.baseUrl}): ${err.message}",
-                    advice = "Check device internet connection and confirm ${environment.baseUrl} is accessible."
+                    diagnosticSummary = netDiag,
+                    advice = "Check device internet/VPN/firewall and confirm ${environment.baseUrl} is reachable. If your ISP blocks Bybit, try another network or VPN."
                 )
             )
         }
@@ -875,7 +897,7 @@ class BybitTradingApiClient(
                 10004 -> "Error [10004] Invalid sign. The API Secret does not match this API Key, or system clock is desynchronized. " +
                         "Please re-copy the API Secret from Bybit and verify device time synchronization."
 
-                10002 -> "Error [10002] Request expired. Device timestamp differs from Bybit server time by more than 5,000ms. " +
+                10002 -> "Error [10002] Request expired. Device timestamp differs from Bybit server time. " +
                         "Please enable 'Set time automatically' in Android system date & time settings."
 
                 10005 -> "Error [10005] Permission denied. This API key does not have required permissions. " +
@@ -896,17 +918,29 @@ class BybitTradingApiClient(
                 else -> "Error [$retCode]: ${retMsg ?: "Unknown Bybit API error"}"
             }
         }
+
+        fun diagnoseBybitNetworkError(err: Throwable, env: BybitEnvironment): String {
+            val detail = when (err) {
+                is java.net.UnknownHostException -> "DNS lookup failed — cannot resolve ${env.baseUrl}. Check internet or ISP/DNS blocking."
+                is java.net.SocketTimeoutException -> "Connection timed out reaching ${env.baseUrl}. Mobile network latency or firewall may be blocking Bybit."
+                is javax.net.ssl.SSLException -> "TLS/SSL handshake failed reaching ${env.baseUrl} (${err.message ?: "certificate/proxy issue"})."
+                is java.net.ConnectException -> "Connection refused reaching ${env.baseUrl} (${err.message ?: "blocked by network/proxy"})."
+                else -> err.message ?: err::class.java.simpleName
+            }
+            return "Failed to connect to ${env.displayName} (${env.baseUrl}): $detail"
+        }
     }
 }
 
 private class BybitAuthInterceptor(
     private val apiKey: String,
-    private val apiSecret: String
+    private val apiSecret: String,
+    private val timeOffsetMsProvider: () -> Long = { 0L }
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
-        val timestamp = System.currentTimeMillis().toString()
-        val recvWindow = "5000"
+        val timestamp = (System.currentTimeMillis() + timeOffsetMsProvider()).toString()
+        val recvWindow = "10000"
 
         val cleanKey = apiKey.trim()
         val cleanSecret = apiSecret.trim()
@@ -918,8 +952,8 @@ private class BybitAuthInterceptor(
                 buffer.readString(StandardCharsets.UTF_8)
             } ?: ""
         } else {
-            // For GET queries, Bybit expects the query parameters string without the leading '?'
-            original.url.query ?: ""
+            // For GET queries, Bybit expects the URL-encoded query parameters string without the leading '?'
+            original.url.encodedQuery ?: ""
         }
 
         val payloadToSign = timestamp + cleanKey + recvWindow + paramString
@@ -929,6 +963,7 @@ private class BybitAuthInterceptor(
             .header("X-BAPI-API-KEY", cleanKey)
             .header("X-BAPI-TIMESTAMP", timestamp)
             .header("X-BAPI-RECV-WINDOW", recvWindow)
+            .header("X-BAPI-SIGN-TYPE", "2")
             .header("X-BAPI-SIGN", signature)
 
         if (original.method.equals("POST", ignoreCase = true) || original.body != null) {

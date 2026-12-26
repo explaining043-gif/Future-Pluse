@@ -15,11 +15,13 @@ import {
 } from "../supabase/functions/_shared/exchangeTypes.ts";
 import {
     signBinanceQueryString,
-    parseBinancePositionRiskRows
+    parseBinancePositionRiskRows,
+    getBinanceFuturesBaseUrl
 } from "../supabase/functions/_shared/binanceFuturesAdapter.ts";
 import {
     signBybitV5Request,
-    parseBybitPositionRows
+    parseBybitPositionRows,
+    getBybitV5BaseUrl
 } from "../supabase/functions/_shared/bybitV5Adapter.ts";
 import {
     createDefaultAutoManagementSettings,
@@ -679,4 +681,13 @@ test("12. Fee-aware break-even evaluation calculates protective LONG break-even 
     assert.ok(evalRes.netBreakEvenPrice > 90000, "LONG fee-aware BE must sit strictly above entry");
     assert.equal(evalRes.proposedAction?.actionKind, "MOVE_BREAK_EVEN");
     assert.ok((evalRes.proposedAction?.proposedStopLoss ?? 0) > 90000);
+});
+
+test("13. Bybit DEMO environment routes strictly to api-demo.bybit.com without breaking Binance endpoints", () => {
+    assert.equal(getBybitV5BaseUrl("DEMO"), "https://api-demo.bybit.com");
+    assert.equal(getBybitV5BaseUrl("TESTNET"), "https://api-testnet.bybit.com");
+    assert.equal(getBybitV5BaseUrl("LIVE"), "https://api.bybit.com");
+    assert.equal(getBinanceFuturesBaseUrl("DEMO"), "https://testnet.binancefuture.com");
+    assert.equal(getBinanceFuturesBaseUrl("TESTNET"), "https://testnet.binancefuture.com");
+    assert.equal(getBinanceFuturesBaseUrl("LIVE"), "https://fapi.binance.com");
 });

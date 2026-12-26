@@ -236,10 +236,18 @@ class BybitReadOnlyPositionClient(
         return try {
             val usdtRes = api.getPositions(category = "linear", settleCoin = "USDT", limit = 200)
             if (usdtRes.retCode != 0) {
+                val hint = when (usdtRes.retCode) {
+                    10002 -> "Device clock out of sync — enable Automatic Date & Time."
+                    10003 -> "Invalid key for ${env.displayName}. Verify DEMO vs TESTNET vs LIVE selection."
+                    10004 -> "Signature mismatch — re-check API Secret."
+                    10005 -> "Permission denied — enable Contract Read permissions."
+                    10010 -> "IP restriction mismatch — allow your IP or remove IP restriction."
+                    else -> usdtRes.retMsg ?: "Unknown error"
+                }
                 return ExchangePositionSyncResult(
                     isConnected = false,
                     hasCredentials = true,
-                    errorMessage = "Bybit read error [${usdtRes.retCode}]: ${usdtRes.retMsg ?: "Unknown error"}",
+                    errorMessage = "Bybit [${usdtRes.retCode}]: $hint",
                     syncedAtMillis = nowMillis
                 )
             }
@@ -276,10 +284,16 @@ class BybitReadOnlyPositionClient(
                 syncedAtMillis = nowMillis
             )
         } catch (e: Exception) {
+            val friendly = when (e) {
+                is java.net.UnknownHostException -> "Cannot resolve ${env.baseUrl} (DNS/offline/blocked)."
+                is java.net.SocketTimeoutException -> "Timed out reaching ${env.displayName}."
+                is javax.net.ssl.SSLException -> "TLS/SSL error reaching ${env.displayName}."
+                else -> e.localizedMessage ?: "Failed to read Bybit positions"
+            }
             ExchangePositionSyncResult(
                 isConnected = false,
                 hasCredentials = true,
-                errorMessage = e.localizedMessage ?: "Failed to read Bybit positions",
+                errorMessage = friendly,
                 syncedAtMillis = nowMillis
             )
         }
@@ -412,7 +426,7 @@ private class ReadOnlyBybitAuthInterceptor(
         }
 
         val timestamp = System.currentTimeMillis().toString()
-        val recvWindow = "5000"
+        val recvWindow = "10000"
         val queryString = original.url.encodedQuery ?: ""
         val payloadToSign = timestamp + apiKey + recvWindow + queryString
         val signature = hmacSha256(apiSecret, payloadToSign)
@@ -421,6 +435,7 @@ private class ReadOnlyBybitAuthInterceptor(
             .header("X-BAPI-API-KEY", apiKey)
             .header("X-BAPI-TIMESTAMP", timestamp)
             .header("X-BAPI-RECV-WINDOW", recvWindow)
+            .header("X-BAPI-SIGN-TYPE", "2")
             .header("X-BAPI-SIGN", signature)
             .build()
 

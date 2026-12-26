@@ -54,7 +54,7 @@ export interface ExternalPositionAnalysisInput {
     requestId: string;
     userId: string;
     exchange: "BINANCE" | "BYBIT";
-    environment: "TESTNET" | "LIVE";
+    environment: "DEMO" | "TESTNET" | "LIVE";
     symbol: string;
     direction: "LONG" | "SHORT";
     entryPrice: number;

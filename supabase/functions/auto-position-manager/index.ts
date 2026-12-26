@@ -36,6 +36,13 @@ function jsonResponse(body: unknown, status: number): Response {
     });
 }
 
+function parseEnvironment(raw: unknown): ExchangeEnvironment {
+    const val = String(raw ?? "").trim().toUpperCase();
+    if (val === "LIVE") return "LIVE";
+    if (val === "DEMO") return "DEMO";
+    return "TESTNET";
+}
+
 function rowToSettings(userId: string, row: any): AutoManagementSettingsState {
     if (!row) return createDefaultAutoManagementSettings(userId);
     return {
@@ -46,7 +53,7 @@ function rowToSettings(userId: string, row: any): AutoManagementSettingsState {
         emergencyStop: row.emergency_stop === true,
         automationPauseLock: row.automation_pause_lock === true,
         passiveTrackingEnabled: row.passive_tracking_enabled !== false,
-        environment: row.environment === "LIVE" ? "LIVE" : "TESTNET",
+        environment: parseEnvironment(row.environment),
         liveTradingAuthorized: row.live_trading_authorized === true,
         testnetValidationPassed: row.testnet_validation_passed === true,
         tp1Pct: Number(row.tp1_pct ?? 30),
@@ -64,7 +71,7 @@ function rowToTracked(row: any): TrackedPositionRecord {
         userId: String(row.user_id),
         positionKey: String(row.position_key),
         exchange: row.exchange === "BINANCE" ? "BINANCE" : "BYBIT",
-        environment: row.environment === "LIVE" ? "LIVE" : "TESTNET",
+        environment: parseEnvironment(row.environment),
         symbol: String(row.symbol),
         side: row.side === "SHORT" ? "SHORT" : "LONG",
         positionIdx: Number(row.position_idx ?? 0),
@@ -550,7 +557,7 @@ Deno.serve(async (req) => {
                 if (typeof body.binanceEnabled === "boolean") patch.binance_enabled = body.binanceEnabled;
                 if (typeof body.bybitEnabled === "boolean") patch.bybit_enabled = body.bybitEnabled;
                 if (typeof body.passiveTrackingEnabled === "boolean") patch.passive_tracking_enabled = body.passiveTrackingEnabled;
-                if (body.environment === "TESTNET" || body.environment === "LIVE") {
+                if (body.environment === "DEMO" || body.environment === "TESTNET" || body.environment === "LIVE") {
                     // Never allow switching to LIVE unless testnet validation passed
                     if (body.environment === "LIVE" && current?.testnet_validation_passed !== true) {
                         return jsonResponse({ error: "Complete Binance & Bybit Testnet validation before switching to LIVE." }, 400);

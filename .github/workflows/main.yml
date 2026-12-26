@@ -277,11 +277,23 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           ORG_GRADLE_PROJECT_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           ORG_GRADLE_PROJECT_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: ./gradlew --no-daemon assembleDebug
+        run: |
+          if [ ! -f debug.keystore ] && [ -s debug.keystore.base64 ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+            chmod 600 debug.keystore
+            if [ ! -s debug.keystore ]; then
+              echo "::error::Decoded debug.keystore is empty. Check debug.keystore.base64."
+              exit 1
+            fi
+            echo "Decoded shared debug.keystore from debug.keystore.base64 for consistent APK updates."
+          elif [ ! -f debug.keystore ]; then
+            echo "::warning::debug.keystore.base64 not found; Gradle will generate a temporary debug keystore and in-place updates may fail."
+          fi
+          ./gradlew --no-daemon assembleDebug
 
       - name: Cleanup Temporary Secrets & Keystore
         if: always()
-        run: rm -f .env futurespulse-release-key.jks
+        run: rm -f .env futurespulse-release-key.jks debug.keystore
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

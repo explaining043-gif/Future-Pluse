@@ -1883,6 +1883,10 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     // ---- Dual Exchange Full Auto Position Management (Server-Backed, Default OFF) ----
 
     fun refreshAutoManagement() {
+        if (!authState.value.isSignedIn) {
+            _autoManagementState.update { it.copy(isLoading = false, errorMessage = null) }
+            return
+        }
         viewModelScope.launch {
             _autoManagementState.update { it.copy(isLoading = true, errorMessage = null) }
             val result = autoManagementRepo.fetchDashboard()
@@ -1987,10 +1991,10 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 _autoManagementState.update { it.copy(errorMessage = "No on-device Bybit key found to migrate.") }
                 return@launch
             }
-            val env = if (cfg.exchangeType.contains("LIVE", ignoreCase = true)) {
-                com.example.model.AutoExchangeEnvironment.LIVE
-            } else {
-                com.example.model.AutoExchangeEnvironment.TESTNET
+            val env = when {
+                cfg.exchangeType.contains("LIVE", ignoreCase = true) -> com.example.model.AutoExchangeEnvironment.LIVE
+                cfg.exchangeType.contains("DEMO", ignoreCase = true) -> com.example.model.AutoExchangeEnvironment.DEMO
+                else -> com.example.model.AutoExchangeEnvironment.TESTNET
             }
             // Non-destructive migration: NEVER deletes local BotPreferencesStore credentials automatically
             saveServerExchangeCredentials(

@@ -87,8 +87,16 @@ android {
     applicationId = "com.aistudio.futurespulse.kzxqmw"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val resolvedVersionCode = (
+      providers.environmentVariable("VERSION_CODE").orNull
+        ?: providers.gradleProperty("VERSION_CODE").orNull
+    )?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 2
+    val resolvedVersionName = cleanSecretValue(
+      providers.environmentVariable("VERSION_NAME").orNull
+        ?: providers.gradleProperty("VERSION_NAME").orNull
+    ).ifBlank { "1.1" }
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "SUPABASE_URL", "\"${escapeBuildConfigString(resolvedSupabaseUrl)}\"")

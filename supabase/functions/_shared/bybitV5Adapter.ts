@@ -35,6 +35,7 @@ import {
 } from "./exchangeTypes.ts";
 
 export const BYBIT_V5_ENDPOINTS: Record<ExchangeEnvironment, string> = {
+    DEMO: "https://api-demo.bybit.com",
     LIVE: "https://api.bybit.com",
     TESTNET: "https://api-testnet.bybit.com"
 };

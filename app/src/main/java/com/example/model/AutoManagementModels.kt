@@ -11,12 +11,17 @@ enum class AutoExchangeId(val displayName: String) {
 }
 
 enum class AutoExchangeEnvironment(val label: String) {
+    DEMO("DEMO"),
     TESTNET("TESTNET"),
     LIVE("LIVE");
 
     companion object {
         fun fromRaw(raw: String?): AutoExchangeEnvironment =
-            if (raw?.trim()?.uppercase() == "LIVE") LIVE else TESTNET
+            when (raw?.trim()?.uppercase()) {
+                "LIVE" -> LIVE
+                "DEMO", "BYBIT_DEMO" -> DEMO
+                else -> TESTNET
+            }
     }
 }
 
@@ -151,15 +156,19 @@ data class AutoManagementDashboardState(
     val statusMessage: String? = null,
     val errorMessage: String? = null
 ) {
-    fun connectionStatusFor(exchange: AutoExchangeId): String =
-        credentials.firstOrNull {
+    fun connectionStatusFor(exchange: AutoExchangeId): String {
+        val exact = credentials.firstOrNull {
             it.exchange == exchange && it.environment == settings.environment
-        }?.connectionStatus ?: "NOT_CONNECTED"
+        }
+        if (exact != null) return exact.connectionStatus
+        val fallback = credentials.firstOrNull { it.exchange == exchange }
+        return if (fallback != null) "${fallback.connectionStatus} [${fallback.environment.label}]" else "NOT_CONNECTED"
+    }
 
     fun maskedKeyFor(exchange: AutoExchangeId): String? =
         credentials.firstOrNull {
             it.exchange == exchange && it.environment == settings.environment
-        }?.apiKeyMasked
+        }?.apiKeyMasked ?: credentials.firstOrNull { it.exchange == exchange }?.apiKeyMasked
 }
 
 object AutoManagementSafetyMath {

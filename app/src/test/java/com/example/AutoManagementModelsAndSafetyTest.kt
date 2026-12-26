@@ -67,4 +67,27 @@ class AutoManagementModelsAndSafetyTest {
             AutoManagementEventType.fromRaw("tp1_completed")
         )
     }
+
+    @Test
+    fun demoEnvironmentMapsCleanlyAndSurfacesConnectedKey() {
+        assertEquals(AutoExchangeEnvironment.DEMO, AutoExchangeEnvironment.fromRaw("DEMO"))
+        assertEquals(AutoExchangeEnvironment.DEMO, AutoExchangeEnvironment.fromRaw("BYBIT_DEMO"))
+        assertEquals(AutoExchangeEnvironment.LIVE, AutoExchangeEnvironment.fromRaw("live"))
+        assertEquals(AutoExchangeEnvironment.TESTNET, AutoExchangeEnvironment.fromRaw(null))
+
+        val state = AutoManagementDashboardState(
+            settings = AutoManagementSettings(environment = AutoExchangeEnvironment.TESTNET),
+            credentials = listOf(
+                com.example.model.ExchangeCredentialMetadata(
+                    exchange = AutoExchangeId.BYBIT,
+                    environment = AutoExchangeEnvironment.DEMO,
+                    apiKeyMasked = "abcd...wxyz",
+                    connectionStatus = "CONNECTED"
+                )
+            )
+        )
+        assertEquals("CONNECTED [DEMO]", state.connectionStatusFor(AutoExchangeId.BYBIT))
+        assertEquals("abcd...wxyz", state.maskedKeyFor(AutoExchangeId.BYBIT))
+        assertEquals("NOT_CONNECTED", state.connectionStatusFor(AutoExchangeId.BINANCE))
+    }
 }

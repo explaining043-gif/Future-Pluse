@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -180,137 +182,99 @@ fun ProfitManagementSection(
         PositionFilterCategory.COMPLETED_POSITIONS -> completedPositions
     }
 
-    Surface(
-        color = TerminalSurface,
-        border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.35f)),
-        shape = CardShape,
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("profit_management_section")
+            .testTag("profit_management_section"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        // Clean Section Header (no heavy outer box wrapper)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Header Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = "Unified AI Profit Management",
-                            tint = BinanceGold,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Unified AI Profit Management",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(top = 3.dp)
-                    ) {
-                        Surface(
-                            color = InfoCyan.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, InfoCyan.copy(alpha = 0.38f)),
-                            shape = PillShape
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Gavel,
-                                    contentDescription = "User confirmation required for every action",
-                                    tint = InfoCyan,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = "AI ADVISORY • MANUAL CONFIRM ONLY",
-                                    style = MonoCaption.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
-                                    color = InfoCyan
-                                )
-                            }
-                        }
+            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                Text(
+                    text = "Tracked Positions",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = buildString {
+                        append("AI Advisory • Manual Confirm")
                         if (lastSyncMillis > 0L) {
-                            Text(
-                                text = "Sync ${formatClockTime(lastSyncMillis)}",
-                                style = MonoCaption.copy(fontSize = 10.sp),
-                                color = TextMuted
-                            )
+                            append(" • Sync ${formatClockTime(lastSyncMillis)}")
                         }
-                    }
-                }
+                    },
+                    style = MonoCaption.copy(fontSize = 10.sp),
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onOpenManualPositionClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("open_manual_position_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Open Manual Position",
-                            tint = BullEmerald
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleAlerts,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("profit_guidance_alerts_toggle")
-                    ) {
-                        Icon(
-                            imageVector = if (alertPreferences.enabled) {
-                                Icons.Default.NotificationsActive
-                            } else {
-                                Icons.Default.NotificationsOff
-                            },
-                            contentDescription = if (alertPreferences.enabled) {
-                                "Disable AI position alerts"
-                            } else {
-                                "Enable AI position alerts"
-                            },
-                            tint = if (alertPreferences.enabled) BinanceGold else TextMuted
-                        )
-                    }
-                    IconButton(
-                        onClick = onRefreshClick,
-                        enabled = !isRefreshing,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("profit_guidance_refresh_button")
-                    ) {
-                        if (isRefreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = BinanceGold
-                            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onOpenManualPositionClick,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("open_manual_position_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Open Manual Position",
+                        tint = BullEmerald,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onToggleAlerts,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("profit_guidance_alerts_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (alertPreferences.enabled) {
+                            Icons.Default.NotificationsActive
                         } else {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Refresh live market and exchange positions",
-                                tint = BinanceGold
-                            )
-                        }
+                            Icons.Default.NotificationsOff
+                        },
+                        contentDescription = if (alertPreferences.enabled) {
+                            "Disable AI position alerts"
+                        } else {
+                            "Enable AI position alerts"
+                        },
+                        tint = if (alertPreferences.enabled) BinanceGold else TextMuted,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onRefreshClick,
+                    enabled = !isRefreshing,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("profit_guidance_refresh_button")
+                ) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(17.dp),
+                            strokeWidth = 2.dp,
+                            color = BinanceGold
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh live market and exchange positions",
+                            tint = BinanceGold,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
                 }
             }
+        }
 
             if (!errorMessage.isNullOrBlank()) {
                 Surface(
@@ -444,14 +408,14 @@ fun ProfitManagementSection(
                             text = when (selectedFilter) {
                                 PositionFilterCategory.OPEN_POSITIONS ->
                                     if (hasExchangeCredentials) {
-                                        "Add a manual position for live Binance tracking, or open a position on Bybit to monitor it with Progressive Exits, Profit Giveback Protection, and Fee-Aware Break-Even."
+                                        "Add a manual position, or open a trade on Bybit / Binance Demo to track it with AI milestones, Giveback Protection, and Fee-Aware Break-Even."
                                     } else {
-                                        "Tap + Open Manual Position below to track any LONG or SHORT futures position using live Binance market data — no exchange API keys required. Optional Bybit sync can also be enabled in Bot Config."
+                                        "Tap Track Trade above to monitor any LONG or SHORT futures position using live prices — or connect Bybit / Binance Demo keys in Bot Config."
                                     }
                                 PositionFilterCategory.PARTIALLY_CLOSED ->
                                     "Positions with confirmed partial profit bookings appear here so you can manage your remaining profit runner and trailing protection."
                                 PositionFilterCategory.COMPLETED_POSITIONS ->
-                                    "Closed manual and Bybit-synced positions appear here with full realized net PnL and execution audit records."
+                                    "Closed manual, Bybit, and Binance positions appear here with realized net PnL and execution audit records."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
@@ -636,7 +600,6 @@ fun ProfitManagementSection(
                 }
             }
         }
-    }
 
     // Partial Percent Picker Dialog
     partialPickerPosition?.let { pos ->
@@ -742,10 +705,13 @@ fun ProfitManagementSection(
                         )
                     }
                     Text(
-                        text = if (req.position.isManualPosition) {
-                            "Manual local tracking only — updates position & realized balance cleanly without exchange API orders."
-                        } else {
-                            "Confirmed action will be submitted to Bybit V5 after strict safety revalidation."
+                        text = when {
+                            req.position.isManualPosition ->
+                                "Manual local tracking only — updates position & realized balance cleanly without exchange API orders."
+                            req.position.exchangeEnvironmentCode.startsWith("BINANCE", ignoreCase = true) ->
+                                "Binance Demo/Futures positions are tracked read-only here. Use Cloud Auto Management or execute directly on Binance."
+                            else ->
+                                "Confirmed action will be submitted to Bybit V5 after strict safety revalidation."
                         },
                         style = MonoCaption.copy(fontSize = 10.sp),
                         color = InfoCyan
@@ -802,7 +768,7 @@ private fun UnifiedPositionCard(
     onRequestTrailSl: () -> Unit,
     onRequestFullClose: () -> Unit
 ) {
-    var historyExpanded by remember { mutableStateOf(false) }
+    var detailsExpanded by remember { mutableStateOf(false) }
 
     val sideColor = if (position.side == ProfitPositionSide.LONG) GuidanceBullGreen else GuidanceBearRed
     val netColor = if (position.metrics.estimatedNetUnrealizedPnlUsd >= 0.0) GuidanceBullGreen else GuidanceBearRed
@@ -817,7 +783,7 @@ private fun UnifiedPositionCard(
     val prog = position.progressiveExitAssessment
     val gb = position.givebackAssessment
     val primaryActionHeadline = when {
-        !position.exitDecision.isReliableData -> "WAIT FOR RELIABLE DATA"
+        !position.exitDecision.isReliableData -> "WAIT FOR DATA"
         prog != null -> prog.action.label.uppercase(Locale.US)
         else -> position.exitDecision.primaryAction.label
     }
@@ -825,19 +791,37 @@ private fun UnifiedPositionCard(
         ?: position.geminiAnalysis?.pullbackClassification?.replace('_', ' ')
         ?: position.reversalAssessment?.tier?.label
 
+    val originLabel = when {
+        position.exchangeEnvironmentCode.equals("BINANCE_DEMO", ignoreCase = true) -> "BINANCE DEMO"
+        position.exchangeEnvironmentCode.equals("BINANCE_TESTNET", ignoreCase = true) -> "BINANCE TEST"
+        position.exchangeEnvironmentCode.equals("BINANCE_LIVE", ignoreCase = true) -> "BINANCE LIVE"
+        position.exchangeEnvironmentCode.equals("BYBIT_DEMO", ignoreCase = true) -> "BYBIT DEMO"
+        position.exchangeEnvironmentCode.equals("BYBIT_TESTNET", ignoreCase = true) -> "BYBIT TEST"
+        position.exchangeEnvironmentCode.equals("BYBIT_LIVE", ignoreCase = true) -> "BYBIT LIVE"
+        position.originKind == PositionOriginKind.MANUAL_TRACKED -> "MANUAL"
+        position.originKind == PositionOriginKind.FUTUREPLUS_SIGNAL -> "SIGNAL"
+        position.originKind == PositionOriginKind.FUTUREPLUS_AUTO_MATCHED -> "AUTO"
+        else -> "EXCHANGE"
+    }
+    val originColor = when {
+        position.isManualPosition -> InfoCyan
+        position.exchangeEnvironmentCode.startsWith("BINANCE", ignoreCase = true) -> BinanceGold
+        else -> Color(0xFFB79CFF)
+    }
+
     Surface(
-        color = DeepNavyCanvas,
-        border = BorderStroke(1.dp, actionColor.copy(alpha = 0.48f)),
-        shape = CardShape,
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, netColor.copy(alpha = 0.24f)),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("profit_guidance_card_${position.symbol}_${position.positionIdx}")
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // SECTION A: Position Overview
+            // 1. Clean Top Identity + PnL Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -845,119 +829,137 @@ private fun UnifiedPositionCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                 ) {
-                    CoinLogo(symbol = position.symbol, size = 26.dp)
-                    Column {
+                    CoinLogo(symbol = position.symbol, size = 30.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = position.symbol,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.2).sp
+                            ),
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable(onClick = onOpenSymbolChart)
+                        )
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = position.symbol,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                color = TextPrimary,
-                                modifier = Modifier.clickable(onClick = onOpenSymbolChart)
-                            )
                             GuidanceBadge(
                                 text = "${position.side.label} ${position.snapshot.leverage.toInt()}x",
                                 color = sideColor
                             )
-                            GuidanceBadge(
-                                text = when (position.originKind) {
-                                    PositionOriginKind.MANUAL_TRACKED -> "MANUAL"
-                                    PositionOriginKind.FUTUREPLUS_SIGNAL -> "SIGNAL"
-                                    PositionOriginKind.FUTUREPLUS_AUTO_MATCHED -> "BYBIT AUTO"
-                                    PositionOriginKind.MANUAL_EXCHANGE -> "BYBIT"
-                                    PositionOriginKind.UNKNOWN_EXTERNAL -> "EXTERNAL"
-                                },
-                                color = if (position.isManualPosition) InfoCyan else BinanceGold
-                            )
+                            GuidanceBadge(text = originLabel, color = originColor)
                             if (position.isPaused) {
                                 GuidanceBadge(text = "PAUSED", color = GuidanceAmberWarn)
                             }
                         }
-                        Text(
-                            text = "${position.lifecycleState.label} • Age $ageLabel",
-                            style = MonoCaption.copy(fontSize = 10.sp),
-                            color = TextMuted,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
                     }
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = formatSignedGuidanceUsd(position.metrics.estimatedNetUnrealizedPnlUsd),
-                        style = MonoMetric.copy(fontWeight = FontWeight.ExtraBold, fontSize = 15.sp),
-                        color = netColor
+                        style = MonoMetric.copy(fontWeight = FontWeight.ExtraBold, fontSize = 18.sp),
+                        color = netColor,
+                        maxLines = 1
                     )
                     Text(
-                        text = "ROI ${String.format(Locale.US, "%+.1f%%", position.metrics.netRoePct)} • ${String.format(Locale.US, "%+.2f", position.metrics.currentRMultiple)}R",
-                        style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                        color = netColor
+                        text = "${String.format(Locale.US, "%+.1f%%", position.metrics.netRoePct)} • ${String.format(Locale.US, "%+.2f", position.metrics.currentRMultiple)}R",
+                        style = MonoCaption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                        color = netColor.copy(alpha = 0.9f),
+                        maxLines = 1
                     )
-                    if (abs(position.accumulatedRealizedPnlUsd) > 0.005) {
-                        Text(
-                            text = "Realized ${formatSignedGuidanceUsd(position.accumulatedRealizedPnlUsd)}",
-                            style = MonoCaption.copy(fontSize = 9.5.sp),
-                            color = if (position.accumulatedRealizedPnlUsd >= 0.0) GuidanceBullGreen else GuidanceBearRed
-                        )
-                    }
+                    Text(
+                        text = ageLabel,
+                        style = MonoCaption.copy(fontSize = 9.5.sp),
+                        color = TextMuted
+                    )
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricMiniColumn("Entry", formatPrice(position.snapshot.avgEntryPrice))
-                MetricMiniColumn("Live", formatPrice(position.snapshot.effectiveMarketPrice))
-                MetricMiniColumn(
-                    "Rem / Init Qty",
-                    "${formatQty(position.snapshot.size)} / ${formatQty(position.initialQuantity)}"
-                )
-                MetricMiniColumn(
-                    "Stop Loss",
-                    position.snapshot.exchangeStopLoss?.let { formatPrice(it) } ?: "None",
-                    valueColor = if (position.snapshot.exchangeStopLoss == null) GuidanceAmberWarn else TextPrimary
-                )
+            // 2. Spacious 2x2 Price & Size Grid (never collides even with long decimals)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PositionStatTile(
+                        label = "ENTRY PRICE",
+                        value = formatPrice(position.snapshot.avgEntryPrice),
+                        modifier = Modifier.weight(1f)
+                    )
+                    PositionStatTile(
+                        label = "LIVE MARK",
+                        value = formatPrice(position.snapshot.effectiveMarketPrice),
+                        valueColor = netColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PositionStatTile(
+                        label = "QTY (REM / INIT)",
+                        value = "${formatQty(position.snapshot.size)} / ${formatQty(position.initialQuantity)}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    PositionStatTile(
+                        label = "STOP LOSS",
+                        value = position.snapshot.exchangeStopLoss?.let { formatPrice(it) } ?: "None",
+                        valueColor = if (position.snapshot.exchangeStopLoss == null) GuidanceAmberWarn else TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
-            HorizontalDivider(color = TerminalBorder)
-
-            // SECTION B: Single Prominent AI Recommendation Card (+ Gemini insight)
-            Surface(
-                color = actionColor.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, actionColor.copy(alpha = 0.50f)),
-                shape = TileShape,
+            // 3. Slim AI Verdict Strip (left accent bar instead of heavy nested bordered box)
+            val explanationText = position.geminiAnalysis?.summary?.takeIf { it.isNotBlank() }
+                ?: prog?.rationale?.takeIf { it.isNotBlank() }
+                ?: position.exitDecision.explanation
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(actionColor.copy(alpha = 0.08f))
                     .testTag("profit_guidance_action_banner_${position.symbol}")
             ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.5.dp)
+                        .fillMaxHeight()
+                        .background(actionColor)
+                )
                 Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             GuidanceBadge(text = primaryActionHeadline, color = actionColor)
                             if (position.exitDecision.isReliableData) {
                                 GuidanceBadge(
-                                    text = "${prog?.confidencePct ?: position.exitDecision.confidencePct}% CONF",
+                                    text = "${prog?.confidencePct ?: position.exitDecision.confidencePct}%",
                                     color = TextPrimary
                                 )
                             } else {
-                                GuidanceBadge(text = "DATA UNAVAILABLE", color = GuidanceAmberWarn)
+                                GuidanceBadge(text = "NO DATA", color = GuidanceAmberWarn)
                             }
                             if (!pullbackBadgeLabel.isNullOrBlank()) {
                                 GuidanceBadge(
@@ -966,7 +968,6 @@ private fun UnifiedPositionCard(
                                 )
                             }
                         }
-
                         IconButton(
                             onClick = onAnalyzeWithGemini,
                             modifier = Modifier
@@ -984,201 +985,107 @@ private fun UnifiedPositionCard(
 
                     Text(
                         text = position.exitDecision.headline,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                        color = TextPrimary
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-
-                    val explanationText = position.geminiAnalysis?.summary?.takeIf { it.isNotBlank() }
-                        ?: prog?.rationale?.takeIf { it.isNotBlank() }
-                        ?: position.exitDecision.explanation
                     Text(
                         text = explanationText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
+                        color = TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-
-                    position.geminiAnalysis?.riskWarning?.takeIf { it.isNotBlank() }?.let { warn ->
-                        Text(
-                            text = "AI Risk Note: $warn",
-                            style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                            color = GuidanceAmberWarn
-                        )
-                    }
-
-                    position.exitDecision.evidenceBullets.take(3).forEach { bullet ->
-                        Text(
-                            text = "• $bullet",
-                            style = MonoCaption.copy(fontSize = 10.sp),
-                            color = TextPrimary.copy(alpha = 0.88f)
-                        )
-                    }
                 }
             }
 
-            // SECTION C: Non-Mandatory Profit Milestone Visualization (20% -> 300%+) & Extended Trend Mode
+            // 4. Compact Horizontal Milestones (no extra outer box)
             if (position.milestoneCheckpoints.isNotEmpty() || position.extendedTrendMode) {
-                Surface(
-                    color = TerminalSurface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (position.extendedTrendMode) BullEmerald.copy(alpha = 0.55f) else BinanceGold.copy(alpha = 0.3f)
-                    ),
-                    shape = TileShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("milestone_checkpoints_${position.symbol}")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.TrendingUp,
-                                    contentDescription = "Progressive ROI Milestones",
-                                    tint = if (position.extendedTrendMode) BullEmerald else BinanceGold,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Profit Milestones (Non-Mandatory)",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = TextPrimary
-                                )
-                            }
-                            if (position.extendedTrendMode) {
-                                GuidanceBadge(text = "EXTENDED TREND >=300%", color = BullEmerald)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            position.milestoneCheckpoints.forEach { cp ->
-                                MilestoneChip(cp)
-                            }
-                        }
-
-                        if (position.extendedTrendMode) {
-                            Text(
-                                text = "Extended Trend Runner Active: No profit cap imposed — trailing protection lets winners run above 300% ROI.",
-                                style = MonoCaption.copy(fontSize = 10.sp),
-                                color = BullEmerald
-                            )
-                        }
-                    }
-                }
-            }
-
-            // SECTION D: Profit Protection & Giveback Prevention Panel
-            Surface(
-                color = TerminalSurface,
-                border = BorderStroke(1.dp, TerminalBorder),
-                shape = TileShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profit_protection_panel_${position.symbol}")
-            ) {
                 Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("milestone_checkpoints_${position.symbol}")
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = "Profit protection metrics",
-                                tint = BinanceGold,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "Profit Protection & Giveback",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = TextPrimary
-                            )
-                        }
-                        if (gb != null) {
-                            GuidanceBadge(
-                                text = "Risk ${gb.givebackRiskScore}/100",
-                                color = when {
-                                    gb.givebackRiskScore >= 70 -> GuidanceBearRed
-                                    gb.givebackRiskScore >= 45 -> GuidanceAmberWarn
-                                    else -> GuidanceBullGreen
-                                }
-                            )
+                        Text(
+                            text = "Milestones",
+                            style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = TextMuted
+                        )
+                        if (position.extendedTrendMode) {
+                            GuidanceBadge(text = "EXTENDED >=300%", color = BullEmerald)
                         }
                     }
-
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        MetricMiniColumn(
-                            "Max ROI",
-                            String.format(Locale.US, "%+.1f%%", position.highestObservedRoiPct),
-                            valueColor = GuidanceBullGreen
-                        )
-                        MetricMiniColumn(
-                            "Giveback",
-                            if (gb != null && gb.maxAchievedRoiPct > 0.0) {
-                                "${String.format(Locale.US, "%.1f", gb.givebackRoiPct)}% (${String.format(Locale.US, "%.0f", gb.givebackRatioPct)}%)"
-                            } else "0.0%",
-                            valueColor = if ((gb?.givebackRiskScore ?: 0) >= 55) GuidanceAmberWarn else TextSecondary
-                        )
-                        position.breakEvenAdvice?.let { be ->
-                            MetricMiniColumn(
-                                "Net BE",
-                                formatPrice(be.netBreakEvenPrice),
-                                valueColor = InfoCyan
-                            )
+                        position.milestoneCheckpoints.forEach { cp ->
+                            MilestoneChip(cp)
                         }
-                        position.trailingStopAdvice?.newSuggestedSl?.let { newSl ->
-                            MetricMiniColumn(
-                                "Trail SL",
-                                formatPrice(newSl),
-                                valueColor = GuidanceBullGreen
-                            )
-                        }
-                    }
-
-                    if (position.highestObservedRoiPct > 0.0) {
-                        Text(
-                            text = "Peak Price ${formatPrice(position.peakPrice)} (${formatClockTime(position.peakTimestampMillis)}) • Est Peak Net ${formatSignedGuidanceUsd(position.peakUnrealizedPnlUsd)}",
-                            style = MonoCaption.copy(fontSize = 9.5.sp),
-                            color = TextSecondary
-                        )
-                    }
-
-                    position.trailingStopAdvice?.estProtectedNetProfitUsd?.let { floorUsd ->
-                        Text(
-                            text = "Protected Profit Floor: ${formatSignedGuidanceUsd(floorUsd)} (${position.trailingStopAdvice.structuralAnchorLabel})",
-                            style = MonoCaption.copy(fontSize = 9.5.sp),
-                            color = if (floorUsd >= 0.0) GuidanceBullGreen else TextSecondary
-                        )
                     }
                 }
             }
 
-            // SECTION E: Manual Action Controls (Explicit Confirmation Always Required)
+            // 5. Clean Protection Metrics Row (spaced cleanly, never overlaps)
+            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.6f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profit_protection_panel_${position.symbol}"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MetricMiniColumn(
+                    label = "Max ROI",
+                    value = String.format(Locale.US, "%+.1f%%", position.highestObservedRoiPct),
+                    valueColor = GuidanceBullGreen,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricMiniColumn(
+                    label = "Giveback",
+                    value = if (gb != null && gb.maxAchievedRoiPct > 0.0) {
+                        "${String.format(Locale.US, "%.1f", gb.givebackRoiPct)}%"
+                    } else "0.0%",
+                    valueColor = if ((gb?.givebackRiskScore ?: 0) >= 55) GuidanceAmberWarn else TextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricMiniColumn(
+                    label = "Net BE",
+                    value = position.breakEvenAdvice?.let { formatPrice(it.netBreakEvenPrice) } ?: "—",
+                    valueColor = InfoCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricMiniColumn(
+                    label = "Risk",
+                    value = gb?.let { "${it.givebackRiskScore}/100" } ?: "—",
+                    valueColor = when {
+                        (gb?.givebackRiskScore ?: 0) >= 70 -> GuidanceBearRed
+                        (gb?.givebackRiskScore ?: 0) >= 45 -> GuidanceAmberWarn
+                        else -> GuidanceBullGreen
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // 6. Clean Tonal Action Grid (Manual Confirm Always Required)
+            val canMoveBe = (position.breakEvenAdvice?.proposedSlPrice ?: position.breakEvenAdvice?.netBreakEvenPrice)
+                ?.let { candidate ->
+                    val curSl = position.snapshot.exchangeStopLoss
+                    val ref = position.snapshot.effectiveMarketPrice
+                    val validSide = if (position.side.isShort) candidate > ref else candidate < ref
+                    val monotonic = curSl == null || (if (position.side.isShort) candidate <= curSl + 1e-8 else candidate >= curSl - 1e-8)
+                    validSide && monotonic
+                } ?: false
+            val canTrail = position.trailingStopAdvice?.newSuggestedSl != null
+
             Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("manual_controls_${position.symbol}")
@@ -1187,94 +1094,49 @@ private fun UnifiedPositionCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = onOpenPartialPicker,
+                    ActionPillButton(
+                        text = "Book Partial",
+                        accent = BinanceGold,
                         enabled = !isActionExecuting && position.snapshot.size > 0.0,
-                        border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.55f)),
-                        shape = RoundedCornerShape(9.dp),
+                        onClick = onOpenPartialPicker,
                         modifier = Modifier
                             .weight(1f)
-                            .minimumInteractiveComponentSize()
                             .testTag("manual_book_partial_button_${position.symbol}")
-                    ) {
-                        Text(
-                            text = "Book Partial",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = BinanceGold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    val canMoveBe = (position.breakEvenAdvice?.proposedSlPrice ?: position.breakEvenAdvice?.netBreakEvenPrice)
-                        ?.let { candidate ->
-                            val curSl = position.snapshot.exchangeStopLoss
-                            val ref = position.snapshot.effectiveMarketPrice
-                            val validSide = if (position.side.isShort) candidate > ref else candidate < ref
-                            val monotonic = curSl == null || (if (position.side.isShort) candidate <= curSl + 1e-8 else candidate >= curSl - 1e-8)
-                            validSide && monotonic
-                        } ?: false
-
-                    OutlinedButton(
-                        onClick = onRequestMoveBe,
+                    )
+                    ActionPillButton(
+                        text = "Move BE",
+                        accent = InfoCyan,
                         enabled = !isActionExecuting && canMoveBe,
-                        border = BorderStroke(1.dp, if (canMoveBe) InfoCyan.copy(alpha = 0.6f) else TerminalBorder),
-                        shape = RoundedCornerShape(9.dp),
+                        onClick = onRequestMoveBe,
                         modifier = Modifier
                             .weight(1f)
-                            .minimumInteractiveComponentSize()
                             .testTag("manual_move_be_button_${position.symbol}")
-                    ) {
-                        Text(
-                            text = "Move BE",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (canMoveBe) InfoCyan else TextMuted,
-                            maxLines = 1
-                        )
-                    }
+                    )
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val canTrail = position.trailingStopAdvice?.newSuggestedSl != null
-                    OutlinedButton(
-                        onClick = onRequestTrailSl,
+                    ActionPillButton(
+                        text = "Trail SL",
+                        accent = GuidanceBullGreen,
                         enabled = !isActionExecuting && canTrail,
-                        border = BorderStroke(1.dp, if (canTrail) GuidanceBullGreen.copy(alpha = 0.6f) else TerminalBorder),
-                        shape = RoundedCornerShape(9.dp),
+                        onClick = onRequestTrailSl,
                         modifier = Modifier
                             .weight(1f)
-                            .minimumInteractiveComponentSize()
                             .testTag("manual_trail_sl_button_${position.symbol}")
-                    ) {
-                        Text(
-                            text = "Trail SL",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (canTrail) GuidanceBullGreen else TextMuted,
-                            maxLines = 1
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = onRequestFullClose,
+                    )
+                    ActionPillButton(
+                        text = "Close",
+                        accent = GuidanceBearRed,
                         enabled = !isActionExecuting && position.snapshot.size > 0.0,
-                        border = BorderStroke(1.dp, GuidanceBearRed.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(9.dp),
+                        onClick = onRequestFullClose,
                         modifier = Modifier
                             .weight(1f)
-                            .minimumInteractiveComponentSize()
                             .testTag("manual_close_position_button_${position.symbol}")
-                    ) {
-                        Text(
-                            text = "Close Rem.",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = GuidanceBearRed,
-                            maxLines = 1
-                        )
-                    }
-
+                    )
                     IconButton(
                         onClick = onTogglePause,
                         modifier = Modifier
@@ -1284,10 +1146,10 @@ private fun UnifiedPositionCard(
                         Icon(
                             imageVector = if (position.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                             contentDescription = if (position.isPaused) "Resume alerts" else "Pause alerts",
-                            tint = if (position.isPaused) GuidanceBullGreen else BinanceGold
+                            tint = if (position.isPaused) GuidanceBullGreen else BinanceGold,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
-
                     IconButton(
                         onClick = onOpenSymbolChart,
                         modifier = Modifier
@@ -1297,49 +1159,92 @@ private fun UnifiedPositionCard(
                         Icon(
                             imageVector = Icons.Default.CandlestickChart,
                             contentDescription = "Open chart for ${position.symbol}",
-                            tint = TextPrimary
+                            tint = TextPrimary,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
             }
 
-            // Expandable Guidance Timeline
-            if (position.guidanceHistory.isNotEmpty()) {
-                Surface(
-                    color = TerminalSurfaceHigh,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    shape = TileShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .clip(TileShape)
-                        .clickable { historyExpanded = !historyExpanded }
-                        .testTag("profit_guidance_history_toggle_${position.symbol}")
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            // 7. Expandable Details & Timeline Drawer (keeps main card calm & clean)
+            Surface(
+                color = TerminalSurfaceHigh,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { detailsExpanded = !detailsExpanded }
+                    .testTag("profit_guidance_history_toggle_${position.symbol}")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Details & Timeline (${position.guidanceHistory.size})",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextSecondary
+                        )
+                        Icon(
+                            imageVector = if (detailsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (detailsExpanded) "Collapse details" else "Expand details",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    AnimatedVisibility(visible = detailsExpanded) {
+                        Column(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = "Position Guidance Timeline (${position.guidanceHistory.size})",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = TextSecondary
-                            )
-                            Icon(
-                                imageVector = if (historyExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = if (historyExpanded) "Collapse timeline" else "Expand timeline",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        AnimatedVisibility(visible = historyExpanded) {
-                            Column(
-                                modifier = Modifier.padding(top = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                position.guidanceHistory.take(15).forEach { h ->
+                            position.geminiAnalysis?.riskWarning?.takeIf { it.isNotBlank() }?.let { warn ->
+                                Text(
+                                    text = "AI Risk Note: $warn",
+                                    style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                    color = GuidanceAmberWarn
+                                )
+                            }
+                            position.exitDecision.evidenceBullets.take(4).forEach { bullet ->
+                                Text(
+                                    text = "• $bullet",
+                                    style = MonoCaption.copy(fontSize = 10.sp),
+                                    color = TextPrimary.copy(alpha = 0.88f)
+                                )
+                            }
+                            if (position.highestObservedRoiPct > 0.0) {
+                                Text(
+                                    text = "Peak: ${formatPrice(position.peakPrice)} (${formatClockTime(position.peakTimestampMillis)}) • Est Peak Net ${formatSignedGuidanceUsd(position.peakUnrealizedPnlUsd)}",
+                                    style = MonoCaption.copy(fontSize = 9.5.sp),
+                                    color = TextSecondary
+                                )
+                            }
+                            position.trailingStopAdvice?.newSuggestedSl?.let { newSl ->
+                                Text(
+                                    text = "Suggested Trail SL: ${formatPrice(newSl)} (${position.trailingStopAdvice.structuralAnchorLabel})",
+                                    style = MonoCaption.copy(fontSize = 9.5.sp),
+                                    color = GuidanceBullGreen
+                                )
+                            }
+                            position.trailingStopAdvice?.estProtectedNetProfitUsd?.let { floorUsd ->
+                                Text(
+                                    text = "Protected Profit Floor: ${formatSignedGuidanceUsd(floorUsd)}",
+                                    style = MonoCaption.copy(fontSize = 9.5.sp),
+                                    color = if (floorUsd >= 0.0) GuidanceBullGreen else TextSecondary
+                                )
+                            }
+                            if (abs(position.accumulatedRealizedPnlUsd) > 0.005) {
+                                Text(
+                                    text = "Realized PnL: ${formatSignedGuidanceUsd(position.accumulatedRealizedPnlUsd)}",
+                                    style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                    color = if (position.accumulatedRealizedPnlUsd >= 0.0) GuidanceBullGreen else GuidanceBearRed
+                                )
+                            }
+                            if (position.guidanceHistory.isNotEmpty()) {
+                                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
+                                position.guidanceHistory.take(10).forEach { h ->
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1352,18 +1257,22 @@ private fun UnifiedPositionCard(
                                         ) {
                                             Text(
                                                 text = "${h.previousAction?.label ?: "INIT"} -> ${h.newAction.label}",
-                                                style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                                color = TextPrimary
+                                                style = MonoCaption.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                                color = TextPrimary,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
+                                            Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                text = "${formatPrice(h.triggerPrice)} • ${formatClockTime(h.timestampMillis)}",
-                                                style = MonoCaption.copy(fontSize = 9.5.sp),
+                                                text = formatClockTime(h.timestampMillis),
+                                                style = MonoCaption.copy(fontSize = 9.sp),
                                                 color = TextMuted
                                             )
                                         }
                                         Text(
                                             text = h.reason,
-                                            style = MonoCaption.copy(fontSize = 10.sp),
+                                            style = MonoCaption.copy(fontSize = 9.5.sp),
                                             color = TextSecondary
                                         )
                                     }
@@ -1374,6 +1283,66 @@ private fun UnifiedPositionCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PositionStatTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = TextPrimary
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(TerminalSurfaceHigh)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MonoCaption.copy(fontSize = 9.sp, letterSpacing = 0.4.sp),
+            color = TextMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            style = MonoMetric.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ActionPillButton(
+    text: String,
+    accent: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (enabled) accent.copy(alpha = 0.5f) else TerminalBorder),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (enabled) accent.copy(alpha = 0.1f) else Color.Transparent,
+            contentColor = if (enabled) accent else TextMuted
+        ),
+        modifier = modifier.minimumInteractiveComponentSize()
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+            color = if (enabled) accent else TextMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1761,18 +1730,23 @@ fun ManualPositionEntryDialog(
 private fun MetricMiniColumn(
     label: String,
     value: String,
+    modifier: Modifier = Modifier,
     valueColor: Color = TextPrimary
 ) {
-    Column {
+    Column(modifier = modifier) {
         Text(
             text = label,
             style = MonoCaption.copy(fontSize = 9.5.sp),
-            color = TextMuted
+            color = TextMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             text = value,
             style = MonoMetric.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
-            color = valueColor
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1854,44 +1828,45 @@ private fun ConfirmationActionCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 recommendation.proposedOrderQty?.let { qty ->
-                    MetricMiniColumn("Order Qty", formatQty(qty), valueColor = BinanceGold)
+                    MetricMiniColumn("Order Qty", formatQty(qty), modifier = Modifier.weight(1f), valueColor = BinanceGold)
                 }
                 recommendation.proposedClosePct?.let { pct ->
-                    MetricMiniColumn("Close %", "${pct.toInt()}%")
+                    MetricMiniColumn("Close %", "${pct.toInt()}%", modifier = Modifier.weight(1f))
                 }
                 recommendation.remainingQtyAfterAction?.let { rem ->
-                    MetricMiniColumn("Runner Remain", formatQty(rem))
+                    MetricMiniColumn("Remain", formatQty(rem), modifier = Modifier.weight(1f))
                 }
                 recommendation.proposedStopLoss?.let { sl ->
-                    MetricMiniColumn("Proposed SL", formatPrice(sl), valueColor = InfoCyan)
+                    MetricMiniColumn("Proposed SL", formatPrice(sl), modifier = Modifier.weight(1f), valueColor = InfoCyan)
                 }
                 recommendation.currentExchangeStopLoss?.let { curSl ->
-                    MetricMiniColumn("Current SL", formatPrice(curSl))
+                    MetricMiniColumn("Current SL", formatPrice(curSl), modifier = Modifier.weight(1f))
                 }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 recommendation.estimatedGrossPnlUsd?.let { gross ->
-                    MetricMiniColumn("Est. Gross", formatSignedGuidanceUsd(gross))
+                    MetricMiniColumn("Est. Gross", formatSignedGuidanceUsd(gross), modifier = Modifier.weight(1f))
                 }
                 recommendation.estimatedFeesAndFundingUsd?.let { fees ->
-                    MetricMiniColumn("Est. Fees", "-$${String.format(Locale.US, "%.2f", abs(fees))}", valueColor = GuidanceAmberWarn)
+                    MetricMiniColumn("Est. Fees", "-$${String.format(Locale.US, "%.2f", abs(fees))}", modifier = Modifier.weight(1f), valueColor = GuidanceAmberWarn)
                 }
                 recommendation.estimatedNetPnlUsd?.let { net ->
                     MetricMiniColumn(
                         "Est. Net PnL",
                         formatSignedGuidanceUsd(net),
+                        modifier = Modifier.weight(1f),
                         valueColor = if (net >= 0.0) GuidanceBullGreen else GuidanceBearRed
                     )
                 }
                 recommendation.expectedNetRr?.let { rr ->
-                    MetricMiniColumn("Net R:R", "${String.format(Locale.US, "%.2f", rr)}R")
+                    MetricMiniColumn("Net R:R", "${String.format(Locale.US, "%.2f", rr)}R", modifier = Modifier.weight(1f))
                 }
             }
 

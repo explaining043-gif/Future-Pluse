@@ -66,6 +66,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -1111,12 +1112,13 @@ fun BotConfigScreen(
                                                 "BYBIT_DEMO" -> "Bybit Demo"
                                                 "BYBIT_TESTNET" -> "Testnet"
                                                 "BYBIT_LIVE" -> "Bybit Live"
-                                                "BINANCE_DEMO" -> "Binance"
+                                                "BINANCE_DEMO" -> "Binance Demo"
                                                 else -> exType.replace("_", " ")
                                             },
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.5.sp),
                                             color = if (selected) BinanceGold else TextSecondary,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -1127,7 +1129,9 @@ fun BotConfigScreen(
                             "BYBIT_DEMO" -> "https://api-demo.bybit.com" to "Bybit Demo Trading Account (demo.bybit.com). Create API keys in Demo mode with Contract Orders & Positions."
                             "BYBIT_TESTNET" -> "https://api-testnet.bybit.com" to "Bybit Public Testnet (testnet.bybit.com). Only accepts keys created on Bybit Testnet."
                             "BYBIT_LIVE" -> "https://api.bybit.com" to "Bybit Production Mainnet. Live capital trading."
-                            else -> "https://testnet.binancefuture.com" to "Binance USDⓈ-M Futures Testnet."
+                            "BINANCE_DEMO" -> "https://demo-fapi.binance.com" to "Binance USDⓈ-M Futures Demo Trading (demo.binance.com). Tracks open Demo positions in read-only mode."
+                            "BINANCE_TESTNET" -> "https://testnet.binancefuture.com" to "Legacy Binance Futures Testnet."
+                            else -> "https://fapi.binance.com" to "Binance USDⓈ-M Futures Live."
                         }
 
                         Surface(

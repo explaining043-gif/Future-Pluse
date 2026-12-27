@@ -132,6 +132,12 @@ class BotPreferencesStore(private val context: Context) {
         val EXCHANGE_API_SECRET_BYBIT_TESTNET = stringPreferencesKey("exchange_api_secret_bybit_testnet")
         val EXCHANGE_API_KEY_BYBIT_LIVE = stringPreferencesKey("exchange_api_key_bybit_live")
         val EXCHANGE_API_SECRET_BYBIT_LIVE = stringPreferencesKey("exchange_api_secret_bybit_live")
+        val EXCHANGE_API_KEY_BINANCE_DEMO = stringPreferencesKey("exchange_api_key_binance_demo")
+        val EXCHANGE_API_SECRET_BINANCE_DEMO = stringPreferencesKey("exchange_api_secret_binance_demo")
+        val EXCHANGE_API_KEY_BINANCE_TESTNET = stringPreferencesKey("exchange_api_key_binance_testnet")
+        val EXCHANGE_API_SECRET_BINANCE_TESTNET = stringPreferencesKey("exchange_api_secret_binance_testnet")
+        val EXCHANGE_API_KEY_BINANCE_LIVE = stringPreferencesKey("exchange_api_key_binance_live")
+        val EXCHANGE_API_SECRET_BINANCE_LIVE = stringPreferencesKey("exchange_api_secret_binance_live")
         val AUTO_TRADING_ENABLED = booleanPreferencesKey("auto_trading_enabled")
         val AUTO_TRADING_TESTNET = booleanPreferencesKey("auto_trading_testnet")
     }
@@ -193,12 +199,18 @@ class BotPreferencesStore(private val context: Context) {
             "BYBIT_DEMO" -> prefs[Keys.EXCHANGE_API_KEY_BYBIT_DEMO] ?: prefs[Keys.EXCHANGE_API_KEY] ?: ""
             "BYBIT_TESTNET" -> prefs[Keys.EXCHANGE_API_KEY_BYBIT_TESTNET] ?: ""
             "BYBIT_LIVE" -> prefs[Keys.EXCHANGE_API_KEY_BYBIT_LIVE] ?: ""
+            "BINANCE_DEMO" -> prefs[Keys.EXCHANGE_API_KEY_BINANCE_DEMO] ?: ""
+            "BINANCE_TESTNET" -> prefs[Keys.EXCHANGE_API_KEY_BINANCE_TESTNET] ?: ""
+            "BINANCE_LIVE" -> prefs[Keys.EXCHANGE_API_KEY_BINANCE_LIVE] ?: ""
             else -> prefs[Keys.EXCHANGE_API_KEY] ?: ""
         }
         val activeApiSecret = when (exType) {
             "BYBIT_DEMO" -> prefs[Keys.EXCHANGE_API_SECRET_BYBIT_DEMO] ?: prefs[Keys.EXCHANGE_API_SECRET] ?: ""
             "BYBIT_TESTNET" -> prefs[Keys.EXCHANGE_API_SECRET_BYBIT_TESTNET] ?: ""
             "BYBIT_LIVE" -> prefs[Keys.EXCHANGE_API_SECRET_BYBIT_LIVE] ?: ""
+            "BINANCE_DEMO" -> prefs[Keys.EXCHANGE_API_SECRET_BINANCE_DEMO] ?: ""
+            "BINANCE_TESTNET" -> prefs[Keys.EXCHANGE_API_SECRET_BINANCE_TESTNET] ?: ""
+            "BINANCE_LIVE" -> prefs[Keys.EXCHANGE_API_SECRET_BINANCE_LIVE] ?: ""
             else -> prefs[Keys.EXCHANGE_API_SECRET] ?: ""
         }
 
@@ -331,6 +343,18 @@ class BotPreferencesStore(private val context: Context) {
                     prefs[Keys.EXCHANGE_API_KEY_BYBIT_LIVE] = cleanKey
                     prefs[Keys.EXCHANGE_API_SECRET_BYBIT_LIVE] = cleanSecret
                 }
+                "BINANCE_DEMO" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BINANCE_DEMO] = cleanKey
+                    prefs[Keys.EXCHANGE_API_SECRET_BINANCE_DEMO] = cleanSecret
+                }
+                "BINANCE_TESTNET" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BINANCE_TESTNET] = cleanKey
+                    prefs[Keys.EXCHANGE_API_SECRET_BINANCE_TESTNET] = cleanSecret
+                }
+                "BINANCE_LIVE" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BINANCE_LIVE] = cleanKey
+                    prefs[Keys.EXCHANGE_API_SECRET_BINANCE_LIVE] = cleanSecret
+                }
             }
             prefs[Keys.AUTO_TRADING_ENABLED] = updated.autoTradingEnabled
             prefs[Keys.AUTO_TRADING_TESTNET] = updated.autoTradingTestnet
@@ -353,6 +377,18 @@ class BotPreferencesStore(private val context: Context) {
                 "BYBIT_LIVE" -> {
                     prefs[Keys.EXCHANGE_API_KEY_BYBIT_LIVE] = ""
                     prefs[Keys.EXCHANGE_API_SECRET_BYBIT_LIVE] = ""
+                }
+                "BINANCE_DEMO" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BINANCE_DEMO] = ""
+                    prefs[Keys.EXCHANGE_API_SECRET_BINANCE_DEMO] = ""
+                }
+                "BINANCE_TESTNET" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BINANCE_TESTNET] = ""
+                    prefs[Keys.EXCHANGE_API_SECRET_BINANCE_TESTNET] = ""
+                }
+                "BINANCE_LIVE" -> {
+                    prefs[Keys.EXCHANGE_API_KEY_BINANCE_LIVE] = ""
+                    prefs[Keys.EXCHANGE_API_SECRET_BINANCE_LIVE] = ""
                 }
             }
         }

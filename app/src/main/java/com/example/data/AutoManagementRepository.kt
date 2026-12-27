@@ -48,6 +48,14 @@ class AutoManagementRepository(
     private fun anonKey(): String =
         FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
 
+    private fun formatFunctionHttpError(functionName: String, code: Int, serverError: String, fallbackAction: String): String {
+        if (serverError.isNotBlank()) return serverError
+        if (code == 404) {
+            return "Cloud function '$functionName' is not deployed yet (HTTP 404). Push the latest GitHub Actions deploy workflow (or deploy Supabase Edge Functions) and make sure EXCHANGE_CREDENTIALS_MASTER_KEY is set."
+        }
+        return "HTTP $code $fallbackAction"
+    }
+
     private suspend fun authorizedRequestBuilder(url: String): Result<Request.Builder> {
         val token = authRepository.getValidAccessToken()
             ?: return Result.failure(IllegalStateException("Sign in to your FuturePlus account to manage cloud Auto Management."))
@@ -75,7 +83,7 @@ class AutoManagementRepository(
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val err = runCatching { JSONObject(raw).optString("error") }.getOrNull().orEmpty()
-                    throw IllegalStateException(err.ifBlank { "HTTP ${resp.code} loading Auto Management" })
+                    throw IllegalStateException(formatFunctionHttpError("auto-position-manager", resp.code, err, "loading Auto Management"))
                 }
                 parseDashboardResponse(JSONObject(raw))
             }
@@ -127,7 +135,7 @@ class AutoManagementRepository(
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val err = runCatching { JSONObject(raw).optString("error") }.getOrNull().orEmpty()
-                    throw IllegalStateException(err.ifBlank { "HTTP ${resp.code} reconciling positions" })
+                    throw IllegalStateException(formatFunctionHttpError("auto-position-manager", resp.code, err, "reconciling positions"))
                 }
                 val json = JSONObject(raw)
                 val synced = json.optInt("syncedExchanges", 0)
@@ -171,7 +179,9 @@ class AutoManagementRepository(
                 val raw = resp.body?.string().orEmpty()
                 val json = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
                 if (!resp.isSuccessful || !json.optBoolean("verified", false)) {
-                    throw IllegalStateException(json.optString("error").ifBlank { "HTTP ${resp.code} saving credentials" })
+                    throw IllegalStateException(
+                        formatFunctionHttpError("exchange-credentials", resp.code, json.optString("error"), "saving credentials")
+                    )
                 }
                 val masked = json.optString("apiKeyMasked")
                 "${exchange.displayName} (${environment.label}) verified & encrypted server-side ($masked)."
@@ -193,7 +203,7 @@ class AutoManagementRepository(
                 if (!resp.isSuccessful) {
                     val raw = resp.body?.string().orEmpty()
                     val err = runCatching { JSONObject(raw).optString("error") }.getOrNull().orEmpty()
-                    throw IllegalStateException(err.ifBlank { "HTTP ${resp.code} removing credentials" })
+                    throw IllegalStateException(formatFunctionHttpError("exchange-credentials", resp.code, err, "removing credentials"))
                 }
             }
         }
@@ -209,7 +219,7 @@ class AutoManagementRepository(
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val err = runCatching { JSONObject(raw).optString("error") }.getOrNull().orEmpty()
-                    throw IllegalStateException(err.ifBlank { "HTTP ${resp.code} updating Auto Management" })
+                    throw IllegalStateException(formatFunctionHttpError("auto-position-manager", resp.code, err, "updating Auto Management"))
                 }
             }
         }

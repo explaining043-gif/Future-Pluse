@@ -687,7 +687,7 @@ test("13. Bybit DEMO environment routes strictly to api-demo.bybit.com without b
     assert.equal(getBybitV5BaseUrl("DEMO"), "https://api-demo.bybit.com");
     assert.equal(getBybitV5BaseUrl("TESTNET"), "https://api-testnet.bybit.com");
     assert.equal(getBybitV5BaseUrl("LIVE"), "https://api.bybit.com");
-    assert.equal(getBinanceFuturesBaseUrl("DEMO"), "https://testnet.binancefuture.com");
+    assert.equal(getBinanceFuturesBaseUrl("DEMO"), "https://demo-fapi.binance.com");
     assert.equal(getBinanceFuturesBaseUrl("TESTNET"), "https://testnet.binancefuture.com");
     assert.equal(getBinanceFuturesBaseUrl("LIVE"), "https://fapi.binance.com");
 });

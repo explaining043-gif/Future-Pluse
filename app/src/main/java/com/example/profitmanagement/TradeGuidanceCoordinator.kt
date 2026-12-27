@@ -55,7 +55,7 @@ import kotlin.math.abs
  * - Strictly MANUAL EXECUTION / CONFIRMATION ONLY: AI NEVER opens, modifies, or closes positions automatically.
  */
 class TradeGuidanceCoordinator(
-    private val positionReader: ExchangePositionReader = BybitReadOnlyPositionClient(),
+    private val positionReader: ExchangePositionReader = ExchangePositionRouter(),
     private val profitExecutor: BybitProfitExecutor = BybitProfitExecutionService(),
     private val marketRefreshMinIntervalMillis: Long = 20_000L,
     private val maxClosedHistoryToKeep: Int = 50
@@ -233,7 +233,7 @@ class TradeGuidanceCoordinator(
                 side = side,
                 nowMillis = nowMillis
             )
-            if (syncResult.isConnected) {
+            if (syncResult.isConnected && !config.exchangeType.trim().uppercase(Locale.US).startsWith("BINANCE")) {
                 val cachedRule = rulesCache[symbol]
                 val rule = if (cachedRule != null && (nowMillis - cachedRule.fetchedAtMillis) < 30L * 60L * 1000L) {
                     cachedRule
@@ -554,6 +554,12 @@ class TradeGuidanceCoordinator(
                 takerFeeRatePct = config.takerFeeRatePct,
                 slippagePct = config.slippagePct,
                 nowMillis = nowMillis
+            )
+        } else if (target.positionKey.startsWith("BINANCE", ignoreCase = true) ||
+            livePos?.exchangeEnvironmentCode?.startsWith("BINANCE", ignoreCase = true) == true
+        ) {
+            return@withLock Result.failure(
+                IllegalStateException("Binance order execution runs through Cloud Auto Management (not the on-device Bybit executor). Use Auto Management or execute directly on Binance.")
             )
         } else {
             profitExecutor.executeConfirmedAction(

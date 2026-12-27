@@ -23,3 +23,9 @@ verify_jwt = false
 
 [functions.archive-query]
 verify_jwt = false
+
+[functions.auto-position-manager]
+verify_jwt = false
+
+[functions.exchange-credentials]
+verify_jwt = false

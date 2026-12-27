@@ -820,11 +820,7 @@ private fun ServerCredentialDialog(
     onSubmit: (AutoExchangeEnvironment, String, String, Boolean, Boolean, Boolean) -> Unit
 ) {
     val availableEnvs = remember(exchange) {
-        if (exchange == AutoExchangeId.BYBIT) {
-            listOf(AutoExchangeEnvironment.DEMO, AutoExchangeEnvironment.TESTNET, AutoExchangeEnvironment.LIVE)
-        } else {
-            listOf(AutoExchangeEnvironment.TESTNET, AutoExchangeEnvironment.LIVE)
-        }
+        listOf(AutoExchangeEnvironment.DEMO, AutoExchangeEnvironment.TESTNET, AutoExchangeEnvironment.LIVE)
     }
     var env by remember(exchange, defaultEnv) {
         mutableStateOf(if (defaultEnv in availableEnvs) defaultEnv else availableEnvs.first())
@@ -839,6 +835,7 @@ private fun ServerCredentialDialog(
         AutoExchangeId.BYBIT to AutoExchangeEnvironment.DEMO -> "https://api-demo.bybit.com (Bybit Demo Trading)"
         AutoExchangeId.BYBIT to AutoExchangeEnvironment.TESTNET -> "https://api-testnet.bybit.com (testnet.bybit.com)"
         AutoExchangeId.BYBIT to AutoExchangeEnvironment.LIVE -> "https://api.bybit.com (Mainnet Live)"
+        AutoExchangeId.BINANCE to AutoExchangeEnvironment.DEMO -> "https://demo-fapi.binance.com (Binance Futures Demo)"
         AutoExchangeId.BINANCE to AutoExchangeEnvironment.LIVE -> "https://fapi.binance.com (Mainnet Live)"
         else -> "https://testnet.binancefuture.com (Binance Futures Testnet)"
     }

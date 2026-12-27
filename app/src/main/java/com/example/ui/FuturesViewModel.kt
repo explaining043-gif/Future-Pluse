@@ -1816,7 +1816,6 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             val cfg = prefsStore.getConfigSnapshot()
             val cleanKey = cfg.exchangeApiKey.trim()
             val cleanSecret = cfg.exchangeApiSecret.trim()
-            val env = com.example.data.BybitEnvironment.fromExchangeType(cfg.exchangeType)
 
             if (cleanKey.isBlank() || cleanSecret.isBlank()) {
                 _bybitTestStatus.value = false to "Error: API Key and API Secret are required to test connection."
@@ -1825,12 +1824,25 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             _isTestingBybit.value = true
             _bybitTestStatus.value = null
 
-            val client = BybitTradingApiClient(cleanKey, cleanSecret, env)
-            val res = client.testConnection(cfg.leverage)
-            res.onSuccess { report ->
-                _bybitTestStatus.value = report.isSuccess to report.diagnosticSummary
-            }.onFailure { err ->
-                _bybitTestStatus.value = false to (err.message ?: "Connection diagnostic failed.")
+            if (cfg.exchangeType.trim().uppercase(java.util.Locale.US).startsWith("BINANCE")) {
+                val binanceEnv = com.example.profitmanagement.ReadOnlyBinanceEnvironment.fromExchangeType(cfg.exchangeType)
+                val reader = com.example.profitmanagement.BinanceReadOnlyPositionClient()
+                val sync = reader.fetchLivePositions(cleanKey, cleanSecret, cfg.exchangeType)
+                if (sync.isConnected) {
+                    _bybitTestStatus.value = true to "✓ ${binanceEnv.displayName} connected (${binanceEnv.baseUrl}). Open positions synced: ${sync.positions.size}."
+                    refreshProfitGuidance(forceMarketRefresh = false)
+                } else {
+                    _bybitTestStatus.value = false to (sync.errorMessage ?: "Failed to connect to ${binanceEnv.displayName}.")
+                }
+            } else {
+                val env = com.example.data.BybitEnvironment.fromExchangeType(cfg.exchangeType)
+                val client = BybitTradingApiClient(cleanKey, cleanSecret, env)
+                val res = client.testConnection(cfg.leverage)
+                res.onSuccess { report ->
+                    _bybitTestStatus.value = report.isSuccess to report.diagnosticSummary
+                }.onFailure { err ->
+                    _bybitTestStatus.value = false to (err.message ?: "Connection diagnostic failed.")
+                }
             }
             _isTestingBybit.value = false
         }
@@ -1839,6 +1851,10 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     fun placeBybitTestOrder() {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val cfg = prefsStore.getConfigSnapshot()
+            if (cfg.exchangeType.trim().uppercase(java.util.Locale.US).startsWith("BINANCE")) {
+                _bybitTestStatus.value = false to "Test order button is Bybit-only. Binance Demo positions are tracked automatically in read-only mode."
+                return@launch
+            }
             val cleanKey = cfg.exchangeApiKey.trim()
             val cleanSecret = cfg.exchangeApiSecret.trim()
             val env = com.example.data.BybitEnvironment.fromExchangeType(cfg.exchangeType)
@@ -1991,6 +2007,11 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 _autoManagementState.update { it.copy(errorMessage = "No on-device Bybit key found to migrate.") }
                 return@launch
             }
+            val exId = if (cfg.exchangeType.startsWith("BINANCE", ignoreCase = true)) {
+                com.example.model.AutoExchangeId.BINANCE
+            } else {
+                com.example.model.AutoExchangeId.BYBIT
+            }
             val env = when {
                 cfg.exchangeType.contains("LIVE", ignoreCase = true) -> com.example.model.AutoExchangeEnvironment.LIVE
                 cfg.exchangeType.contains("DEMO", ignoreCase = true) -> com.example.model.AutoExchangeEnvironment.DEMO
@@ -1998,7 +2019,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             }
             // Non-destructive migration: NEVER deletes local BotPreferencesStore credentials automatically
             saveServerExchangeCredentials(
-                exchange = com.example.model.AutoExchangeId.BYBIT,
+                exchange = exId,
                 environment = env,
                 apiKey = key,
                 apiSecret = secret,

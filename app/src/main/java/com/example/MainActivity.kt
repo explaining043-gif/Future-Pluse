@@ -643,6 +643,7 @@ fun FuturesPulseApp(
                             isProfitGuidanceRefreshing = isProfitGuidanceRefreshing,
                             profitGuidanceError = profitGuidanceError,
                             hasExchangeCredentials = config.exchangeApiKey.isNotBlank() && config.exchangeApiSecret.isNotBlank(),
+                            exchangeTypeLabel = config.exchangeType,
                             allPerpContracts = allPerpContracts,
                             defaultSymbol = config.selectedSymbol,
                             defaultPrice = (chartState as? ChartUiState.Success)?.analysis?.ticker?.lastPrice ?: 0.0,

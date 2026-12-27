@@ -133,9 +133,6 @@ Deno.serve(async (req) => {
             if (environment !== "DEMO" && environment !== "TESTNET" && environment !== "LIVE") {
                 return jsonResponse({ error: "environment must be DEMO, TESTNET, or LIVE" }, 400);
             }
-            if (exchange === "BINANCE" && environment === "DEMO") {
-                return jsonResponse({ error: "Binance Futures supports TESTNET and LIVE only. Select DEMO only for Bybit Demo Trading keys." }, 400);
-            }
             if (apiKey.length < 8 || apiSecret.length < 12) {
                 return jsonResponse({ error: "API key and secret appear invalid" }, 400);
             }
@@ -188,6 +185,26 @@ Deno.serve(async (req) => {
 
             if (upsertErr) {
                 return jsonResponse({ error: sanitizeLogMessage(upsertErr.message) }, 500);
+            }
+
+            // Never auto-switch to LIVE, and never flip automation switches ON.
+            // Keep settings.environment aligned with newly connected DEMO/TESTNET keys so Sync immediately finds them.
+            if (environment === "DEMO" || environment === "TESTNET") {
+                const { data: existingSettings } = await admin
+                    .from("auto_management_settings")
+                    .select("user_id")
+                    .eq("user_id", userId)
+                    .maybeSingle();
+                if (existingSettings?.user_id) {
+                    await admin
+                        .from("auto_management_settings")
+                        .update({ environment, updated_at: nowIso })
+                        .eq("user_id", userId);
+                } else {
+                    await admin
+                        .from("auto_management_settings")
+                        .insert({ user_id: userId, environment, updated_at: nowIso });
+                }
             }
 
             await admin.from("management_audit_logs").insert({

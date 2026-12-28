@@ -830,7 +830,7 @@ fun FuturesPulseApp(
 
     LaunchedEffect(showAutoManagementScreen, authState.isSignedIn) {
         if (showAutoManagementScreen && authState.isSignedIn) {
-            viewModel.refreshAutoManagement()
+            viewModel.refreshAutoManagement(triggerPassiveSyncIfEmpty = true)
         }
     }
 
@@ -841,8 +841,8 @@ fun FuturesPulseApp(
             hasLegacyBybitCredentialsOnDevice = config.exchangeApiKey.isNotBlank() && config.exchangeApiSecret.isNotBlank(),
             savedBotConfigCredentials = savedBotConfigCredentials,
             onBack = { showAutoManagementScreen = false },
-            onRefresh = viewModel::refreshAutoManagement,
-            onReconcileNow = viewModel::reconcileAutoManagementNow,
+            onRefresh = { viewModel.refreshAutoManagement(triggerPassiveSyncIfEmpty = true) },
+            onReconcileNow = { viewModel.reconcileAutoManagementNow() },
             onUpdateGlobal = viewModel::updateAutoManagementGlobal,
             onUpdateBinance = viewModel::updateAutoManagementBinance,
             onUpdateBybit = viewModel::updateAutoManagementBybit,

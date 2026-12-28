@@ -35,6 +35,7 @@ enum class AutoManagementEventType(val defaultTitle: String) {
     TRAILING_STOP_UPDATED("Trailing Stop Updated"),
     PARTIAL_CLOSE_COMPLETED("Partial Close Completed"),
     FINAL_POSITION_CLOSED("Final Position Closed"),
+    STOP_LOSS_HIT("Stop Loss Hit"),
     EXECUTION_FAILED("Execution Failed"),
     EXCHANGE_DISCONNECTED("Exchange Disconnected"),
     AUTOMATION_SUSPENDED("Automation Suspended"),
@@ -157,6 +158,19 @@ data class ExternalAiBrainStatusUi(
     val notes: String = "Pending authentic export from your separate Google AI Studio project."
 )
 
+data class AutoPositionEventItem(
+    val id: String,
+    val positionKey: String,
+    val dedupKey: String,
+    val eventType: AutoManagementEventType,
+    val exchange: AutoExchangeId,
+    val symbol: String,
+    val title: String,
+    val body: String,
+    val closedPct: Double? = null,
+    val occurredAtMs: Long = 0L
+)
+
 data class AutoManagementDashboardState(
     val isLoading: Boolean = false,
     val isMutating: Boolean = false,
@@ -165,6 +179,7 @@ data class AutoManagementDashboardState(
     val credentials: List<ExchangeCredentialMetadata> = emptyList(),
     val positions: List<ManagedPositionItem> = emptyList(),
     val auditLogs: List<ManagementAuditLogEntry> = emptyList(),
+    val events: List<AutoPositionEventItem> = emptyList(),
     val externalAiStatus: ExternalAiBrainStatusUi = ExternalAiBrainStatusUi(),
     val hostingMode: String = "SCHEDULED_REST_RECONCILIATION_FREE_TIER",
     val statusMessage: String? = null,

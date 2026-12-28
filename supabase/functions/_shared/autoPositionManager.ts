@@ -25,6 +25,7 @@ import type {
 } from "./exchangeTypes.ts";
 import type { ExternalAiStructuredDecision } from "./externalAiAnalyst/contracts.ts";
 import type { PendingPositionEvent, TrackedPositionRecord } from "./positionTracker.ts";
+import { buildAutoPositionNotificationCopy, normalizeClosedPercent } from "./autoPositionNotifications.ts";
 import {
     calculateFeeAwareBreakEvenPrice,
     calculatePositionProfit,
@@ -531,6 +532,17 @@ export async function executeGuardedManagementAction(params: {
             netBreakEvenPrice: isBe ? slRes.appliedStopLoss : params.record.netBreakEvenPrice,
             trailingStopPrice: !isBe ? slRes.appliedStopLoss : params.record.trailingStopPrice
         };
+        const eventType = isBe ? "BREAK_EVEN_ACTIVATED" : "TRAILING_STOP_UPDATED";
+        const slCopy = isBe
+            ? buildAutoPositionNotificationCopy({
+                eventType: "BREAK_EVEN_ACTIVATED",
+                symbol: params.record.symbol,
+                exchange: params.record.exchange
+            })
+            : {
+                title: `Trailing SL Updated · ${params.record.symbol}`,
+                body: `Verified stop-loss moved to ${slRes.appliedStopLoss} on ${params.record.exchange}.`
+            };
         return {
             allowed: true,
             executed: true,
@@ -540,14 +552,14 @@ export async function executeGuardedManagementAction(params: {
                 userId: params.record.userId,
                 positionKey: params.record.positionKey,
                 dedupKey: `OK_${params.action.idempotencyKey}`,
-                eventType: isBe ? "BREAK_EVEN_ACTIVATED" : "TRAILING_STOP_UPDATED",
+                eventType,
                 severity: "INFO",
                 exchange: params.record.exchange,
                 symbol: params.record.symbol,
-                title: isBe ? `Break-Even Activated · ${params.record.symbol}` : `Trailing SL Updated · ${params.record.symbol}`,
-                body: `Verified stop-loss moved to ${slRes.appliedStopLoss} on ${params.record.exchange}.`,
+                title: slCopy.title,
+                body: slCopy.body,
                 occurredAtMs: params.nowMs,
-                payload: { stopLoss: slRes.appliedStopLoss }
+                payload: { stopLoss: slRes.appliedStopLoss, exchange: params.record.exchange }
             },
             orderId: slRes.orderId,
             filledQty: 0,
@@ -612,6 +624,17 @@ export async function executeGuardedManagementAction(params: {
                     : params.action.actionKind === "PARTIAL_TP2" ? "TP2_COMPLETED"
                         : "TP3_COMPLETED";
 
+    const baseQty = params.record.originalAuthorizedQty > 0
+        ? params.record.originalAuthorizedQty
+        : params.record.confirmedRemainingQty;
+    const closedPct = normalizeClosedPercent(ordRes.filledQty, baseQty);
+    const notifCopy = buildAutoPositionNotificationCopy({
+        eventType,
+        symbol: params.record.symbol,
+        exchange: params.record.exchange,
+        closedPct
+    });
+
     return {
         allowed: true,
         executed: true,
@@ -625,10 +648,16 @@ export async function executeGuardedManagementAction(params: {
             severity: "INFO",
             exchange: params.record.exchange,
             symbol: params.record.symbol,
-            title: `${eventType.replace(/_/g, " ")} · ${params.record.symbol}`,
-            body: `Confirmed ${ordRes.status.toLowerCase()} ${ordRes.filledQty} @ ${ordRes.avgFillPrice ?? "market"} on ${params.record.exchange}.`,
+            title: notifCopy.title,
+            body: notifCopy.body,
             occurredAtMs: params.nowMs,
-            payload: { orderId: ordRes.orderId, filledQty: ordRes.filledQty, avgFillPrice: ordRes.avgFillPrice }
+            payload: {
+                orderId: ordRes.orderId,
+                filledQty: ordRes.filledQty,
+                avgFillPrice: ordRes.avgFillPrice,
+                closedPct,
+                exchange: params.record.exchange
+            }
         },
         orderId: ordRes.orderId,
         filledQty: ordRes.filledQty,

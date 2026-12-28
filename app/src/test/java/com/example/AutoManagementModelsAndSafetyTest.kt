@@ -56,16 +56,81 @@ class AutoManagementModelsAndSafetyTest {
     }
 
     @Test
-    fun all13NotificationEventTypesMapCleanly() {
-        assertEquals(13, AutoManagementEventType.entries.size)
+    fun all14NotificationEventTypesMapCleanly() {
+        assertEquals(14, AutoManagementEventType.entries.size)
         assertTrue(AutoManagementNotificationHelper.isHighSeverity(AutoManagementEventType.EMERGENCY_STOP_ACTIVATED))
         assertTrue(AutoManagementNotificationHelper.isHighSeverity(AutoManagementEventType.EXECUTION_FAILED))
         assertTrue(AutoManagementNotificationHelper.isHighSeverity(AutoManagementEventType.EXCHANGE_DISCONNECTED))
+        assertTrue(AutoManagementNotificationHelper.isHighSeverity(AutoManagementEventType.STOP_LOSS_HIT))
         assertFalse(AutoManagementNotificationHelper.isHighSeverity(AutoManagementEventType.POSITION_DETECTED))
         assertEquals(
             AutoManagementEventType.TP1_COMPLETED,
             AutoManagementEventType.fromRaw("tp1_completed")
         )
+        assertEquals(
+            AutoManagementEventType.STOP_LOSS_HIT,
+            AutoManagementEventType.fromRaw("stop_loss_hit")
+        )
+    }
+
+    @Test
+    fun requiredFiveNotificationsIncludeExactPairExchangeAndPercentOnlyNoUsd() {
+        val (partialTitle, partialBody) = AutoManagementNotificationHelper.formatNotificationCopy(
+            eventType = AutoManagementEventType.PARTIAL_CLOSE_COMPLETED,
+            symbol = "BTCUSDT",
+            exchange = AutoExchangeId.BYBIT,
+            closedPct = 25.0
+        )
+        assertTrue(partialTitle.contains("BTCUSDT"))
+        assertTrue(partialTitle.contains("25% Position Closed"))
+        assertTrue(partialBody.contains("25%"))
+        assertTrue(partialBody.contains("Bybit"))
+        assertFalse(partialTitle.contains("$"))
+        assertFalse(partialBody.contains("$"))
+        assertFalse(partialBody.contains("USD", ignoreCase = true) && !partialBody.contains("BTCUSDT"))
+
+        val (tp1Title, tp1Body) = AutoManagementNotificationHelper.formatNotificationCopy(
+            eventType = AutoManagementEventType.TP1_COMPLETED,
+            symbol = "SOLUSDT",
+            exchange = AutoExchangeId.BINANCE,
+            closedPct = 30.0
+        )
+        assertTrue(tp1Title.contains("SOLUSDT – TP1 Achieved"))
+        assertTrue(tp1Body.contains("Binance"))
+        assertTrue(tp1Body.contains("30%"))
+        assertFalse(tp1Body.contains("$"))
+
+        val (beTitle, beBody) = AutoManagementNotificationHelper.formatNotificationCopy(
+            eventType = AutoManagementEventType.BREAK_EVEN_ACTIVATED,
+            symbol = "ETHUSDT",
+            exchange = AutoExchangeId.BYBIT
+        )
+        assertTrue(beTitle.contains("ETHUSDT – Stop Loss Moved to Entry"))
+        assertTrue(beBody.contains("Bybit"))
+
+        val (slTitle, slBody) = AutoManagementNotificationHelper.formatNotificationCopy(
+            eventType = AutoManagementEventType.STOP_LOSS_HIT,
+            symbol = "BNBUSDT",
+            exchange = AutoExchangeId.BINANCE
+        )
+        assertTrue(slTitle.contains("BNBUSDT – Stop Loss Hit"))
+        assertTrue(slBody.contains("BNBUSDT"))
+        assertTrue(slBody.contains("Binance"))
+
+        val (closeTitle, closeBody) = AutoManagementNotificationHelper.formatNotificationCopy(
+            eventType = AutoManagementEventType.FINAL_POSITION_CLOSED,
+            symbol = "SOLUSDT",
+            exchange = AutoExchangeId.BYBIT
+        )
+        assertTrue(closeTitle.contains("SOLUSDT – Final Position Closed"))
+        assertTrue(closeBody.contains("Bybit"))
+
+        // Different symbols/exchanges produce distinct notification IDs (never collide or mix)
+        val idSol = AutoManagementNotificationHelper.buildNotificationId("CLOSED:1", "SOLUSDT", "BYBIT")
+        val idBtc = AutoManagementNotificationHelper.buildNotificationId("CLOSED:1", "BTCUSDT", "BYBIT")
+        val idSolBin = AutoManagementNotificationHelper.buildNotificationId("CLOSED:1", "SOLUSDT", "BINANCE")
+        assertTrue(idSol != idBtc)
+        assertTrue(idSol != idSolBin)
     }
 
     @Test

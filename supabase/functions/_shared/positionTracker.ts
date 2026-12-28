@@ -11,6 +11,7 @@
  */
 
 import type { ExchangeEnvironment, ExchangeId, ExchangePosition } from "./exchangeTypes.ts";
+import { buildAutoPositionNotificationCopy, normalizeClosedPercent } from "./autoPositionNotifications.ts";
 
 export type PositionManagementEventType =
     | "POSITION_DETECTED"
@@ -22,6 +23,7 @@ export type PositionManagementEventType =
     | "TRAILING_STOP_UPDATED"
     | "PARTIAL_CLOSE_COMPLETED"
     | "FINAL_POSITION_CLOSED"
+    | "STOP_LOSS_HIT"
     | "EXECUTION_FAILED"
     | "EXCHANGE_DISCONNECTED"
     | "AUTOMATION_SUSPENDED"
@@ -117,6 +119,7 @@ export function reconcileExchangePositions(params: {
     existingDedupKeys: Set<string>;
     nowMs: number;
     exchangeReachable: boolean;
+    closedReasonByKey?: Map<string, "STOP_LOSS_HIT" | "CLOSED">;
 }): ReconciliationResult {
     const updatedRecords: TrackedPositionRecord[] = [];
     const emittedEvents: PendingPositionEvent[] = [];
@@ -237,10 +240,38 @@ export function reconcileExchangePositions(params: {
             continue;
         }
 
-        // Reconcile manual size changes (reduction or top-up)
+        // Reconcile manual or exchange-side size changes (confirmed reduction or top-up)
         const qtyDelta = live.quantity - existing.confirmedRemainingQty;
-        if (qtyDelta < -Math.max(existing.confirmedRemainingQty * 0.001, 1e-8)) {
+        const reductionTol = Math.max(existing.confirmedRemainingQty * 0.005, 1e-8);
+        if (qtyDelta < -reductionTol) {
             manualReductionDetectedCount++;
+            const reducedQty = Math.abs(qtyDelta);
+            const baseQty = existing.originalAuthorizedQty > 0
+                ? existing.originalAuthorizedQty
+                : existing.confirmedRemainingQty;
+            const closedPct = normalizeClosedPercent(reducedQty, baseQty);
+            if (closedPct !== null && closedPct < 99.5) {
+                const copy = buildAutoPositionNotificationCopy({
+                    eventType: "PARTIAL_CLOSE_COMPLETED",
+                    symbol: live.symbol,
+                    exchange: live.exchange,
+                    closedPct
+                });
+                const qtyBucket = Number(live.quantity.toPrecision(6));
+                pushEvent({
+                    userId: params.userId,
+                    positionKey: key,
+                    dedupKey: `PARTIAL:${key}:${existing.openedAtMs}:${qtyBucket}`,
+                    eventType: "PARTIAL_CLOSE_COMPLETED",
+                    severity: "INFO",
+                    exchange: live.exchange,
+                    symbol: live.symbol,
+                    title: copy.title,
+                    body: copy.body,
+                    occurredAtMs: params.nowMs,
+                    payload: { closedPct, exchange: live.exchange, side: live.side }
+                });
+            }
         }
         const nextOriginal = live.quantity > existing.originalAuthorizedQty
             ? live.quantity
@@ -264,10 +295,25 @@ export function reconcileExchangePositions(params: {
         });
     }
 
-    // Any previously open position absent from verified exchange snapshot is reconciled as CLOSED
+    // Any previously open position absent from verified exchange snapshot is reconciled as CLOSED or STOP_LOSS_HIT
     for (const existing of scopedExisting) {
         if (liveKeys.has(existing.positionKey) || existing.lifecycleStatus === "CLOSED") continue;
         closedCount++;
+        const explicitReason = params.closedReasonByKey?.get(existing.positionKey);
+        const sl = existing.exchangeStopLoss;
+        const mark = existing.markPrice;
+        const slCrossedByLastPrice = sl !== null && sl > 0 && mark > 0 && (
+            existing.side === "LONG"
+                ? mark <= sl * 1.0015
+                : mark >= sl * 0.9985
+        );
+        const isStopLossHit = explicitReason === "STOP_LOSS_HIT" || (explicitReason === undefined && slCrossedByLastPrice);
+        const eventType: PositionManagementEventType = isStopLossHit ? "STOP_LOSS_HIT" : "FINAL_POSITION_CLOSED";
+        const copy = buildAutoPositionNotificationCopy({
+            eventType,
+            symbol: existing.symbol,
+            exchange: existing.exchange
+        });
         updatedRecords.push({
             ...existing,
             lifecycleStatus: "CLOSED",
@@ -280,15 +326,15 @@ export function reconcileExchangePositions(params: {
         pushEvent({
             userId: params.userId,
             positionKey: existing.positionKey,
-            dedupKey: `CLOSED:${existing.positionKey}:${existing.openedAtMs}`,
-            eventType: "FINAL_POSITION_CLOSED",
-            severity: "INFO",
+            dedupKey: `${isStopLossHit ? "SL_HIT" : "CLOSED"}:${existing.positionKey}:${existing.openedAtMs}`,
+            eventType,
+            severity: isStopLossHit ? "CRITICAL" : "INFO",
             exchange: existing.exchange,
             symbol: existing.symbol,
-            title: `Position Closed · ${existing.symbol} ${existing.side}`,
-            body: `Confirmed flat on ${existing.exchange} (${existing.environment}).`,
+            title: copy.title,
+            body: copy.body,
             occurredAtMs: params.nowMs,
-            payload: { realizedPnlUsd: existing.realizedPnlUsd }
+            payload: { exchange: existing.exchange, side: existing.side, stopLossConfirmed: isStopLossHit }
         });
     }
 

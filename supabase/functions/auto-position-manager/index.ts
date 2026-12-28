@@ -22,6 +22,7 @@ import {
     reconcileExchangePositions,
     type TrackedPositionRecord
 } from "../_shared/positionTracker.ts";
+import { dispatchPendingAutoPositionNotifications } from "../_shared/autoPositionNotifications.ts";
 
 const CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
@@ -265,10 +266,15 @@ async function reconcileForUser(params: {
         totalClosed += recon.closedCount;
 
         for (const rec of recon.updatedRecords) {
-            await admin.from("managed_positions").upsert(trackedToRow(rec), { onConflict: "user_id,position_key" });
+            const { error: posUpsertErr } = await admin
+                .from("managed_positions")
+                .upsert(trackedToRow(rec), { onConflict: "user_id,position_key" });
+            if (posUpsertErr) {
+                errors.push(`DB save failed (${rec.symbol}): ${sanitizeLogMessage(posUpsertErr.message)}`);
+            }
         }
         for (const ev of recon.emittedEvents) {
-            await admin.from("position_management_events").upsert({
+            const { error: evUpsertErr } = await admin.from("position_management_events").upsert({
                 user_id: ev.userId,
                 position_key: ev.positionKey,
                 dedup_key: ev.dedupKey,
@@ -281,6 +287,9 @@ async function reconcileForUser(params: {
                 payload: ev.payload,
                 occurred_at_ms: ev.occurredAtMs
             }, { onConflict: "user_id,dedup_key" });
+            if (evUpsertErr) {
+                errors.push(`Event log failed (${ev.symbol}): ${sanitizeLogMessage(evUpsertErr.message)}`);
+            }
         }
 
         if (!allowExecution || !reachable || settings.emergencyStop || settings.automationPauseLock) continue;
@@ -447,7 +456,20 @@ async function reconcileForUser(params: {
         }
     }
 
-    return { syncedExchanges, totalDetected, totalClosed, totalExecuted, errors };
+    // Dispatch push notifications strictly for confirmed, unsent Auto Position lifecycle events
+    const pushSummary = await dispatchPendingAutoPositionNotifications({ admin, userId }).catch(() => ({
+        sentEvents: 0,
+        skippedReason: "PUSH_DISPATCH_ERROR"
+    }));
+
+    return {
+        syncedExchanges,
+        totalDetected,
+        totalClosed,
+        totalExecuted,
+        notificationsSent: pushSummary.sentEvents,
+        errors
+    };
 }
 
 Deno.serve(async (req) => {
@@ -504,6 +526,11 @@ Deno.serve(async (req) => {
                 admin.from("position_management_events").select("*").eq("user_id", userId).order("occurred_at_ms", { ascending: false }).limit(30)
             ]);
             const manifest = getDefaultExternalAiBrainManifest();
+            const autoTradeKey = (Deno.env.get("AUTO_TRADE_GEMINI_API_KEY") ?? "").trim();
+            const sharedGeminiKey = (Deno.env.get("GEMINI_API_KEY") ?? "").trim();
+            const geminiKeySource = autoTradeKey.length > 0
+                ? "AUTO_TRADE_GEMINI_API_KEY"
+                : (sharedGeminiKey.length > 0 ? "GEMINI_API_KEY" : "NONE");
             return jsonResponse({
                 settings: settingsRow ?? {
                     user_id: userId,
@@ -531,7 +558,9 @@ Deno.serve(async (req) => {
                     integrationVersion: manifest.integrationVersion,
                     importStatus: manifest.importStatus,
                     missingModulesCount: manifest.modules.filter((m) => !m.imported).length,
-                    notes: manifest.notes
+                    notes: manifest.notes,
+                    geminiKeyConfigured: geminiKeySource !== "NONE",
+                    geminiKeySource
                 },
                 hostingMode: "SCHEDULED_REST_RECONCILIATION_FREE_TIER"
             }, 200);

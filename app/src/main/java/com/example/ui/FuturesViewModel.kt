@@ -222,7 +222,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     val verifiedEngineSelection: StateFlow<com.example.engine.VerifiedEngineSelection> = engineManager.selection
     private val orionCloudRepo = com.example.orion.OrionCloudRepository(authRepo)
     private val orionSymbolAnalyzer: suspend (String) -> Result<com.example.orion.OrionDecisionUi> = { sym ->
-        orionCloudRepo.analyzeSymbol(com.example.orion.OrionExchangeId.BINANCE, sym)
+        kotlinx.coroutines.withTimeoutOrNull(22_000L) {
+            orionCloudRepo.analyzeSymbol(com.example.orion.OrionExchangeId.BINANCE, sym)
+        } ?: Result.failure(java.util.concurrent.TimeoutException("ORION Cloud analysis timed out after 22s."))
     }
 
     private val cloudScannerRepo = com.example.data.CloudScannerRepository(
@@ -524,7 +526,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     val remaining = _secondsUntilNextRefresh.value
                     if (remaining <= 1) {
                         _secondsUntilNextRefresh.value = cfg.scanIntervalSeconds
-                        refreshActiveChart(showLoading = false)
+                        if (activeChartJob?.isActive != true) {
+                            refreshActiveChart(showLoading = false)
+                        }
                         if (!_scannerState.value.isScanning && cfg.scannerUniverse != ScannerUniverse.ALL_PERPS) {
                             scanCurrentUniverse()
                         }
@@ -2025,7 +2029,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     // ---- Dual Exchange Full Auto Position Management (Server-Backed, Default OFF) ----
 
-    fun refreshAutoManagement() {
+    private var autoReconcileAttemptedForCredKey: String? = null
+
+    fun refreshAutoManagement(triggerPassiveSyncIfEmpty: Boolean = false) {
         if (!authState.value.isSignedIn) {
             _autoManagementState.update { it.copy(isLoading = false, errorMessage = null) }
             return
@@ -2034,10 +2040,30 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             _autoManagementState.update { it.copy(isLoading = true, errorMessage = null) }
             val result = autoManagementRepo.fetchDashboard()
             result.onSuccess { snapshot ->
+                val prev = _autoManagementState.value
                 _autoManagementState.value = snapshot.copy(
                     isLoading = false,
-                    statusMessage = _autoManagementState.value.statusMessage
+                    isReconciling = prev.isReconciling,
+                    statusMessage = prev.statusMessage
                 )
+                if (snapshot.events.isNotEmpty()) {
+                    com.example.notifications.AutoManagementNotificationHelper.dispatchConfirmedEvents(
+                        context = appContext,
+                        events = snapshot.events
+                    )
+                }
+                if (triggerPassiveSyncIfEmpty && snapshot.positions.isEmpty() && !prev.isReconciling) {
+                    val connectedCred = snapshot.credentials.firstOrNull {
+                        it.connectionStatus.equals("CONNECTED", ignoreCase = true)
+                    }
+                    if (connectedCred != null) {
+                        val credKey = "${connectedCred.exchange.name}:${connectedCred.environment.name}:${connectedCred.apiKeyMasked}"
+                        if (autoReconcileAttemptedForCredKey != credKey) {
+                            autoReconcileAttemptedForCredKey = credKey
+                            reconcileAutoManagementNow(preserveStatusPrefix = null)
+                        }
+                    }
+                }
             }.onFailure { err ->
                 _autoManagementState.update {
                     it.copy(isLoading = false, errorMessage = err.message ?: "Unable to load Auto Management")
@@ -2046,12 +2072,23 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun reconcileAutoManagementNow() {
+    fun reconcileAutoManagementNow(preserveStatusPrefix: String? = null) {
         viewModelScope.launch {
-            _autoManagementState.update { it.copy(isReconciling = true, errorMessage = null, statusMessage = null) }
+            _autoManagementState.update {
+                it.copy(
+                    isReconciling = true,
+                    errorMessage = null,
+                    statusMessage = preserveStatusPrefix ?: it.statusMessage
+                )
+            }
             autoManagementRepo.reconcileNow().onSuccess { msg ->
-                _autoManagementState.update { it.copy(isReconciling = false, statusMessage = msg) }
-                refreshAutoManagement()
+                val combined = if (!preserveStatusPrefix.isNullOrBlank()) {
+                    "$preserveStatusPrefix\n$msg"
+                } else {
+                    msg
+                }
+                _autoManagementState.update { it.copy(isReconciling = false, statusMessage = combined) }
+                refreshAutoManagement(triggerPassiveSyncIfEmpty = false)
             }.onFailure { err ->
                 _autoManagementState.update { it.copy(isReconciling = false, errorMessage = err.message) }
             }
@@ -2117,8 +2154,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 ipWhitelistAck = ipWhitelistAck,
                 migratedFromDevice = migratedFromDevice
             ).onSuccess { msg ->
+                autoReconcileAttemptedForCredKey = null
                 _autoManagementState.update { it.copy(isMutating = false, statusMessage = msg) }
-                refreshAutoManagement()
+                reconcileAutoManagementNow(preserveStatusPrefix = msg)
             }.onFailure { err ->
                 _autoManagementState.update { it.copy(isMutating = false, errorMessage = err.message) }
             }

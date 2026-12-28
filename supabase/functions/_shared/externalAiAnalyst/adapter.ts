@@ -236,16 +236,19 @@ export async function analyzeOpenPositionWithExternalAi(params: {
     }
 
     const cfg = getInstitutionalGeminiConfig(params.config);
+    const denoEnvGet = (k: string): string => ((globalThis as any).Deno?.env?.get?.(k) ?? "").trim();
     const apiKey = params.apiKey !== undefined
         ? params.apiKey
-        : ((globalThis as any).Deno?.env?.get?.("GEMINI_API_KEY") ?? null);
+        : (denoEnvGet("AUTO_TRADE_GEMINI_API_KEY") || denoEnvGet("GEMINI_API_KEY") || null);
 
     if (!cfg.enabled || !apiKey || apiKey.trim().length === 0) {
         return {
             status: "UNAVAILABLE",
             importStatus: manifest.importStatus,
             decision: null,
-            errorDetail: !cfg.enabled ? "GEMINI_ENABLED=false" : "GEMINI_API_KEY missing in server secrets",
+            errorDetail: !cfg.enabled
+                ? "GEMINI_ENABLED=false"
+                : "AUTO_TRADE_GEMINI_API_KEY (or fallback GEMINI_API_KEY) missing in server secrets",
             promptTokens: 0,
             outputTokens: 0,
             modelUsed: null,

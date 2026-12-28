@@ -4,7 +4,9 @@ import com.example.BuildConfig
 import com.example.model.AutoExchangeEnvironment
 import com.example.model.AutoExchangeId
 import com.example.model.AutoManagementDashboardState
+import com.example.model.AutoManagementEventType
 import com.example.model.AutoManagementSettings
+import com.example.model.AutoPositionEventItem
 import com.example.model.ExchangeCredentialMetadata
 import com.example.model.ExternalAiBrainStatusUi
 import com.example.model.ManagedPositionItem
@@ -251,6 +253,7 @@ class AutoManagementRepository(
         val creds = parseCreds(json.optJSONArray("credentials"))
         val positions = parsePositions(json.optJSONArray("positions"))
         val logs = parseAuditLogs(json.optJSONArray("auditLogs"))
+        val events = parseEvents(json.optJSONArray("events"))
         val aiObj = json.optJSONObject("externalAiStatus")
         val aiStatus = ExternalAiBrainStatusUi(
             integrationVersion = aiObj?.optString("integrationVersion").orEmpty().ifBlank { "ext-ai-brain-v1.0.0" },
@@ -263,6 +266,7 @@ class AutoManagementRepository(
             credentials = creds,
             positions = positions,
             auditLogs = logs,
+            events = events,
             externalAiStatus = aiStatus,
             hostingMode = json.optString("hostingMode", "SCHEDULED_REST_RECONCILIATION_FREE_TIER")
         )
@@ -346,6 +350,30 @@ class AutoManagementRepository(
                 filledQty = o.optDouble("filled_qty").takeIf { it.isFinite() && it > 0.0 },
                 avgFillPrice = o.optDouble("avg_fill_price").takeIf { it.isFinite() && it > 0.0 },
                 createdAt = o.optString("created_at", "")
+            )
+        }
+    }
+
+    private fun parseEvents(arr: JSONArray?): List<AutoPositionEventItem> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val evType = AutoManagementEventType.fromRaw(o.optString("event_type")) ?: return@mapNotNull null
+            val symbol = o.optString("symbol").trim().uppercase()
+            if (symbol.isBlank()) return@mapNotNull null
+            val payloadObj = o.optJSONObject("payload")
+            val closedPct = payloadObj?.optDouble("closedPct")?.takeIf { it.isFinite() && it > 0.0 }
+            AutoPositionEventItem(
+                id = o.optString("id", "$i"),
+                positionKey = o.optString("position_key"),
+                dedupKey = o.optString("dedup_key").ifBlank { o.optString("id", "$i") },
+                eventType = evType,
+                exchange = AutoExchangeId.fromRaw(o.optString("exchange")),
+                symbol = symbol,
+                title = o.optString("title"),
+                body = o.optString("body"),
+                closedPct = closedPct,
+                occurredAtMs = o.optLong("occurred_at_ms", 0L)
             )
         }
     }

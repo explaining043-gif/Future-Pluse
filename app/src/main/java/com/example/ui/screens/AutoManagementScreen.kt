@@ -422,6 +422,74 @@ fun AutoManagementScreen(
                     }
                 }
 
+                // Active / Detected Managed Positions (placed right below Master Controls for immediate visibility)
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Managed Positions (${state.positions.size})",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = TextPrimary
+                            )
+                            if (state.isReconciling) {
+                                Text(
+                                    text = "Syncing…",
+                                    style = MonoCaption,
+                                    color = BullEmerald
+                                )
+                            }
+                        }
+                        Text(
+                            text = "TP Split ${state.settings.tp1Pct.toInt()}/${state.settings.tp2Pct.toInt()}/${state.settings.tp3Pct.toInt()}/${state.settings.runnerPct.toInt()}%",
+                            style = MonoCaption,
+                            color = BinanceGold
+                        )
+                    }
+                }
+
+                if (state.positions.isEmpty()) {
+                    item {
+                        V2GlassCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = TextMuted, modifier = Modifier.size(30.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = if (state.isReconciling) "Syncing Exchange Positions…" else "No Exchange Positions Synced",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Auto Management only tracks live open positions returned by your connected Bybit/Binance account (local manual entries in the Trades tab are separate). Tap Sync after opening a trade on the exchange.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(state.positions, key = { it.positionKey }) { pos ->
+                        ManagedPositionCard(
+                            item = pos,
+                            switchEnabled = isSignedIn && !state.isMutating && !state.settings.emergencyStop && pos.lifecycleStatus != "CLOSED",
+                            onToggle = { enabled -> onTogglePosition(pos.positionKey, enabled) }
+                        )
+                    }
+                }
+
                 // Bot Config Credential Selector (reuse existing saved keys with zero re-typing)
                 if (savedBotConfigCredentials.isNotEmpty()) {
                     item {
@@ -580,58 +648,6 @@ fun AutoManagementScreen(
                                 color = TextMuted
                             )
                         }
-                    }
-                }
-
-                // Active / Detected Managed Positions
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Managed Positions (${state.positions.size})",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = TextPrimary
-                        )
-                        Text(
-                            text = "TP Split ${state.settings.tp1Pct.toInt()}/${state.settings.tp2Pct.toInt()}/${state.settings.tp3Pct.toInt()}/${state.settings.runnerPct.toInt()}%",
-                            style = MonoCaption,
-                            color = BinanceGold
-                        )
-                    }
-                }
-
-                if (state.positions.isEmpty()) {
-                    item {
-                        V2GlassCard {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 22.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = TextMuted, modifier = Modifier.size(30.dp))
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text("No Open Positions Synced", color = TextPrimary, fontWeight = FontWeight.Bold)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    "Connect a trade-only Binance or Bybit key, open a manual trade on the exchange, and tap Sync.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    items(state.positions, key = { it.positionKey }) { pos ->
-                        ManagedPositionCard(
-                            item = pos,
-                            switchEnabled = isSignedIn && !state.isMutating && !state.settings.emergencyStop && pos.lifecycleStatus != "CLOSED",
-                            onToggle = { enabled -> onTogglePosition(pos.positionKey, enabled) }
-                        )
                     }
                 }
 

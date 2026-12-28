@@ -50,6 +50,31 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
+
+        // Strictly isolated branch for confirmed Auto Position Tracking events (Binance & Bybit).
+        // Leaves general trading signal notifications and cloud scanner notifications completely untouched.
+        if (message.data["message_category"] == AutoManagementNotificationHelper.FCM_CATEGORY_AUTO_POSITION_EVENT) {
+            val evType = com.example.model.AutoManagementEventType.fromRaw(message.data["event_type"]) ?: return
+            val symbol = message.data["symbol"]?.trim()?.uppercase().orEmpty()
+            if (symbol.isBlank()) return
+            val exchange = com.example.model.AutoExchangeId.fromRaw(message.data["exchange"])
+            val dedupKey = message.data["dedup_key"]?.trim().orEmpty().ifBlank {
+                "${evType.name}:${message.data["position_key"].orEmpty()}:${message.data["occurred_at_ms"].orEmpty()}"
+            }
+            val closedPct = message.data["closed_pct"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            AutoManagementNotificationHelper.postEventNotification(
+                context = applicationContext,
+                eventType = evType,
+                dedupKey = dedupKey,
+                title = message.data["title"].orEmpty(),
+                body = message.data["body"].orEmpty(),
+                symbol = symbol,
+                exchange = exchange,
+                closedPct = closedPct
+            )
+            return
+        }
+
         SignalNotificationHelper.ensureChannels(applicationContext)
         CloudSignalSyncWorker.schedulePeriodicSync(applicationContext)
 

@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -230,6 +232,8 @@ fun ChartAnalysisScreen(
                     border = BorderStroke(1.dp, TerminalHighlightBorder),
                     shape = PillShape,
                     modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(end = 6.dp)
                         .minimumInteractiveComponentSize()
                         .clip(PillShape)
                         .clickable { showPairPicker = true }
@@ -237,23 +241,26 @@ fun ChartAnalysisScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 8.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
                     ) {
                         val (base, quote) = splitPerpSymbol(config.selectedSymbol)
                         CoinLogo(
                             symbol = config.selectedSymbol,
                             size = 24.dp
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "$base/$quote",
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 15.5.sp,
+                                fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = TextPrimary
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         val isSpotFallback = (uiState as? ChartUiState.Success)
                             ?.analysis?.ticker?.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR
                         Surface(
@@ -272,6 +279,8 @@ fun ChartAnalysisScreen(
                                     letterSpacing = 0.6.sp
                                 ),
                                 color = if (isSpotFallback) BinanceGold else TextSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                             )
                         }
@@ -287,7 +296,7 @@ fun ChartAnalysisScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Surface(
                         color = if (config.autoScanEnabled) BullEmerald.copy(alpha = 0.13f) else TerminalSurfaceHigh,
@@ -304,7 +313,7 @@ fun ChartAnalysisScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -313,11 +322,13 @@ fun ChartAnalysisScreen(
                                     .clip(CircleShape)
                                     .background(if (config.autoScanEnabled) BullEmerald else TextMuted)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = if (config.autoScanEnabled) "BOT ${secondsUntilRefresh}s" else "PAUSED",
-                                style = MonoCaption.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                                color = if (config.autoScanEnabled) BullEmerald else TextSecondary
+                                style = MonoCaption.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                                color = if (config.autoScanEnabled) BullEmerald else TextSecondary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -334,7 +345,7 @@ fun ChartAnalysisScreen(
                             color = TerminalSurfaceHigh,
                             border = BorderStroke(1.dp, TerminalBorder),
                             shape = ButtonShape,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.requiredSize(36.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -358,7 +369,8 @@ fun ChartAnalysisScreen(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(38.dp)
+                                .requiredSize(36.dp)
+                                .aspectRatio(1f)
                                 .clip(CircleShape)
                                 .background(TerminalSurfaceHigh)
                         ) {
@@ -459,7 +471,7 @@ fun ChartAnalysisScreen(
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Fetching Binance perpetual candles & MTF indicators...",
+                                    text = "Fetching perpetual candles & MTF engine analysis...",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary
                                 )

@@ -170,7 +170,7 @@ class CloudScannerRepository(
                 )
             }
         }
-        val cycleDeferred = async { runCatching { api.getLatestCycles(apiKey = anonKey, authorization = authHeader).firstOrNull() } }
+        val cycleDeferred = async { runCatching { fetchLatestCycleSafe() } }
         val symbolsDeferred = async { runCatching { api.getScannerSymbols(apiKey = anonKey, authorization = authHeader) } }
         val healthDeferred = async { runCatching { fetchHealthSummaryInternal() } }
 
@@ -222,8 +222,8 @@ class CloudScannerRepository(
         // 1. Flush any offline queued DELIVERED / ACKNOWLEDGED acks first
         val flushedCount = flushPendingOutboxAcksInternal(deviceId, effectiveAuthHeader)
 
-        // 2. Paginate keyset cursor forward until caught up completely
-        val previousCursor = prefsStore.getCloudSyncCursor()
+        // 2. Paginate engine-scoped keyset cursor forward until caught up completely
+        val previousCursor = prefsStore.getCloudSyncCursorForEngine(targetEngine)
         val existingIds = cachedBefore.map { it.signalId }.toHashSet()
         var cursorCreatedAt = previousCursor?.lastCreatedAt
         var cursorSignalId = previousCursor?.lastSignalId
@@ -263,14 +263,17 @@ class CloudScannerRepository(
                 val tail = page.last()
                 cursorCreatedAt = tail.createdAt
                 cursorSignalId = tail.signalId
-                prefsStore.saveCloudSyncCursor(CloudSyncCursor(tail.createdAt, tail.signalId))
+                prefsStore.saveCloudSyncCursorForEngine(targetEngine, CloudSyncCursor(tail.createdAt, tail.signalId))
 
                 if (page.size < pageSize) break
             }
         }
 
-        // Fallback if RPC wasn't migrated yet on remote server (graceful HTTP 404 degradation or skipped if unavailable)
-        if (isCursorRpcUnavailable || lastError?.contains("HTTP 404") == true || (!usedCursorRpc && fetchedAllNew.isEmpty())) {
+        // Fallback if RPC wasn't migrated yet, failed, or ORION cache/sync is empty behind an older cursor
+        val orionCacheEmpty = targetEngine == "ORION" &&
+            cachedBefore.filterForEngine("ORION").isEmpty() &&
+            fetchedAllNew.isEmpty()
+        if (isCursorRpcUnavailable || lastError?.contains("HTTP 404") == true || (!usedCursorRpc && fetchedAllNew.isEmpty()) || orionCacheEmpty) {
             val fallbackRes = runCatching {
                 api.getTradingSignals(
                     apiKey = anonKey,
@@ -281,7 +284,7 @@ class CloudScannerRepository(
             }
             if (fallbackRes.isSuccess) {
                 lastError = null
-                val fetched = fallbackRes.getOrThrow()
+                val fetched = fallbackRes.getOrThrow().filterForEngine(targetEngine)
                 if (fetched.isNotEmpty()) {
                     fetchedAllNew.clear()
                     fetchedAllNew.addAll(fetched.sortedBy { it.createdAt })
@@ -467,8 +470,20 @@ class CloudScannerRepository(
         }.getOrNull()
     }
 
+    private suspend fun fetchLatestCycleSafe(): CloudScannerCycleDto? {
+        return runCatching {
+            api.getLatestCycles(apiKey = anonKey, authorization = authHeader).firstOrNull()
+        }.recoverCatching { ex ->
+            if (ex is HttpException && ex.code() == 400) {
+                api.getLatestCyclesLegacy(apiKey = anonKey, authorization = authHeader).firstOrNull()
+            } else {
+                throw ex
+            }
+        }.getOrNull()
+    }
+
     private suspend fun fetchFallbackHealthSummary(): CloudScannerHealthSummaryDto? {
-        val latestCycle = api.getLatestCycles(apiKey = anonKey, authorization = authHeader).firstOrNull()
+        val latestCycle = fetchLatestCycleSafe()
         val totalCount = latestCycle?.totalSymbols.takeIf { (it ?: 0) > 0 }
             ?: prefsStore.getCloudHealthCacheSnapshot()?.activeSymbolCount.takeIf { (it ?: 0) > 0 }
             ?: 775
@@ -494,9 +509,7 @@ class CloudScannerRepository(
 
     suspend fun fetchLatestCycle(): CloudScannerCycleDto? {
         if (currentConfigurationError() != null) return null
-        return runCatching {
-            api.getLatestCycles(apiKey = anonKey, authorization = authHeader).firstOrNull()
-        }.getOrNull()
+        return runCatching { fetchLatestCycleSafe() }.getOrNull()
     }
 
     suspend fun fetchScannerSymbols(): List<CloudScannerSymbolDto> {

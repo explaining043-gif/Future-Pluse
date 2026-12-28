@@ -14,6 +14,7 @@ import {
     runOrionHistoricalBacktest
 } from "../_shared/orion/orionTradingEngine.ts";
 import {
+    generateOrionAiBriefing,
     resolveOrionGeminiConfig,
     runOrionGeminiValidation
 } from "../_shared/orion/orionGeminiAnalyst.ts";
@@ -481,7 +482,38 @@ Deno.serve(async (req) => {
                 decision: {
                     ...decision,
                     selection_revision: userSelectionRevision
-                }
+                },
+                gemini_ai_configured: geminiCfg.configured
+            }, 200);
+        }
+
+        // 2b. Dedicated ORION Server-Side Gemini AI Briefing (works for ALL setups incl. NEUTRAL/WAIT; zero App Check needed)
+        if (action === "ai_briefing") {
+            const exchangeRaw = String(body.exchange ?? "BINANCE").toUpperCase();
+            const exchange: OrionExchange = exchangeRaw === "BYBIT" ? "BYBIT" : "BINANCE";
+            const symbol = String(body.symbol ?? "BTCUSDT").trim().toUpperCase();
+            if (!/^[A-Z0-9]{4,24}$/.test(symbol) || !symbol.endsWith("USDT")) {
+                return jsonResponse({ error: "Valid USDT perpetual symbol required" }, 400);
+            }
+
+            const bundle = await fetchOrionMtfBundle(exchange, symbol);
+            const decision = evaluateOrionDecision({
+                bundle,
+                userId,
+                isShadowMode: true,
+                aiVisionBudgetRemaining: false
+            });
+            const geminiCfg = resolveOrionGeminiConfig();
+            const briefing = await generateOrionAiBriefing({ decision });
+
+            return jsonResponse({
+                engine_id: ORION_ENGINE_ID,
+                engine_version: ORION_ENGINE_VERSION,
+                gemini_ai_configured: geminiCfg.configured,
+                gemini_key_source: geminiCfg.keySource,
+                gemini_model: geminiCfg.model,
+                decision,
+                briefing
             }, 200);
         }
 

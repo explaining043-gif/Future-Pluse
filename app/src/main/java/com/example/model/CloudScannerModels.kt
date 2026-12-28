@@ -17,6 +17,7 @@ data class CloudScannerCycleDto(
     @Json(name = "pending_batches") val pendingBatches: Int = 0,
     @Json(name = "trigger_source") val triggerSource: String? = null,
     @Json(name = "engine_version") val engineVersion: String? = null,
+    @Json(name = "active_engines") val activeEngines: List<String>? = null,
     @Json(name = "error_summary") val errorSummary: String? = null,
     @Json(name = "status") val status: String
 )

@@ -140,6 +140,7 @@ fun ScannerScreen(
     isCloudScannerLoading: Boolean = false,
     cloudScannerError: String? = null,
     onRefreshCloudScanner: () -> Unit = {},
+    activeEngineId: String = "ATLAS",
     modifier: Modifier = Modifier
 ) {
     var showAddPairSheet by remember { mutableStateOf(false) }
@@ -283,8 +284,16 @@ fun ScannerScreen(
                         V2LiveDot(color = cloudStatusColor, active = cloudStatusText != "FAILED" && cloudStatusText != "OFFLINE")
                         val cloudDone = cloudHealthSummary?.completedSymbols ?: latestCloudCycle?.completedSymbols ?: 0
                         val cloudTotal = cloudHealthSummary?.totalSymbols ?: latestCloudCycle?.totalSymbols ?: cloudSymbols.size
+                        val isOrionMode = activeEngineId.equals("ORION", ignoreCase = true)
+                        val cycleRanOrion = latestCloudCycle?.activeEngines?.any { it.equals("ORION", ignoreCase = true) } == true ||
+                            latestCloudCycle?.engineVersion?.contains("orion", ignoreCase = true) == true
+                        val cycleEngineLabel = when {
+                            isOrionMode && latestCloudCycle != null && !cycleRanOrion -> "ORION PENDING"
+                            isOrionMode -> "ORION Cloud"
+                            else -> "Cloud 15m Engine"
+                        }
                         Text(
-                            text = "Cloud 15m Engine: $cloudStatusText • $cloudDone/$cloudTotal pairs",
+                            text = "$cycleEngineLabel: $cloudStatusText • $cloudDone/$cloudTotal pairs",
                             style = MonoCaption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                             color = TextPrimary,
                             maxLines = 1,
@@ -559,6 +568,7 @@ fun ScannerScreen(
                             healthSummary = cloudHealthSummary,
                             isLoading = isCloudScannerLoading,
                             errorMessage = cloudScannerError,
+                            activeEngineId = activeEngineId,
                             onRefresh = onRefreshCloudScanner,
                             onOpenChart = onOpenChart
                         )
@@ -961,9 +971,13 @@ private fun CloudScannerOverviewCard(
     healthSummary: CloudScannerHealthSummaryDto?,
     isLoading: Boolean,
     errorMessage: String?,
+    activeEngineId: String = "ATLAS",
     onRefresh: () -> Unit,
     onOpenChart: (String) -> Unit
 ) {
+    val isOrionMode = activeEngineId.equals("ORION", ignoreCase = true)
+    val cycleRanOrion = latestCycle?.activeEngines?.any { it.equals("ORION", ignoreCase = true) } == true ||
+        latestCycle?.engineVersion?.contains("orion", ignoreCase = true) == true
     var showAllSignals by remember { mutableStateOf(false) }
     val hasConfigBlock = errorMessage?.contains("SUPABASE_ANON_KEY", ignoreCase = true) == true ||
         errorMessage?.contains("not configured", ignoreCase = true) == true
@@ -1040,7 +1054,10 @@ private fun CloudScannerOverviewCard(
                         val failedSyms = healthSummary?.failedSymbols ?: latestCycle?.failedSymbols ?: 0
                         val summary = when {
                             errorMessage != null -> errorMessage
+                            isOrionMode && latestCycle != null && !cycleRanOrion ->
+                                "Latest cycle (${latestCycle.engineVersion ?: "ATLAS"}) did not include ORION. Tap Refresh to trigger an ORION cloud scan."
                             healthSummary != null || latestCycle != null -> buildString {
+                                if (isOrionMode) append("ORION • ")
                                 append("$completedSyms/$totalSyms perps")
                                 if (universeCount > 0 && universeCount != totalSyms) {
                                     append(" (universe $universeCount)")
@@ -1054,8 +1071,12 @@ private fun CloudScannerOverviewCard(
                         Text(
                             text = summary,
                             style = MonoCaption.copy(fontSize = 11.sp),
-                            color = if (errorMessage != null) BearCrimson else TextSecondary,
-                            maxLines = if (errorMessage != null) 4 else 2,
+                            color = when {
+                                errorMessage != null -> BearCrimson
+                                isOrionMode && latestCycle != null && !cycleRanOrion -> BinanceGold
+                                else -> TextSecondary
+                            },
+                            maxLines = if (errorMessage != null || (isOrionMode && !cycleRanOrion)) 4 else 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

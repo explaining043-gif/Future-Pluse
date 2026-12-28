@@ -14,8 +14,16 @@ import retrofit2.http.POST
 import retrofit2.http.Query
 
 interface SupabaseScannerApi {
-    @GET("rest/v1/scanner_cycles?select=cycle_id,started_at,completed_at,heartbeat_at,total_symbols,universe_count,completed_symbols,failed_symbols,total_batches,completed_batches,failed_batches,pending_batches,trigger_source,engine_version,error_summary,status")
+    @GET("rest/v1/scanner_cycles?select=cycle_id,started_at,completed_at,heartbeat_at,total_symbols,universe_count,completed_symbols,failed_symbols,total_batches,completed_batches,failed_batches,pending_batches,trigger_source,engine_version,active_engines,error_summary,status")
     suspend fun getLatestCycles(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") authorization: String? = null,
+        @Query("order") order: String = "started_at.desc",
+        @Query("limit") limit: Int = 1
+    ): List<CloudScannerCycleDto>
+
+    @GET("rest/v1/scanner_cycles?select=cycle_id,started_at,completed_at,heartbeat_at,total_symbols,universe_count,completed_symbols,failed_symbols,total_batches,completed_batches,failed_batches,pending_batches,trigger_source,engine_version,error_summary,status")
+    suspend fun getLatestCyclesLegacy(
         @Header("apikey") apiKey: String,
         @Header("Authorization") authorization: String? = null,
         @Query("order") order: String = "started_at.desc",

@@ -387,9 +387,16 @@ class GeminiInstitutionalAiClient(context: Context) {
         val revDir = adaptive?.lifecycleReport?.reversalDirection?.name ?: "NONE"
         val mtfSummaryText = adaptive?.mtfAssessment?.mode?.label ?: (ha?.mtfStatuses?.let { "${it.size} TF evaluated" } ?: "MIXED")
 
+        val isOrion = analysis.engineId.equals("ORION", ignoreCase = true)
+        val fallbackModelId = if (isOrion) "orion-quantitative-fallback" else "futurespulse-adaptive-fallback"
+        val fallbackEngineNote = if (isOrion) {
+            "Quantitative verdict verified via ORION Cloud Engine while ORION Gemini AI is unavailable."
+        } else {
+            "Quantitative verdict verified via FuturesPulse Adaptive Trend Intelligence Engine while Cloud Gemini AI is unavailable."
+        }
         val summary = CloudInstitutionalAiSummaryDto(
             symbol = analysis.symbol,
-            aiExecutionStatus = "LOCAL_FALLBACK_ACTIVE",
+            aiExecutionStatus = if (isOrion) "ORION_QUANT_FALLBACK" else "LOCAL_FALLBACK_ACTIVE",
             quantitativeStatus = "${ha?.decision?.name ?: analysis.direction.name} (${ha?.confluenceScore ?: analysis.confluenceScore}%)",
             aiDisplayStatus = displayStatus,
             finalDecision = decision,
@@ -427,23 +434,26 @@ class GeminiInstitutionalAiClient(context: Context) {
                 ?: "Counter-trend liquidity sweeps or chop may invalidate marginal setups.",
             reasoning = ha?.adaptiveReport?.summary?.takeIf { it.isNotBlank() }
                 ?: ha?.waitCondition?.let { "Setup waiting on confirmation: $it." }
-                ?: "Quantitative verdict verified via FuturesPulse Adaptive Trend Intelligence Engine while Cloud Gemini AI is unavailable.",
-            reasonCodes = mutableListOf("LOCAL_FALLBACK_ACTIVE", "ADAPTIVE_ENGINE_VERIFIED"),
-            modelUsed = "futurespulse-adaptive-fallback",
-            promptVersion = "local-fallback-v1.2-historical",
+                ?: fallbackEngineNote,
+            reasonCodes = mutableListOf(
+                if (isOrion) "ORION_QUANT_FALLBACK" else "LOCAL_FALLBACK_ACTIVE",
+                if (isOrion) "ORION_ENGINE_VERIFIED" else "ADAPTIVE_ENGINE_VERIFIED"
+            ),
+            modelUsed = fallbackModelId,
+            promptVersion = if (isOrion) "orion-fallback-v1" else "local-fallback-v1.2-historical",
             cacheHit = false,
             analyzedAtMs = nowMs
         )
 
         val elliottInsight = ElliottWaveAiInsight(
             preferredCountId = analysis.elliottWave?.primaryCount?.id,
-            marketContextAlignment = "Local adaptive wave structure reflects deterministic MTF trend state.",
+            marketContextAlignment = if (isOrion) "ORION MTF wave structure reflects deterministic cloud state." else "Local adaptive wave structure reflects deterministic MTF trend state.",
             alternativeCountRisk = "Alternative count remains secondary until structural invalidation breaks.",
             invalidationRiskNote = "Strict risk adherence enforced via deterministic closed-candle stops.",
             confirmationTrigger = ha?.waitCondition ?: "Closed-candle confirmation on entry timeframe.",
-            uncertaintyExplanation = "Cloud Gemini AI unavailable ($errorDetail); deterministic engine active.",
+            uncertaintyExplanation = "${if (isOrion) "ORION" else "Cloud"} Gemini AI unavailable ($errorDetail); deterministic engine active.",
             confidenceAdjustmentNote = "Confluence reflects quantitative MTF & structure scoring only.",
-            modelUsed = "futurespulse-adaptive-fallback",
+            modelUsed = fallbackModelId,
             generatedAtMillis = nowMs,
             fromCache = false,
             isFallback = true
@@ -455,7 +465,7 @@ class GeminiInstitutionalAiClient(context: Context) {
             candleTimeMillis = analysis.confirmedClosedCandleTimeMillis,
             summary = summary,
             elliottInsight = elliottInsight,
-            modelUsed = "futurespulse-adaptive-fallback",
+            modelUsed = fallbackModelId,
             generatedAtMillis = nowMs,
             entryPrice = if (isConfirmedSetup) (plan?.entryPrice ?: stdPlan?.entryPrice) else null,
             entryZoneLow = if (isConfirmedSetup) plan?.entryZoneLow else null,

@@ -1,8 +1,14 @@
 package com.example.orion
 
 import com.example.BuildConfig
+import com.example.analysis.LiveGeminiAiBriefing
 import com.example.data.FcmTokenRepository
 import com.example.data.SupabaseAuthRepository
+import com.example.model.ChartAnalysis
+import com.example.model.CloudInstitutionalAiSummaryDto
+import com.example.model.CloudInstitutionalMtfAssessmentDto
+import com.example.model.CloudInstitutionalScenarioDto
+import com.example.model.ElliottWaveAiInsight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -95,6 +101,142 @@ class OrionCloudRepository(
                 }
             }
         }
+
+    suspend fun requestAiBriefing(
+        exchange: OrionExchangeId,
+        analysis: ChartAnalysis
+    ): Result<LiveGeminiAiBriefing> = withContext(Dispatchers.IO) {
+        val url = functionUrl() ?: return@withContext Result.failure(IllegalStateException("Supabase URL not configured."))
+        val builder = authorizedBuilder(url).getOrElse { return@withContext Result.failure(it) }
+        val payload = JSONObject()
+            .put("action", "ai_briefing")
+            .put("exchange", exchange.name)
+            .put("symbol", analysis.symbol.trim().uppercase())
+            .toString()
+        runCatching {
+            client.newCall(builder.post(payload.toRequestBody(jsonMedia)).build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val err = runCatching { JSONObject(raw).optString("error") }.getOrNull().orEmpty()
+                    if (resp.code == 400 && err.contains("Unknown action", ignoreCase = true)) {
+                        throw IllegalStateException("Updated 'orion-engine' (ai_briefing) is not deployed yet. Push latest changes to deploy Edge Functions.")
+                    }
+                    throw IllegalStateException(formatError(resp.code, err, "running ORION AI analysis"))
+                }
+                val root = JSONObject(raw)
+                val b = root.getJSONObject("briefing")
+                val dObj = root.optJSONObject("decision")
+                val mtf = b.optJSONObject("mtf_assessment")
+                val prim = b.optJSONObject("primary_scenario")
+                val alt = b.optJSONObject("alternative_scenario")
+                val errDetail = b.optString("error_detail").takeIf { it.isNotBlank() && it != "null" }
+                val modelUsed = b.optString("model_used", "orion-gemini")
+                val geminiOk = errDetail == null && !modelUsed.contains("fallback", ignoreCase = true)
+                val nowMs = System.currentTimeMillis()
+                val rawStatus = dObj?.optString("status") ?: "WAIT"
+                val confirmedPlan = if (rawStatus.equals("CONFIRMED", ignoreCase = true)) analysis.tradePlan else null
+                val isConfirmed = confirmedPlan != null
+                val entryStatusLabel = when (rawStatus.uppercase()) {
+                    "CONFIRMED" -> "SIGNAL CONFIRMED"
+                    "REJECTED" -> "SIGNAL INVALIDATED"
+                    "DATA_PENDING" -> "DATA UNAVAILABLE"
+                    "MONITORING", "EARLY_SETUP" -> "WAITING FOR ENTRY"
+                    else -> "SIGNAL NOT CONFIRMED"
+                }
+                val tpArr = dObj?.optJSONArray("take_profit_levels")
+                val tp1 = if (confirmedPlan != null) tpArr?.optDouble(0)?.takeIf { it.isFinite() && it > 0.0 } ?: confirmedPlan.takeProfit1 else null
+                val tp2 = if (confirmedPlan != null) tpArr?.optDouble(1)?.takeIf { it.isFinite() && it > 0.0 } ?: confirmedPlan.takeProfit2 else null
+                val tp3 = if (confirmedPlan != null) tpArr?.optDouble(2)?.takeIf { it.isFinite() && it > 0.0 } ?: confirmedPlan.takeProfit3 else null
+                val entryPrice = if (confirmedPlan != null) dObj?.optDouble("entry_price")?.takeIf { it.isFinite() && it > 0.0 } ?: confirmedPlan.entryPrice else null
+                val stopLoss = if (confirmedPlan != null) dObj?.optDouble("stop_loss")?.takeIf { it.isFinite() && it > 0.0 } ?: confirmedPlan.stopLoss else null
+                val netRr = if (confirmedPlan != null) dObj?.optDouble("net_risk_reward")?.takeIf { it.isFinite() && it > 0.0 } ?: confirmedPlan.netRiskRewardTp1 else null
+
+                val summary = CloudInstitutionalAiSummaryDto(
+                    symbol = analysis.symbol,
+                    aiExecutionStatus = if (geminiOk) "ORION_GEMINI_COMPLETED" else "ORION_QUANT_FALLBACK",
+                    quantitativeStatus = "${dObj?.optString("direction", "NEUTRAL")} (${dObj?.optInt("confidence_score", analysis.confidencePct)}%)",
+                    aiDisplayStatus = entryStatusLabel,
+                    finalDecision = b.optString("final_decision", "WAIT"),
+                    geminiDecision = b.optString("final_decision", "WAIT"),
+                    marketBias = b.optString("market_bias", analysis.direction.label),
+                    trendMaturity = b.optString("trend_maturity", "DEVELOPING"),
+                    marketRegime = dObj?.optString("market_regime", analysis.marketRegime) ?: analysis.marketRegime,
+                    mtfAlignment = "ORION 4-TF (1D · 4H · 1H · 15m)",
+                    mtfAssessment = CloudInstitutionalMtfAssessmentDto(
+                        daily = mtf?.optString("daily"),
+                        fourHour = mtf?.optString("four_hour"),
+                        oneHour = mtf?.optString("one_hour"),
+                        fifteenMinute = mtf?.optString("fifteen_minute")
+                    ),
+                    entryTiming = b.optString("entry_timing", "UNCONFIRMED"),
+                    entryQuality = b.optString("entry_quality", "MEDIUM"),
+                    preferredAction = b.optString("preferred_action", "WAIT_FOR_CONFIRMATION"),
+                    reversalRisk = b.optString("reversal_risk", "LOW"),
+                    reversalDirection = b.optString("reversal_direction", "NONE"),
+                    trendExhaustionDetected = b.optBoolean("trend_exhaustion_detected", false),
+                    bullishScenario = b.optString("bullish_scenario"),
+                    bearishScenario = b.optString("bearish_scenario"),
+                    primaryScenario = CloudInstitutionalScenarioDto(
+                        direction = prim?.optString("direction"),
+                        confirmation = prim?.optString("confirmation"),
+                        invalidation = prim?.optString("invalidation")
+                    ),
+                    alternativeScenario = CloudInstitutionalScenarioDto(
+                        direction = alt?.optString("direction"),
+                        confirmation = alt?.optString("confirmation"),
+                        invalidation = alt?.optString("invalidation")
+                    ),
+                    counterArgument = b.optString("counter_argument"),
+                    reasoning = b.optString("reasoning"),
+                    reasonCodes = listOf(
+                        if (geminiOk) "ORION_SERVER_GEMINI_OK" else "ORION_SERVER_FALLBACK",
+                        "NO_APP_CHECK_REQUIRED"
+                    ),
+                    modelUsed = modelUsed,
+                    promptVersion = "orion-ai-v1",
+                    cacheHit = false,
+                    analyzedAtMs = nowMs
+                )
+
+                val elliottInsight = ElliottWaveAiInsight(
+                    preferredCountId = analysis.elliottWave?.primaryCount?.id,
+                    marketContextAlignment = "ORION 4-TF wave alignment via server-side Gemini AI.",
+                    alternativeCountRisk = "Alternative count monitored until structural invalidation.",
+                    invalidationRiskNote = b.optString("counter_argument"),
+                    confirmationTrigger = prim?.optString("confirmation").orEmpty().ifBlank { "Closed 15m confirmation." },
+                    uncertaintyExplanation = errDetail ?: "Validated via ORION Server Gemini AI.",
+                    confidenceAdjustmentNote = "ORION RiskFirewall remains authoritative.",
+                    modelUsed = modelUsed,
+                    generatedAtMillis = nowMs,
+                    fromCache = false,
+                    isFallback = !geminiOk
+                )
+
+                LiveGeminiAiBriefing(
+                    symbol = analysis.symbol,
+                    timeframe = analysis.timeframe,
+                    candleTimeMillis = analysis.confirmedClosedCandleTimeMillis,
+                    summary = summary,
+                    elliottInsight = elliottInsight,
+                    modelUsed = modelUsed,
+                    generatedAtMillis = nowMs,
+                    entryPrice = entryPrice,
+                    entryZoneLow = null,
+                    entryZoneHigh = null,
+                    stopLoss = stopLoss,
+                    tp1 = tp1,
+                    netRrTp1 = netRr,
+                    invalidationCondition = prim?.optString("invalidation"),
+                    tp2 = tp2,
+                    tp3 = tp3,
+                    isSignalConfirmed = isConfirmed,
+                    completionStatusBadge = if (geminiOk) "ORION AI COMPLETED" else "ORION QUANT COMPLETED",
+                    entryStatusLabel = entryStatusLabel,
+                    aiErrorDetail = errDetail
+                )
+            }
+        }
+    }
 
     suspend fun runBacktest(exchange: OrionExchangeId, symbol: String): Result<OrionBacktestRunUi> =
         withContext(Dispatchers.IO) {

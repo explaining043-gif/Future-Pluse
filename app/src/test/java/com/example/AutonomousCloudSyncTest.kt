@@ -99,6 +99,9 @@ class AutonomousCloudSyncTest {
         override suspend fun getLatestCycles(apiKey: String, authorization: String?, order: String, limit: Int) =
             listOfNotNull(latestCycle)
 
+        override suspend fun getLatestCyclesLegacy(apiKey: String, authorization: String?, order: String, limit: Int) =
+            getLatestCycles(apiKey, authorization, order, limit)
+
         override suspend fun getScannerSymbols(apiKey: String, authorization: String?, order: String, limit: Int) =
             emptyList<CloudScannerSymbolDto>()
 

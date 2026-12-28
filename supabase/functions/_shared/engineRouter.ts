@@ -232,7 +232,7 @@ export async function resolveActiveEngineGroups(supabase: any): Promise<ActiveEn
     };
 
     try {
-        const [prefsRes, tokensRes] = await Promise.all([
+        let [prefsRes, tokensRes] = await Promise.all([
             supabase
                 .from("user_engine_preferences")
                 .select("user_id, active_engine, engine_version, engine_config_version, selection_revision, orion_production_approved"),
@@ -241,6 +241,13 @@ export async function resolveActiveEngineGroups(supabase: any): Promise<ActiveEn
                 .select("user_id, notifications_enabled")
                 .eq("notifications_enabled", true)
         ]);
+
+        // Backwards compatibility if migration 20261229000000 columns are missing on remote DB
+        if (prefsRes.error && /column .* does not exist/i.test(prefsRes.error.message)) {
+            prefsRes = await supabase
+                .from("user_engine_preferences")
+                .select("user_id, active_engine, orion_production_approved");
+        }
 
         if (prefsRes.error) {
             return {
@@ -445,12 +452,29 @@ export function buildSharedOrionBundleFromBinanceCandles(params: {
     fundingRate: number | null;
     nowMs: number;
     exchange?: OrionExchange;
+    /** When true (default for cloud scanning), drops trailing unclosed candles so ORION evaluates the latest verified closed bar. */
+    closedCandlesOnly?: boolean;
 }): OrionMtfBundle | null {
     if (!params.candles15m.length || !params.candles1h.length || !params.candles4h.length || !params.candles1d.length) {
         return null;
     }
     const exchange: OrionExchange = params.exchange ?? "BINANCE";
-    const lastPrice = params.candles15m[params.candles15m.length - 1]?.close ?? 0;
+    const closedOnly = params.closedCandlesOnly ?? true;
+    const stripForming = (candles: Candle[], durationMs: number): Candle[] => {
+        if (!closedOnly || candles.length <= 1) return candles;
+        const closed = candles.filter((c) => {
+            const closeTime = c.closeTime > c.openTime ? c.closeTime : c.openTime + durationMs - 1;
+            return params.nowMs >= closeTime;
+        });
+        return closed.length > 0 ? closed : candles;
+    };
+
+    const c15m = stripForming(params.candles15m, 15 * 60 * 1000);
+    const c1h = stripForming(params.candles1h, 60 * 60 * 1000);
+    const c4h = stripForming(params.candles4h, 4 * 60 * 60 * 1000);
+    const c1d = stripForming(params.candles1d, 24 * 60 * 60 * 1000);
+
+    const lastPrice = params.candles15m[params.candles15m.length - 1]?.close ?? c15m[c15m.length - 1]?.close ?? 0;
     if (!Number.isFinite(lastPrice) || lastPrice <= 0) return null;
 
     const precision = lastPrice >= 100 ? 2 : lastPrice >= 10 ? 3 : lastPrice >= 1 ? 4 : 5;
@@ -476,7 +500,7 @@ export function buildSharedOrionBundleFromBinanceCandles(params: {
                 exchange,
                 symbol: params.symbol,
                 timeframe: "1D",
-                rawCandles: params.candles1d,
+                rawCandles: c1d,
                 sourceIsPerpetual: true,
                 nowMs: params.nowMs
             }),
@@ -484,7 +508,7 @@ export function buildSharedOrionBundleFromBinanceCandles(params: {
                 exchange,
                 symbol: params.symbol,
                 timeframe: "4H",
-                rawCandles: params.candles4h,
+                rawCandles: c4h,
                 sourceIsPerpetual: true,
                 nowMs: params.nowMs
             }),
@@ -492,7 +516,7 @@ export function buildSharedOrionBundleFromBinanceCandles(params: {
                 exchange,
                 symbol: params.symbol,
                 timeframe: "1H",
-                rawCandles: params.candles1h,
+                rawCandles: c1h,
                 sourceIsPerpetual: true,
                 nowMs: params.nowMs
             }),
@@ -500,7 +524,7 @@ export function buildSharedOrionBundleFromBinanceCandles(params: {
                 exchange,
                 symbol: params.symbol,
                 timeframe: "15m",
-                rawCandles: params.candles15m,
+                rawCandles: c15m,
                 sourceIsPerpetual: true,
                 nowMs: params.nowMs
             })

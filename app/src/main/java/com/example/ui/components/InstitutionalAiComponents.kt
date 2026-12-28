@@ -900,8 +900,13 @@ fun LiveGeminiAiAnalystCard(
                                         .padding(top = 1.dp)
                                         .size(16.dp)
                                 )
+                                val isOrionBriefing = activeBriefing.modelUsed.startsWith("orion", ignoreCase = true)
                                 Text(
-                                    text = "Cloud Gemini AI unavailable — showing Quantitative fallback ($errMsg)",
+                                    text = if (isOrionBriefing) {
+                                        "ORION AI unavailable — showing ORION quantitative fallback ($errMsg)"
+                                    } else {
+                                        "Cloud Gemini AI unavailable — showing Quantitative fallback ($errMsg)"
+                                    },
                                     style = MonoCaption.copy(fontSize = 10.5.sp, lineHeight = 14.5.sp),
                                     color = OrangeEma,
                                     maxLines = 5,
@@ -1060,7 +1065,15 @@ fun LiveGeminiAiAnalystCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Re-run Gemini AI Analysis", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (activeBriefing.modelUsed.startsWith("orion", ignoreCase = true)) {
+                                "Re-run ORION AI Analysis"
+                            } else {
+                                "Re-run Gemini AI Analysis"
+                            },
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
 

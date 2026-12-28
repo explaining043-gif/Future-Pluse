@@ -721,7 +721,8 @@ fun FuturesPulseApp(
                             cloudHealthSummary = cloudHealthSummary,
                             isCloudScannerLoading = isCloudScannerLoading,
                             cloudScannerError = cloudScannerError,
-                            onRefreshCloudScanner = viewModel::refreshCloudScanner
+                            onRefreshCloudScanner = viewModel::refreshCloudScanner,
+                            activeEngineId = verifiedEngine.activeEngineId.name
                         )
 
                         BotDestination.ALERTS -> AlertsScreen(

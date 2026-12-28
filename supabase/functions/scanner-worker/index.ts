@@ -698,6 +698,10 @@ Deno.serve(async (req) => {
         const symbolUpdates: any[] = [];
         const analyzedBatch: Array<{ symbol: string; analysis: CloudAnalysisResult; reusedHtfCount: number; candles15m: MonitoringCandleBar[] }> = [];
         const orionSignalRows: Array<Record<string, unknown>> = [];
+        let orionEvaluatedCount = 0;
+        let orionConfirmedCount = 0;
+        let orionDataPendingCount = 0;
+        let orionErrorCount = 0;
 
         // 3. Evaluate deterministic 4-TF quantitative pipeline in bounded concurrency pairs of 2
         for (let i = 0; i < symbols.length; i += 2) {
@@ -754,35 +758,50 @@ Deno.serve(async (req) => {
                 analyzedBatch.push({ symbol: sym, analysis, reusedHtfCount, candles15m });
 
                 // Independent ORION execution (Active-Engine-Driven): reuses raw perpetual candles safely
+                // Evaluates latest verified closed candle so 15m candle-close rule works reliably during cloud scans.
                 if (runOrion) {
-                    const c1h = htfSources["1h"]?.kind === "candles" ? htfSources["1h"].candles : [];
-                    const c4h = htfSources["4h"]?.kind === "candles" ? htfSources["4h"].candles : [];
-                    const c1d = htfSources["1d"]?.kind === "candles" ? htfSources["1d"].candles : [];
-                    const orionBundle = buildSharedOrionBundleFromBinanceCandles({
-                        symbol: sym,
-                        candles15m,
-                        candles1h: c1h,
-                        candles4h: c4h,
-                        candles1d: c1d,
-                        fundingRate: fundingMap.get(sym) ?? null,
-                        nowMs
-                    });
-                    if (orionBundle) {
-                        const orionDecision = runOrionEngineEvaluation({
-                            bundle: orionBundle,
-                            userId: null,
-                            isShadowMode: false
+                    try {
+                        const c1h = htfSources["1h"]?.kind === "candles" ? htfSources["1h"].candles : [];
+                        const c4h = htfSources["4h"]?.kind === "candles" ? htfSources["4h"].candles : [];
+                        const c1d = htfSources["1d"]?.kind === "candles" ? htfSources["1d"].candles : [];
+                        const orionBundle = buildSharedOrionBundleFromBinanceCandles({
+                            symbol: sym,
+                            candles15m,
+                            candles1h: c1h,
+                            candles4h: c4h,
+                            candles1d: c1d,
+                            fundingRate: fundingMap.get(sym) ?? null,
+                            nowMs,
+                            closedCandlesOnly: true
                         });
-                        const pubCheck = checkOrionProductionPublishEligibility(orionDecision);
-                        if (pubCheck.eligible) {
-                            orionSignalRows.push(
-                                mapOrionDecisionToTradingSignalRow({
-                                    decision: orionDecision,
-                                    selectionRevision: orionJobRevision,
-                                    nowIso
-                                })
-                            );
+                        if (orionBundle) {
+                            orionEvaluatedCount++;
+                            const orionDecision = runOrionEngineEvaluation({
+                                bundle: orionBundle,
+                                userId: null,
+                                isShadowMode: false
+                            });
+                            if (orionDecision.status === "DATA_PENDING") {
+                                orionDataPendingCount++;
+                            } else if (orionDecision.status === "CONFIRMED") {
+                                orionConfirmedCount++;
+                            }
+                            const pubCheck = checkOrionProductionPublishEligibility(orionDecision);
+                            if (pubCheck.eligible) {
+                                orionSignalRows.push(
+                                    mapOrionDecisionToTradingSignalRow({
+                                        decision: orionDecision,
+                                        selectionRevision: orionJobRevision,
+                                        nowIso
+                                    })
+                                );
+                            }
+                        } else {
+                            orionDataPendingCount++;
                         }
+                    } catch (orionErr: any) {
+                        orionErrorCount++;
+                        logger.warn("orion_eval", "ORION_SYMBOL_EVAL_WARN", `${sym}: ${sanitizeLogMessage(orionErr)}`);
                     }
                 }
                 successCount++;
@@ -1233,26 +1252,51 @@ Deno.serve(async (req) => {
         }
 
         // Stale-worker guard & publish for independent ORION production decisions
-        if (orionSignalRows.length > 0 && runOrion) {
-            const latestGroups = await resolveActiveEngineGroups(supabase);
-            if (!latestGroups.hasOrionUsers || orionJobRevision < latestGroups.minOrionRevision) {
-                logger.warn("orion_stale_publish", "ORION_STALE_WORKER_REJECTED",
-                    `Rejected ${orionSignalRows.length} stale ORION signal(s): jobRev=${orionJobRevision}, activeOrionUsers=${latestGroups.orionCount}`);
-            } else {
-                for (const row of orionSignalRows) {
-                    const { data: orionInserted, error: orionPubErr } = await supabase
-                        .from("trading_signals")
-                        .upsert(row, { onConflict: "dedupe_key", ignoreDuplicates: true })
-                        .select("signal_id");
-                    if (orionPubErr) {
-                        logger.warn("orion_publish", "ORION_SIGNAL_UPSERT_WARN", orionPubErr.message);
-                    } else if (Array.isArray(orionInserted)) {
-                        for (const r of orionInserted) {
-                            if (r?.signal_id) insertedSignalIds.push(r.signal_id);
+        let orionPublishedCount = 0;
+        if (runOrion) {
+            if (orionSignalRows.length > 0) {
+                const latestGroups = await resolveActiveEngineGroups(supabase);
+                if (!latestGroups.hasOrionUsers || orionJobRevision < latestGroups.minOrionRevision) {
+                    const entry = logger.warn("orion_stale_publish", "ORION_STALE_WORKER_REJECTED",
+                        `Rejected ${orionSignalRows.length} stale ORION signal(s): jobRev=${orionJobRevision}, minOrionRev=${latestGroups.minOrionRevision}, activeOrionUsers=${latestGroups.orionCount}`);
+                    await persistExecutionLog(supabase, { cycleId, level: "WARN", entry });
+                } else {
+                    for (const row of orionSignalRows) {
+                        const { data: orionInserted, error: orionPubErr } = await supabase
+                            .from("trading_signals")
+                            .upsert(row, { onConflict: "dedupe_key", ignoreDuplicates: true })
+                            .select("signal_id");
+                        if (orionPubErr) {
+                            const entry = logger.warn("orion_publish", "ORION_SIGNAL_UPSERT_WARN", orionPubErr.message);
+                            await persistExecutionLog(supabase, { cycleId, level: "WARN", entry });
+                        } else if (Array.isArray(orionInserted)) {
+                            for (const r of orionInserted) {
+                                if (r?.signal_id) {
+                                    insertedSignalIds.push(r.signal_id);
+                                    orionPublishedCount++;
+                                }
+                            }
                         }
                     }
                 }
             }
+            const orionSummaryEntry = logger.info(
+                "orion_batch_summary",
+                `ORION batch: eval=${orionEvaluatedCount}, confirmed=${orionConfirmedCount}, published=${orionPublishedCount}, dataPending=${orionDataPendingCount}, errors=${orionErrorCount}`,
+                {
+                    details: {
+                        cycleId,
+                        batchId: claimedBatchId,
+                        orionJobRevision,
+                        orionEvaluatedCount,
+                        orionConfirmedCount,
+                        orionPublishedCount,
+                        orionDataPendingCount,
+                        orionErrorCount
+                    }
+                }
+            );
+            await persistExecutionLog(supabase, { cycleId, level: "INFO", entry: orionSummaryEntry });
         }
 
         // 7. Persist symbol statuses in a single bulk upsert, plus HTF cache payloads, Elliott Wave telemetry, and Institutional AI reviews

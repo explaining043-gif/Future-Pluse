@@ -663,7 +663,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         ) {
             return
         }
-        val key = "${targetSymbol}_${targetTf.code}_${analysis.confirmedClosedCandleTimeMillis}"
+        val isOrionAnalysis = analysis.engineId.equals("ORION", ignoreCase = true)
+        val enginePrefix = if (isOrionAnalysis) "ORION" else "ATLAS"
+        val key = "${enginePrefix}_${targetSymbol}_${targetTf.code}_${analysis.confirmedClosedCandleTimeMillis}"
         if (!forceRefresh) {
             geminiAiCache[key]?.let { cached ->
                 if (_config.value.selectedSymbol.trim().equals(targetSymbol, ignoreCase = true) &&
@@ -691,13 +693,23 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             if (!isAiContextCurrent()) return@launch
             _geminiAiState.value = GeminiAiUiState.Loading(targetSymbol, targetTf)
             try {
-                val briefing = geminiAiClient.analyzeChart(analysis) { charsReceived ->
-                    if (isAiContextCurrent()) {
-                        _geminiAiState.value = GeminiAiUiState.Streaming(
-                            symbol = targetSymbol,
-                            timeframe = targetTf,
-                            charsReceived = charsReceived
+                val briefing = if (isOrionAnalysis) {
+                    val res = kotlinx.coroutines.withTimeout(22_000L) {
+                        orionCloudRepo.requestAiBriefing(
+                            exchange = com.example.orion.OrionExchangeId.BINANCE,
+                            analysis = analysis
                         )
+                    }
+                    res.getOrElse { throw it }
+                } else {
+                    geminiAiClient.analyzeChart(analysis) { charsReceived ->
+                        if (isAiContextCurrent()) {
+                            _geminiAiState.value = GeminiAiUiState.Streaming(
+                                symbol = targetSymbol,
+                                timeframe = targetTf,
+                                charsReceived = charsReceived
+                            )
+                        }
                     }
                 }
                 if (geminiAiCache.size >= 24) {
@@ -709,7 +721,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     _geminiAiState.value = GeminiAiUiState.Success(briefing)
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.w("FuturesViewModel", "Gemini AI timed out for $targetSymbol; using Adaptive Intelligence fallback.", e)
+                Log.w("FuturesViewModel", "$enginePrefix AI timed out for $targetSymbol; using quantitative fallback.", e)
                 val fallback = geminiAiClient.generateLocalFallbackBriefing(analysis, e)
                 geminiAiCache[key] = fallback
                 if (isActive && isAiContextCurrent()) {
@@ -720,7 +732,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: Exception) {
                 Log.w(
                     "FuturesViewModel",
-                    "Gemini AI unavailable for $targetSymbol (${GeminiInstitutionalAiClient.collectCauseChainMessages(e)}); using Adaptive Intelligence fallback.",
+                    "$enginePrefix AI unavailable for $targetSymbol (${GeminiInstitutionalAiClient.collectCauseChainMessages(e)}); using quantitative fallback.",
                     e
                 )
                 val fallback = geminiAiClient.generateLocalFallbackBriefing(analysis, e)

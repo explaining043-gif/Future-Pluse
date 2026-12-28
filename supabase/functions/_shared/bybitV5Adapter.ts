@@ -31,6 +31,8 @@ import {
     type ReduceOnlyCloseRequest,
     type StopLossUpdateRequest,
     type StopLossUpdateResult,
+    type TakeProfitUpdateRequest,
+    type TakeProfitUpdateResult,
     type VerifiedOrderResult
 } from "./exchangeTypes.ts";
 
@@ -515,6 +517,75 @@ export class BybitV5Adapter {
                 symbol: cleanSym,
                 positionSide: req.positionSide,
                 appliedStopLoss: null,
+                orderId: null,
+                error: err instanceof Error ? err.message : String(err),
+                rawCode: null,
+                verifiedAtMs: Date.now()
+            };
+        }
+    }
+
+    async updateTakeProfit(req: TakeProfitUpdateRequest): Promise<TakeProfitUpdateResult> {
+        const cleanSym = req.symbol.trim().toUpperCase();
+        const roundedTp = roundPriceToTick(
+            req.newTakeProfit,
+            req.rules.tickSize,
+            req.positionSide === "LONG" ? "FLOOR" : "CEIL"
+        );
+        if (!Number.isFinite(roundedTp) || roundedTp <= 0) {
+            return {
+                success: false,
+                exchange: "BYBIT",
+                environment: this.creds.environment,
+                symbol: cleanSym,
+                positionSide: req.positionSide,
+                appliedTakeProfit: null,
+                orderId: null,
+                error: "Take-profit price must be finite and positive",
+                rawCode: "TP_INVALID",
+                verifiedAtMs: Date.now()
+            };
+        }
+
+        const positionIdx = req.positionMode === "HEDGE"
+            ? (req.positionSide === "LONG" ? 1 : 2)
+            : 0;
+
+        try {
+            await this.signedRequest("POST", "/v5/position/trading-stop", {
+                category: "linear",
+                symbol: cleanSym,
+                tpslMode: "Full",
+                positionIdx,
+                takeProfit: formatExactDecimal(roundedTp, req.rules.tickSize),
+                tpTriggerBy: "MarkPrice"
+            }, 1);
+
+            const positions = await this.fetchOpenPositions().catch(() => []);
+            const matched = positions.find((p) =>
+                p.symbol === cleanSym && p.side === req.positionSide && p.positionIdx === positionIdx
+            );
+            const applied = matched?.takeProfit ?? roundedTp;
+            return {
+                success: true,
+                exchange: "BYBIT",
+                environment: this.creds.environment,
+                symbol: cleanSym,
+                positionSide: req.positionSide,
+                appliedTakeProfit: applied,
+                orderId: null,
+                error: null,
+                rawCode: "0",
+                verifiedAtMs: Date.now()
+            };
+        } catch (err: unknown) {
+            return {
+                success: false,
+                exchange: "BYBIT",
+                environment: this.creds.environment,
+                symbol: cleanSym,
+                positionSide: req.positionSide,
+                appliedTakeProfit: null,
                 orderId: null,
                 error: err instanceof Error ? err.message : String(err),
                 rawCode: null,

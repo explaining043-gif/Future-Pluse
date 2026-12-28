@@ -21,6 +21,7 @@ import type {
     ExchangePosition,
     ExchangeSymbolRules,
     StopLossUpdateResult,
+    TakeProfitUpdateResult,
     VerifiedOrderResult
 } from "./exchangeTypes.ts";
 import type { ExternalAiStructuredDecision } from "./externalAiAnalyst/contracts.ts";
@@ -101,6 +102,9 @@ export interface PositionMarketSignals {
     tp1TargetPrice: number | null;
     tp2TargetPrice: number | null;
     tp3TargetPrice: number | null;
+    recommendedInitialSl?: number | null;
+    recommendedExchangeTp?: number | null;
+    trendBias?: "BULLISH" | "BEARISH" | "RANGE";
     aiDecision: ExternalAiStructuredDecision | null;
 }
 
@@ -110,7 +114,19 @@ export interface ProposedManagementAction {
     reason: string;
     requestedQty?: number;
     proposedStopLoss?: number;
+    proposedTakeProfit?: number;
     source: "ADAPTIVE_ENGINE" | "ADAPTIVE_PLUS_AI";
+}
+
+export interface ComputedPositionPlan {
+    slTarget: number | null;
+    tp1Target: number | null;
+    tp2Target: number | null;
+    tp3Target: number | null;
+    exchangeTpTarget: number | null;
+    trendBias: "BULLISH" | "BEARISH" | "RANGE";
+    trendStrength: number;
+    reversalRisk: number;
 }
 
 export interface EvaluationCycleOutput {
@@ -121,6 +137,7 @@ export interface EvaluationCycleOutput {
     reversalTier: ReversalExitTier;
     runnerState: string;
     haltedReason: string | null;
+    plan: ComputedPositionPlan;
 }
 
 /**
@@ -197,6 +214,72 @@ export function evaluatePositionManagementCycle(params: {
         hasStrongObstacleAhead: signals.hasStrongObstacleAhead
     });
 
+    const computedTrendBias: "BULLISH" | "BEARISH" | "RANGE" =
+        signals.trendBias ?? (signals.emaAligned ? (isShort ? "BEARISH" : "BULLISH") : "RANGE");
+
+    const fallbackSl = isShort
+        ? Math.max(livePosition.markPrice + signals.atr14 * 1.4, livePosition.entryPrice + initialRiskPerUnit)
+        : Math.max(livePosition.entryPrice * 0.5, Math.min(livePosition.markPrice - signals.atr14 * 1.4, livePosition.entryPrice - initialRiskPerUnit));
+    const desiredInitialSl = roundPriceToTick(
+        signals.recommendedInitialSl !== undefined && signals.recommendedInitialSl !== null && signals.recommendedInitialSl > 0
+            ? signals.recommendedInitialSl
+            : fallbackSl,
+        rules.tickSize,
+        isShort ? "CEIL" : "FLOOR"
+    );
+
+    const tp1PlanTarget = signals.tp1TargetPrice !== null && signals.tp1TargetPrice > 0
+        ? roundPriceToTick(signals.tp1TargetPrice, rules.tickSize, isShort ? "CEIL" : "FLOOR")
+        : roundPriceToTick(
+            Math.max(livePosition.entryPrice * 0.05, isShort ? livePosition.entryPrice - initialRiskPerUnit * 1.25 : livePosition.entryPrice + initialRiskPerUnit * 1.25),
+            rules.tickSize,
+            isShort ? "CEIL" : "FLOOR"
+        );
+    const tp2PlanTarget = signals.tp2TargetPrice !== null && signals.tp2TargetPrice > 0
+        ? roundPriceToTick(signals.tp2TargetPrice, rules.tickSize, isShort ? "CEIL" : "FLOOR")
+        : roundPriceToTick(
+            Math.max(livePosition.entryPrice * 0.05, isShort ? livePosition.entryPrice - initialRiskPerUnit * 2.25 : livePosition.entryPrice + initialRiskPerUnit * 2.25),
+            rules.tickSize,
+            isShort ? "CEIL" : "FLOOR"
+        );
+    const tp3PlanTarget = signals.tp3TargetPrice !== null && signals.tp3TargetPrice > 0
+        ? roundPriceToTick(signals.tp3TargetPrice, rules.tickSize, isShort ? "CEIL" : "FLOOR")
+        : roundPriceToTick(
+            Math.max(livePosition.entryPrice * 0.05, isShort ? livePosition.entryPrice - initialRiskPerUnit * 3.25 : livePosition.entryPrice + initialRiskPerUnit * 3.25),
+            rules.tickSize,
+            isShort ? "CEIL" : "FLOOR"
+        );
+
+    const minTpGap = Math.max(rules.tickSize * 3, signals.atr14 * 0.3, livePosition.markPrice * 0.002);
+    const nextUnfilledTarget = !record.tp1Completed
+        ? tp1PlanTarget
+        : (!record.tp2Completed ? tp2PlanTarget : tp3PlanTarget);
+    const activeTpCandidate =
+        signals.recommendedExchangeTp !== undefined && signals.recommendedExchangeTp !== null && signals.recommendedExchangeTp > 0
+            ? roundPriceToTick(signals.recommendedExchangeTp, rules.tickSize, isShort ? "CEIL" : "FLOOR")
+            : nextUnfilledTarget;
+    const desiredExchangeTp = (isShort ? activeTpCandidate < livePosition.markPrice - minTpGap : activeTpCandidate > livePosition.markPrice + minTpGap)
+        ? activeTpCandidate
+        : roundPriceToTick(
+            Math.max(
+                livePosition.markPrice * 0.05,
+                isShort ? livePosition.markPrice - Math.max(minTpGap * 1.5, initialRiskPerUnit) : livePosition.markPrice + Math.max(minTpGap * 1.5, initialRiskPerUnit)
+            ),
+            rules.tickSize,
+            isShort ? "CEIL" : "FLOOR"
+        );
+
+    const plan: ComputedPositionPlan = {
+        slTarget: livePosition.stopLoss !== null && livePosition.stopLoss > 0 ? livePosition.stopLoss : desiredInitialSl,
+        tp1Target: tp1PlanTarget,
+        tp2Target: tp2PlanTarget,
+        tp3Target: tp3PlanTarget,
+        exchangeTpTarget: desiredExchangeTp,
+        trendBias: computedTrendBias,
+        trendStrength: signals.trendStrengthScore,
+        reversalRisk: signals.reversalRiskScore
+    };
+
     // Strict OFF-switch & safety halt check (never creates new queued orders)
     if (settings.emergencyStop || settings.automationPauseLock) {
         return {
@@ -206,7 +289,8 @@ export function evaluatePositionManagementCycle(params: {
             netRoePct: profit.netRoePct,
             reversalTier,
             runnerState: runner.runnerState,
-            haltedReason: settings.emergencyStop ? "EMERGENCY_STOP_ACTIVE" : "AUTOMATION_PAUSE_LOCK"
+            haltedReason: settings.emergencyStop ? "EMERGENCY_STOP_ACTIVE" : "AUTOMATION_PAUSE_LOCK",
+            plan
         };
     }
     if (!settings.globalEnabled || !record.autoManageEnabled ||
@@ -219,7 +303,8 @@ export function evaluatePositionManagementCycle(params: {
             netRoePct: profit.netRoePct,
             reversalTier,
             runnerState: runner.runnerState,
-            haltedReason: "AUTO_MANAGEMENT_OFF"
+            haltedReason: "AUTO_MANAGEMENT_OFF",
+            plan
         };
     }
 
@@ -254,12 +339,46 @@ export function evaluatePositionManagementCycle(params: {
             netRoePct: profit.netRoePct,
             reversalTier,
             runnerState: runner.runnerState,
-            haltedReason: null
+            haltedReason: null,
+            plan
         };
     }
 
-    // Priority 2: Progressive Take Profit (TP1 -> TP2 -> TP3), idempotent and capped to remaining qty
-    if (!record.tp1Completed && (targetReached(signals.tp1TargetPrice) || profit.currentRMultiple >= 1.25)) {
+    // Priority 2: Automatic Initial Protective Stop-Loss when naked position has no SL on exchange
+    if (livePosition.stopLoss === null || livePosition.stopLoss <= 0) {
+        const minSafeSlGap = Math.max(rules.tickSize * 3, signals.atr14 * 0.45, livePosition.markPrice * 0.003);
+        const slSafeSide = isShort
+            ? desiredInitialSl >= livePosition.markPrice + minSafeSlGap
+            : desiredInitialSl <= livePosition.markPrice - minSafeSlGap;
+        const safeInitialSl = slSafeSide
+            ? desiredInitialSl
+            : roundPriceToTick(
+                isShort
+                    ? livePosition.markPrice + Math.max(minSafeSlGap, signals.atr14 * 1.4)
+                    : Math.max(livePosition.markPrice * 0.5, livePosition.markPrice - Math.max(minSafeSlGap, signals.atr14 * 1.4)),
+                rules.tickSize,
+                isShort ? "CEIL" : "FLOOR"
+            );
+        return {
+            proposedAction: {
+                actionKind: "SET_INITIAL_SL",
+                idempotencyKey: `INITSL_${record.positionKey}_${record.openedAtMs}`,
+                reason: `Auto protective SL calculated from ${computedTrendBias} trend (ATR ${signals.atr14.toPrecision(4)})`,
+                proposedStopLoss: safeInitialSl,
+                source: "ADAPTIVE_ENGINE"
+            },
+            netBreakEvenPrice: be.netBreakEvenPrice,
+            currentRMultiple: profit.currentRMultiple,
+            netRoePct: profit.netRoePct,
+            reversalTier,
+            runnerState: runner.runnerState,
+            haltedReason: null,
+            plan: { ...plan, slTarget: safeInitialSl }
+        };
+    }
+
+    // Priority 3: Progressive Take Profit (TP1 -> TP2 -> TP3), idempotent and capped to remaining qty
+    if (!record.tp1Completed && (targetReached(tp1PlanTarget) || profit.currentRMultiple >= 1.25)) {
         if (tpPlan.tp1Qty >= rules.minQty) {
             return {
                 proposedAction: {
@@ -274,12 +393,13 @@ export function evaluatePositionManagementCycle(params: {
                 netRoePct: profit.netRoePct,
                 reversalTier,
                 runnerState: runner.runnerState,
-                haltedReason: null
+                haltedReason: null,
+                plan
             };
         }
     }
 
-    if (record.tp1Completed && !record.tp2Completed && (targetReached(signals.tp2TargetPrice) || profit.currentRMultiple >= 2.25)) {
+    if (record.tp1Completed && !record.tp2Completed && (targetReached(tp2PlanTarget) || profit.currentRMultiple >= 2.25)) {
         if (tpPlan.tp2Qty >= rules.minQty) {
             return {
                 proposedAction: {
@@ -294,12 +414,13 @@ export function evaluatePositionManagementCycle(params: {
                 netRoePct: profit.netRoePct,
                 reversalTier,
                 runnerState: runner.runnerState,
-                haltedReason: null
+                haltedReason: null,
+                plan
             };
         }
     }
 
-    if (record.tp2Completed && !record.tp3Completed && (targetReached(signals.tp3TargetPrice) || profit.currentRMultiple >= 3.25)) {
+    if (record.tp2Completed && !record.tp3Completed && (targetReached(tp3PlanTarget) || profit.currentRMultiple >= 3.25)) {
         if (tpPlan.tp3Qty >= rules.minQty) {
             return {
                 proposedAction: {
@@ -314,12 +435,13 @@ export function evaluatePositionManagementCycle(params: {
                 netRoePct: profit.netRoePct,
                 reversalTier,
                 runnerState: runner.runnerState,
-                haltedReason: null
+                haltedReason: null,
+                plan
             };
         }
     }
 
-    // Priority 3: Fee-aware Break-Even (monotonic, never loosens stop)
+    // Priority 4: Fee-aware Break-Even (monotonic, never loosens stop)
     if (!record.breakEvenActivated && (be.isTriggered || (record.tp1Completed && !be.isAlreadyProtectedAtBreakEven))) {
         const roundedBe = roundPriceToTick(be.netBreakEvenPrice, rules.tickSize, isShort ? "FLOOR" : "CEIL");
         const onSafeSide = isShort ? livePosition.markPrice < roundedBe : livePosition.markPrice > roundedBe;
@@ -337,14 +459,18 @@ export function evaluatePositionManagementCycle(params: {
                 netRoePct: profit.netRoePct,
                 reversalTier,
                 runnerState: runner.runnerState,
-                haltedReason: null
+                haltedReason: null,
+                plan
             };
         }
     }
 
-    // Priority 4: Monotonic ATR / Swing / Hybrid trailing stop
-    if (record.breakEvenActivated || profit.currentRMultiple >= 1.5) {
-        const atrMult = signals.reversalRiskScore >= 50 ? 1.15 : 1.75;
+    // Priority 5: Monotonic ATR / Swing / Hybrid trend-responsive trailing stop
+    const weaknessTightenEligible = profit.currentRMultiple >= 0.75 && (signals.reversalRiskScore >= 45 || !signals.emaAligned);
+    if (record.breakEvenActivated || profit.currentRMultiple >= 1.25 || weaknessTightenEligible) {
+        const atrMult = signals.reversalRiskScore >= 50 || !signals.emaAligned
+            ? 1.1
+            : (signals.trendStrengthScore >= 72 ? 1.85 : 1.5);
         const atrCandidate = isShort
             ? livePosition.markPrice + signals.atr14 * atrMult
             : livePosition.markPrice - signals.atr14 * atrMult;
@@ -377,7 +503,7 @@ export function evaluatePositionManagementCycle(params: {
                 proposedAction: {
                     actionKind: "UPDATE_TRAILING_SL",
                     idempotencyKey: `TRL_${record.positionKey}_${stepBucket}`,
-                    reason: `${settings.trailingMode} trailing stop tightened to protect gains`,
+                    reason: `${settings.trailingMode} trend-adaptive SL tightened (${computedTrendBias}, revRisk=${signals.reversalRiskScore}%)`,
                     proposedStopLoss: roundedTrail,
                     source: ai?.action === "UPDATE_TRAILING_STOP" ? "ADAPTIVE_PLUS_AI" : "ADAPTIVE_ENGINE"
                 },
@@ -386,9 +512,39 @@ export function evaluatePositionManagementCycle(params: {
                 netRoePct: profit.netRoePct,
                 reversalTier,
                 runnerState: runner.runnerState,
-                haltedReason: null
+                haltedReason: null,
+                plan: { ...plan, slTarget: roundedTrail }
             };
         }
+    }
+
+    // Priority 6: Initial Exchange Take-Profit placement OR Trend-Adaptive TP adjustment
+    const currentTp = livePosition.takeProfit;
+    const tpMissing = currentTp === null || currentTp <= 0;
+    const minTrendTpShift = Math.max(rules.tickSize * 3, signals.atr14 * 0.35, livePosition.markPrice * 0.0025);
+    const tpShiftedWithTrend = currentTp !== null && currentTp > 0 && Math.abs(desiredExchangeTp - currentTp) >= minTrendTpShift;
+    const tpOnProfitSide = isShort ? desiredExchangeTp < livePosition.markPrice - minTpGap : desiredExchangeTp > livePosition.markPrice + minTpGap;
+
+    if (tpOnProfitSide && (tpMissing || tpShiftedWithTrend)) {
+        const tpBucket = Math.round(desiredExchangeTp / Math.max(rules.tickSize, 1e-8));
+        return {
+            proposedAction: {
+                actionKind: "UPDATE_TP",
+                idempotencyKey: `TPSET_${record.positionKey}_${tpBucket}`,
+                reason: tpMissing
+                    ? `Auto TP set from ${computedTrendBias} trend (str=${signals.trendStrengthScore})`
+                    : `Trend-adaptive TP adjusted (${computedTrendBias}, revRisk=${signals.reversalRiskScore}%)`,
+                proposedTakeProfit: desiredExchangeTp,
+                source: "ADAPTIVE_ENGINE"
+            },
+            netBreakEvenPrice: be.netBreakEvenPrice,
+            currentRMultiple: profit.currentRMultiple,
+            netRoePct: profit.netRoePct,
+            reversalTier,
+            runnerState: runner.runnerState,
+            haltedReason: null,
+            plan
+        };
     }
 
     return {
@@ -398,7 +554,8 @@ export function evaluatePositionManagementCycle(params: {
         netRoePct: profit.netRoePct,
         reversalTier,
         runnerState: runner.runnerState,
-        haltedReason: null
+        haltedReason: null,
+        plan
     };
 }
 
@@ -420,6 +577,7 @@ export async function executeGuardedManagementAction(params: {
     nowMs: number;
     executeClose: (adjustedQty: number, idempotencyKey: string) => Promise<VerifiedOrderResult>;
     executeStopLossUpdate: (stopLoss: number, idempotencyKey: string) => Promise<StopLossUpdateResult>;
+    executeTakeProfitUpdate?: (takeProfit: number, idempotencyKey: string) => Promise<TakeProfitUpdateResult>;
 }): Promise<{
     allowed: boolean;
     executed: boolean;
@@ -429,6 +587,7 @@ export async function executeGuardedManagementAction(params: {
     orderId: string | null;
     filledQty: number;
     appliedStopLoss: number | null;
+    appliedTakeProfit?: number | null;
     message: string;
 }> {
     const fw = evaluateExecutionFirewall({
@@ -458,6 +617,7 @@ export async function executeGuardedManagementAction(params: {
         actionKind: params.action.actionKind,
         requestedQty: params.action.requestedQty,
         proposedStopLoss: params.action.proposedStopLoss,
+        proposedTakeProfit: params.action.proposedTakeProfit,
         rules: params.rules,
         idempotencyKey: params.action.idempotencyKey,
         alreadyExecutedKeys: params.alreadyExecutedKeys,
@@ -495,8 +655,12 @@ export async function executeGuardedManagementAction(params: {
         };
     }
 
-    // Execute stop-loss modification (Break-Even or Trailing)
-    if (params.action.actionKind === "MOVE_BREAK_EVEN" || params.action.actionKind === "UPDATE_TRAILING_SL") {
+    // Execute initial protective Stop-Loss or SL modification (Break-Even or Trailing)
+    if (
+        params.action.actionKind === "SET_INITIAL_SL" ||
+        params.action.actionKind === "MOVE_BREAK_EVEN" ||
+        params.action.actionKind === "UPDATE_TRAILING_SL"
+    ) {
         const slRes = await params.executeStopLossUpdate(params.action.proposedStopLoss!, params.action.idempotencyKey);
         if (!slRes.success || slRes.appliedStopLoss === null) {
             return {
@@ -520,19 +684,23 @@ export async function executeGuardedManagementAction(params: {
                 orderId: slRes.orderId,
                 filledQty: 0,
                 appliedStopLoss: null,
+                appliedTakeProfit: null,
                 message: slRes.error ?? "Stop-loss update failed"
             };
         }
 
+        const isInit = params.action.actionKind === "SET_INITIAL_SL";
         const isBe = params.action.actionKind === "MOVE_BREAK_EVEN";
         const updatedRecord: TrackedPositionRecord = {
             ...params.record,
             exchangeStopLoss: slRes.appliedStopLoss,
             breakEvenActivated: isBe ? true : params.record.breakEvenActivated,
             netBreakEvenPrice: isBe ? slRes.appliedStopLoss : params.record.netBreakEvenPrice,
-            trailingStopPrice: !isBe ? slRes.appliedStopLoss : params.record.trailingStopPrice
+            trailingStopPrice: (!isBe && !isInit) ? slRes.appliedStopLoss : params.record.trailingStopPrice
         };
-        const eventType = isBe ? "BREAK_EVEN_ACTIVATED" : "TRAILING_STOP_UPDATED";
+        const eventType: PendingPositionEvent["eventType"] = isBe
+            ? "BREAK_EVEN_ACTIVATED"
+            : "TRAILING_STOP_UPDATED";
         const slCopy = isBe
             ? buildAutoPositionNotificationCopy({
                 eventType: "BREAK_EVEN_ACTIVATED",
@@ -540,8 +708,10 @@ export async function executeGuardedManagementAction(params: {
                 exchange: params.record.exchange
             })
             : {
-                title: `Trailing SL Updated · ${params.record.symbol}`,
-                body: `Verified stop-loss moved to ${slRes.appliedStopLoss} on ${params.record.exchange}.`
+                title: isInit
+                    ? `Protective SL Set · ${params.record.symbol}`
+                    : `Trailing SL Updated · ${params.record.symbol}`,
+                body: `Verified stop-loss set at ${slRes.appliedStopLoss} on ${params.record.exchange}.`
             };
         return {
             allowed: true,
@@ -564,7 +734,69 @@ export async function executeGuardedManagementAction(params: {
             orderId: slRes.orderId,
             filledQty: 0,
             appliedStopLoss: slRes.appliedStopLoss,
-            message: `Verified SL ${slRes.appliedStopLoss}`
+            appliedTakeProfit: null,
+            message: isInit ? `Auto SL set at ${slRes.appliedStopLoss}` : `Verified SL ${slRes.appliedStopLoss}`
+        };
+    }
+
+    // Execute exchange-side Take-Profit setup or trend-adaptive update
+    if (params.action.actionKind === "UPDATE_TP") {
+        if (!params.executeTakeProfitUpdate) {
+            return {
+                allowed: true,
+                executed: false,
+                vetoReasons: [],
+                updatedRecord: params.record,
+                event: null,
+                orderId: null,
+                filledQty: 0,
+                appliedStopLoss: null,
+                appliedTakeProfit: null,
+                message: "Take-profit executor unavailable"
+            };
+        }
+        const tpRes = await params.executeTakeProfitUpdate(params.action.proposedTakeProfit!, params.action.idempotencyKey);
+        if (!tpRes.success || tpRes.appliedTakeProfit === null) {
+            return {
+                allowed: true,
+                executed: false,
+                vetoReasons: [],
+                updatedRecord: params.record,
+                event: {
+                    userId: params.record.userId,
+                    positionKey: params.record.positionKey,
+                    dedupKey: `FAIL_${params.action.idempotencyKey}`,
+                    eventType: "EXECUTION_FAILED",
+                    severity: "WARNING",
+                    exchange: params.record.exchange,
+                    symbol: params.record.symbol,
+                    title: `TP Update Failed · ${params.record.symbol}`,
+                    body: tpRes.error ?? "Exchange rejected take-profit update",
+                    occurredAtMs: params.nowMs,
+                    payload: { actionKind: params.action.actionKind }
+                },
+                orderId: tpRes.orderId,
+                filledQty: 0,
+                appliedStopLoss: null,
+                appliedTakeProfit: null,
+                message: tpRes.error ?? "Take-profit update failed"
+            };
+        }
+        const updatedRecord: TrackedPositionRecord = {
+            ...params.record,
+            exchangeTakeProfit: tpRes.appliedTakeProfit
+        };
+        return {
+            allowed: true,
+            executed: true,
+            vetoReasons: [],
+            updatedRecord,
+            event: null, // Push notifications for TP stay strictly on confirmed TP fills (TP1/partial/final)
+            orderId: tpRes.orderId,
+            filledQty: 0,
+            appliedStopLoss: null,
+            appliedTakeProfit: tpRes.appliedTakeProfit,
+            message: `Auto TP synced at ${tpRes.appliedTakeProfit}`
         };
     }
 

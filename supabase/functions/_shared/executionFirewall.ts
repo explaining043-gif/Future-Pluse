@@ -16,6 +16,8 @@ import {
 } from "./exchangeTypes.ts";
 
 export type AutomatedActionKind =
+    | "SET_INITIAL_SL"
+    | "UPDATE_TP"
     | "PARTIAL_TP1"
     | "PARTIAL_TP2"
     | "PARTIAL_TP3"
@@ -72,6 +74,7 @@ export interface ExecutionFirewallRequest {
     actionKind: AutomatedActionKind;
     requestedQty?: number;
     proposedStopLoss?: number;
+    proposedTakeProfit?: number;
     rules: ExchangeSymbolRules;
     idempotencyKey: string;
     alreadyExecutedKeys: Set<string>;
@@ -217,7 +220,33 @@ export function evaluateExecutionFirewall(req: ExecutionFirewallRequest): Execut
         vetoReasons.push("TP3 already completed — duplicate TP blocked");
     }
 
-    if (req.actionKind === "MOVE_BREAK_EVEN" || req.actionKind === "UPDATE_TRAILING_SL") {
+    if (req.actionKind === "SET_INITIAL_SL") {
+        const existingSl = live?.stopLoss ?? null;
+        if (existingSl !== null && existingSl > 0) {
+            vetoReasons.push("Exchange already has an active Stop-Loss; initial placement skipped");
+        }
+        if (req.proposedStopLoss === undefined || req.proposedStopLoss === null || !Number.isFinite(req.proposedStopLoss) || req.proposedStopLoss <= 0) {
+            vetoReasons.push("Missing valid proposed initial stop-loss price");
+        } else if (live && live.markPrice > 0) {
+            const invalidSide = req.managedPosition.side === "LONG"
+                ? req.proposedStopLoss >= live.markPrice
+                : req.proposedStopLoss <= live.markPrice;
+            if (invalidSide) {
+                vetoReasons.push("Proposed initial stop-loss would immediately trigger against current mark price");
+            }
+        }
+    } else if (req.actionKind === "UPDATE_TP") {
+        if (req.proposedTakeProfit === undefined || req.proposedTakeProfit === null || !Number.isFinite(req.proposedTakeProfit) || req.proposedTakeProfit <= 0) {
+            vetoReasons.push("Missing valid proposed take-profit price");
+        } else if (live && live.markPrice > 0) {
+            const invalidTpSide = req.managedPosition.side === "LONG"
+                ? req.proposedTakeProfit <= live.markPrice
+                : req.proposedTakeProfit >= live.markPrice;
+            if (invalidTpSide) {
+                vetoReasons.push("Proposed take-profit sits on wrong side of current mark price");
+            }
+        }
+    } else if (req.actionKind === "MOVE_BREAK_EVEN" || req.actionKind === "UPDATE_TRAILING_SL") {
         if (req.proposedStopLoss === undefined || req.proposedStopLoss === null) {
             vetoReasons.push("Missing proposed stop-loss price");
         } else {

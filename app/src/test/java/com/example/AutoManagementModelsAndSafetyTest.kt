@@ -155,4 +155,56 @@ class AutoManagementModelsAndSafetyTest {
         assertEquals("abcd...wxyz", state.maskedKeyFor(AutoExchangeId.BYBIT))
         assertEquals("NOT_CONNECTED", state.connectionStatusFor(AutoExchangeId.BINANCE))
     }
+
+    @Test
+    fun openAndClosedPositionsSeparateCleanlyAndPreservePlanFields() {
+        val openPos = com.example.model.ManagedPositionItem(
+            positionKey = "BYBIT:DEMO:RPLUSDT:SHORT:0",
+            exchange = AutoExchangeId.BYBIT,
+            environment = AutoExchangeEnvironment.DEMO,
+            symbol = "RPLUSDT",
+            side = "SHORT",
+            lifecycleStatus = "ACTIVE",
+            originalAuthorizedQty = 102.88,
+            confirmedRemainingQty = 102.88,
+            entryPrice = 0.971,
+            markPrice = 0.965,
+            suggestedSl = 0.989,
+            suggestedTp1 = 0.945,
+            suggestedTp2 = 0.922,
+            suggestedTp3 = 0.895,
+            trendBias = "BEARISH",
+            trendStrength = 74.0,
+            reversalRisk = 18.0
+        )
+        val closedZeroQty = com.example.model.ManagedPositionItem(
+            positionKey = "BYBIT:DEMO:FIDAUSDT:SHORT:0",
+            exchange = AutoExchangeId.BYBIT,
+            environment = AutoExchangeEnvironment.DEMO,
+            symbol = "FIDAUSDT",
+            side = "SHORT",
+            lifecycleStatus = "ACTIVE",
+            originalAuthorizedQty = 9699.0,
+            confirmedRemainingQty = 0.0
+        )
+        val closedStatus = com.example.model.ManagedPositionItem(
+            positionKey = "BYBIT:DEMO:RAREUSDT:SHORT:0",
+            exchange = AutoExchangeId.BYBIT,
+            environment = AutoExchangeEnvironment.DEMO,
+            symbol = "RAREUSDT",
+            side = "SHORT",
+            lifecycleStatus = "CLOSED",
+            originalAuthorizedQty = 6126.0,
+            confirmedRemainingQty = 0.0
+        )
+
+        val state = AutoManagementDashboardState(positions = listOf(openPos, closedZeroQty, closedStatus))
+        assertEquals(listOf("RPLUSDT"), state.openPositions.map { it.symbol })
+        assertEquals(listOf("FIDAUSDT", "RAREUSDT"), state.closedPositions.map { it.symbol })
+        assertTrue(openPos.isOpen)
+        assertFalse(closedZeroQty.isOpen)
+        assertFalse(closedStatus.isOpen)
+        assertEquals("BEARISH", openPos.trendBias)
+        assertEquals(0.989, openPos.suggestedSl ?: 0.0, 0.0001)
+    }
 }

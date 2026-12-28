@@ -320,6 +320,7 @@ export function reconcileExchangePositions(params: {
             syncStatus: "VERIFIED",
             autoManageEnabled: false,
             confirmedRemainingQty: 0,
+            unrealizedPnlUsd: 0,
             lastReconciledAtMs: params.nowMs,
             closedAtMs: params.nowMs
         });

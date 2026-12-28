@@ -847,6 +847,7 @@ fun FuturesPulseApp(
             onUpdateGlobal = viewModel::updateAutoManagementGlobal,
             onUpdateBinance = viewModel::updateAutoManagementBinance,
             onUpdateBybit = viewModel::updateAutoManagementBybit,
+            onUpdateTrailingMode = viewModel::updateAutoManagementTrailingMode,
             onTogglePosition = viewModel::toggleManagedPosition,
             onEmergencyStop = viewModel::triggerAutoManagementEmergencyStop,
             onResetEmergencyStop = viewModel::resetAutoManagementEmergencyStop,

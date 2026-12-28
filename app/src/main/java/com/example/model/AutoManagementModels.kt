@@ -134,8 +134,20 @@ data class ManagedPositionItem(
     val lastAiStatus: String? = null,
     val lastAiSummary: String? = null,
     val lastExecutionStatus: String? = null,
-    val lastExecutionMessage: String? = null
-)
+    val lastExecutionMessage: String? = null,
+    val suggestedSl: Double? = null,
+    val suggestedTp1: Double? = null,
+    val suggestedTp2: Double? = null,
+    val suggestedTp3: Double? = null,
+    val trendBias: String? = null,
+    val trendStrength: Double? = null,
+    val reversalRisk: Double? = null,
+    val trendSummary: String? = null,
+    val closedAtMs: Long? = null
+) {
+    val isOpen: Boolean
+        get() = !lifecycleStatus.equals("CLOSED", ignoreCase = true) && confirmedRemainingQty > 0.0
+}
 
 data class ManagementAuditLogEntry(
     val id: String,
@@ -155,7 +167,9 @@ data class ExternalAiBrainStatusUi(
     val integrationVersion: String = "ext-ai-brain-v1.0.0",
     val importStatus: String = "PENDING_EXTERNAL_SOURCE_IMPORT",
     val missingModulesCount: Int = 12,
-    val notes: String = "Pending authentic export from your separate Google AI Studio project."
+    val notes: String = "Pending authentic export from your separate Google AI Studio project.",
+    val geminiKeyConfigured: Boolean = false,
+    val geminiKeySource: String = "NONE"
 )
 
 data class AutoPositionEventItem(
@@ -185,6 +199,12 @@ data class AutoManagementDashboardState(
     val statusMessage: String? = null,
     val errorMessage: String? = null
 ) {
+    val openPositions: List<ManagedPositionItem>
+        get() = positions.filter { it.isOpen }
+
+    val closedPositions: List<ManagedPositionItem>
+        get() = positions.filter { !it.isOpen }
+
     fun connectionStatusFor(exchange: AutoExchangeId): String {
         val exact = credentials.firstOrNull {
             it.exchange == exchange && it.environment == settings.environment

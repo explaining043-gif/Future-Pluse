@@ -102,6 +102,30 @@ export interface StopLossUpdateResult {
     verifiedAtMs: number;
 }
 
+export interface TakeProfitUpdateRequest {
+    symbol: string;
+    positionSide: PositionSide;
+    positionIdx: number;
+    positionMode: PositionMode;
+    newTakeProfit: number;
+    currentTakeProfit: number | null;
+    rules: ExchangeSymbolRules;
+    idempotencyKey: string;
+}
+
+export interface TakeProfitUpdateResult {
+    success: boolean;
+    exchange: ExchangeId;
+    environment: ExchangeEnvironment;
+    symbol: string;
+    positionSide: PositionSide;
+    appliedTakeProfit: number | null;
+    orderId: string | null;
+    error: string | null;
+    rawCode: string | null;
+    verifiedAtMs: number;
+}
+
 export interface ExchangePermissionCheckResult {
     connected: boolean;
     exchange: ExchangeId;

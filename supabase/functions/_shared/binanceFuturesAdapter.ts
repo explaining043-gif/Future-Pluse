@@ -32,6 +32,8 @@ import {
     type ReduceOnlyCloseRequest,
     type StopLossUpdateRequest,
     type StopLossUpdateResult,
+    type TakeProfitUpdateRequest,
+    type TakeProfitUpdateResult,
     type VerifiedOrderResult
 } from "./exchangeTypes.ts";
 
@@ -537,6 +539,102 @@ export class BinanceFuturesAdapter {
                 symbol: cleanSym,
                 positionSide: req.positionSide,
                 appliedStopLoss: null,
+                orderId: null,
+                error: err instanceof Error ? err.message : String(err),
+                rawCode: null,
+                verifiedAtMs: Date.now()
+            };
+        }
+    }
+
+    /**
+     * Replaces protective Take-Profit monotonically/dynamically:
+     * Places the NEW TAKE_PROFIT_MARKET order FIRST, verifies it succeeded,
+     * and ONLY THEN cancels older TAKE_PROFIT_MARKET orders for the same symbol/side.
+     */
+    async updateTakeProfit(req: TakeProfitUpdateRequest): Promise<TakeProfitUpdateResult> {
+        const cleanSym = req.symbol.trim().toUpperCase();
+        const roundedTp = roundPriceToTick(
+            req.newTakeProfit,
+            req.rules.tickSize,
+            req.positionSide === "LONG" ? "FLOOR" : "CEIL"
+        );
+        if (!Number.isFinite(roundedTp) || roundedTp <= 0) {
+            return {
+                success: false,
+                exchange: "BINANCE",
+                environment: this.creds.environment,
+                symbol: cleanSym,
+                positionSide: req.positionSide,
+                appliedTakeProfit: null,
+                orderId: null,
+                error: "Take-profit price must be finite and positive",
+                rawCode: "TP_INVALID",
+                verifiedAtMs: Date.now()
+            };
+        }
+
+        const closingSide: "BUY" | "SELL" = req.positionSide === "LONG" ? "SELL" : "BUY";
+        const clientOrderId = buildIdempotentOrderId("FPBTP", req.idempotencyKey);
+
+        try {
+            const existingOrders = await this.signedRequest<any[]>("GET", "/fapi/v1/openOrders", { symbol: cleanSym }).catch(() => []);
+            const oldTpIds = (Array.isArray(existingOrders) ? existingOrders : [])
+                .filter((o) => {
+                    const type = String(o?.type ?? "").toUpperCase();
+                    const pSide = String(o?.positionSide ?? "BOTH").toUpperCase();
+                    const matchesSide = req.positionMode === "HEDGE" ? pSide === req.positionSide : pSide === "BOTH";
+                    return matchesSide && (type === "TAKE_PROFIT_MARKET" || type === "TAKE_PROFIT") && Boolean(o?.orderId);
+                })
+                .map((o) => String(o.orderId));
+
+            const createParams: Record<string, string | number | boolean> = {
+                symbol: cleanSym,
+                side: closingSide,
+                type: "TAKE_PROFIT_MARKET",
+                stopPrice: formatExactDecimal(roundedTp, req.rules.tickSize),
+                closePosition: "true",
+                workingType: "MARK_PRICE",
+                newClientOrderId: clientOrderId
+            };
+            if (req.positionMode === "HEDGE") {
+                createParams.positionSide = req.positionSide;
+            }
+
+            const placed = await this.signedRequest<any>("POST", "/fapi/v1/order", createParams, 1);
+            const newOrderId = placed?.orderId ? String(placed.orderId) : null;
+            if (!newOrderId) {
+                throw new Error("Binance did not return an orderId for new TAKE_PROFIT_MARKET order");
+            }
+
+            for (const oldId of oldTpIds) {
+                if (oldId === newOrderId) continue;
+                await this.signedRequest("DELETE", "/fapi/v1/order", {
+                    symbol: cleanSym,
+                    orderId: oldId
+                }).catch(() => null);
+            }
+
+            return {
+                success: true,
+                exchange: "BINANCE",
+                environment: this.creds.environment,
+                symbol: cleanSym,
+                positionSide: req.positionSide,
+                appliedTakeProfit: roundedTp,
+                orderId: newOrderId,
+                error: null,
+                rawCode: null,
+                verifiedAtMs: Date.now()
+            };
+        } catch (err: unknown) {
+            return {
+                success: false,
+                exchange: "BINANCE",
+                environment: this.creds.environment,
+                symbol: cleanSym,
+                positionSide: req.positionSide,
+                appliedTakeProfit: null,
                 orderId: null,
                 error: err instanceof Error ? err.message : String(err),
                 rawCode: null,

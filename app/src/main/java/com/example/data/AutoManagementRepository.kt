@@ -145,11 +145,17 @@ class AutoManagementRepository(
                 val json = JSONObject(raw)
                 val synced = json.optInt("syncedExchanges", 0)
                 val detected = json.optInt("totalDetected", 0)
+                val executed = json.optInt("totalExecuted", 0)
+                val actionsArr = json.optJSONArray("executedActionsSummary")
+                val firstActionSummary = actionsArr?.optString(0)?.takeIf { it.isNotBlank() && it != "null" }
                 val errs = json.optJSONArray("errors")
-                if (errs != null && errs.length() > 0) {
-                    "Synced $synced exchange(s) with note: ${errs.optString(0)}"
-                } else {
-                    "Reconciled $synced exchange(s) • $detected new position(s) detected."
+                when {
+                    errs != null && errs.length() > 0 ->
+                        "Synced $synced exchange(s) with note: ${errs.optString(0)}"
+                    !firstActionSummary.isNullOrBlank() ->
+                        "Reconciled $synced exchange(s) • $executed action(s): $firstActionSummary"
+                    else ->
+                        "Reconciled $synced exchange(s) • $detected new position(s) detected."
                 }
             }
         }
@@ -259,7 +265,9 @@ class AutoManagementRepository(
             integrationVersion = aiObj?.optString("integrationVersion").orEmpty().ifBlank { "ext-ai-brain-v1.0.0" },
             importStatus = aiObj?.optString("importStatus").orEmpty().ifBlank { "PENDING_EXTERNAL_SOURCE_IMPORT" },
             missingModulesCount = aiObj?.optInt("missingModulesCount", 12) ?: 12,
-            notes = aiObj?.optString("notes").orEmpty()
+            notes = aiObj?.optString("notes").orEmpty(),
+            geminiKeyConfigured = aiObj?.optBoolean("geminiKeyConfigured", false) ?: false,
+            geminiKeySource = aiObj?.optString("geminiKeySource").orEmpty().ifBlank { "NONE" }
         )
         return AutoManagementDashboardState(
             settings = settings,
@@ -329,7 +337,16 @@ class AutoManagementRepository(
                 lastAiStatus = o.optString("last_ai_status").takeIf { it.isNotBlank() && it != "null" },
                 lastAiSummary = o.optString("last_ai_summary").takeIf { it.isNotBlank() && it != "null" },
                 lastExecutionStatus = o.optString("last_execution_status").takeIf { it.isNotBlank() && it != "null" },
-                lastExecutionMessage = o.optString("last_execution_message").takeIf { it.isNotBlank() && it != "null" }
+                lastExecutionMessage = o.optString("last_execution_message").takeIf { it.isNotBlank() && it != "null" },
+                suggestedSl = o.optDouble("suggested_sl").takeIf { it.isFinite() && it > 0.0 },
+                suggestedTp1 = o.optDouble("suggested_tp1").takeIf { it.isFinite() && it > 0.0 },
+                suggestedTp2 = o.optDouble("suggested_tp2").takeIf { it.isFinite() && it > 0.0 },
+                suggestedTp3 = o.optDouble("suggested_tp3").takeIf { it.isFinite() && it > 0.0 },
+                trendBias = o.optString("trend_bias").takeIf { it.isNotBlank() && it != "null" },
+                trendStrength = o.optDouble("trend_strength").takeIf { it.isFinite() },
+                reversalRisk = o.optDouble("reversal_risk").takeIf { it.isFinite() },
+                trendSummary = o.optString("trend_summary").takeIf { it.isNotBlank() && it != "null" },
+                closedAtMs = o.optLong("closed_at_ms", 0L).takeIf { it > 0L }
             )
         }
     }

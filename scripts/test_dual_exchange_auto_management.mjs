@@ -40,6 +40,9 @@ import {
     getDefaultExternalAiBrainManifest,
     sanitizeSnapshotForModel
 } from "../supabase/functions/_shared/externalAiAnalyst/index.ts";
+import {
+    derivePositionSignalsFromKlines
+} from "../supabase/functions/_shared/livePositionMarketSignals.ts";
 
 const BTC_RULES = {
     exchange: "BINANCE",
@@ -690,4 +693,196 @@ test("13. Bybit DEMO environment routes strictly to api-demo.bybit.com without b
     assert.equal(getBinanceFuturesBaseUrl("DEMO"), "https://demo-fapi.binance.com");
     assert.equal(getBinanceFuturesBaseUrl("TESTNET"), "https://testnet.binancefuture.com");
     assert.equal(getBinanceFuturesBaseUrl("LIVE"), "https://fapi.binance.com");
+});
+
+test("14. Naked active position automatically gets SET_INITIAL_SL then trend-adaptive UPDATE_TP via Firewall", async () => {
+    const nowMs = 1_700_000_000_000;
+    const settings = { ...createDefaultAutoManagementSettings("u1"), globalEnabled: true, bybitEnabled: true, environment: "DEMO" };
+    const rplRules = {
+        exchange: "BYBIT",
+        symbol: "RPLUSDT",
+        qtyStep: 0.01,
+        minQty: 0.1,
+        maxQty: 10000,
+        tickSize: 0.0001,
+        minNotionalUsd: 5
+    };
+    const record = {
+        userId: "u1",
+        positionKey: "BYBIT:DEMO:RPLUSDT:SHORT:0",
+        exchange: "BYBIT",
+        environment: "DEMO",
+        symbol: "RPLUSDT",
+        side: "SHORT",
+        positionIdx: 0,
+        positionMode: "ONE_WAY",
+        autoManageEnabled: true,
+        lifecycleStatus: "ACTIVE",
+        syncStatus: "VERIFIED",
+        originalAuthorizedQty: 102.88,
+        confirmedRemainingQty: 102.88,
+        executedPartialQty: 0,
+        entryPrice: 0.971,
+        markPrice: 0.966,
+        leverage: 20,
+        unrealizedPnlUsd: 0.55,
+        realizedPnlUsd: 0,
+        exchangeStopLoss: null,
+        exchangeTakeProfit: null,
+        liquidationPrice: 1.01,
+        tp1Completed: false,
+        tp2Completed: false,
+        tp3Completed: false,
+        tp1ExecutedQty: 0,
+        tp2ExecutedQty: 0,
+        tp3ExecutedQty: 0,
+        breakEvenActivated: false,
+        netBreakEvenPrice: null,
+        trailingStopPrice: null,
+        exchangeUpdatedAtMs: nowMs,
+        lastReconciledAtMs: nowMs,
+        openedAtMs: nowMs - 600_000,
+        closedAtMs: null
+    };
+    const livePos = {
+        exchange: "BYBIT",
+        environment: "DEMO",
+        symbol: "RPLUSDT",
+        side: "SHORT",
+        positionIdx: 0,
+        positionMode: "ONE_WAY",
+        quantity: 102.88,
+        entryPrice: 0.971,
+        markPrice: 0.966,
+        leverage: 20,
+        unrealizedPnlUsd: 0.55,
+        liquidationPrice: 1.01,
+        stopLoss: null,
+        takeProfit: null,
+        exchangeUpdatedAtMs: nowMs
+    };
+
+    const barsBearish = Array.from({ length: 60 }, (_, idx) => {
+        const close = 1.03 - idx * 0.0011;
+        return { openTimeMs: nowMs - (60 - idx) * 15 * 60_000, open: close + 0.001, high: close + 0.003, low: close - 0.003, close, volume: 1000 };
+    });
+
+    const bundle = derivePositionSignalsFromKlines({
+        side: "SHORT",
+        entryPrice: 0.971,
+        markPrice: 0.966,
+        currentStopLoss: null,
+        currentTakeProfit: null,
+        leverage: 20,
+        bars15m: barsBearish,
+        bars1h: barsBearish,
+        bars4h: barsBearish,
+        fundingRatePer8hPct: 0.01,
+        nowMs,
+        dataSource: "BYBIT_PUBLIC"
+    });
+    assert.equal(bundle.trendBias, "BEARISH");
+    assert.ok(bundle.signals.recommendedInitialSl > 0.966);
+    assert.ok(bundle.signals.tp1TargetPrice < 0.966);
+    assert.ok(bundle.signals.tp2TargetPrice < bundle.signals.tp1TargetPrice);
+
+    // Step 1: Must propose SET_INITIAL_SL first when SL is missing
+    const eval1 = evaluatePositionManagementCycle({
+        record,
+        livePosition: livePos,
+        settings,
+        rules: rplRules,
+        signals: bundle.signals,
+        nowMs
+    });
+    assert.equal(eval1.proposedAction?.actionKind, "SET_INITIAL_SL");
+    assert.ok((eval1.proposedAction?.proposedStopLoss ?? 0) > 0.966);
+
+    const execSl = await executeGuardedManagementAction({
+        actorUserId: "u1",
+        credentialOwnerUserId: "u1",
+        settings,
+        record,
+        livePosition: livePos,
+        rules: rplRules,
+        action: eval1.proposedAction,
+        alreadyExecutedKeys: new Set(),
+        marketDataTimestampMs: bundle.signals.marketDataTimestampMs,
+        hasExecutionLock: true,
+        nowMs,
+        executeClose: async () => { throw new Error("Not closing yet"); },
+        executeStopLossUpdate: async (sl) => ({
+            success: true,
+            exchange: "BYBIT",
+            environment: "DEMO",
+            symbol: "RPLUSDT",
+            positionSide: "SHORT",
+            appliedStopLoss: sl,
+            orderId: null,
+            error: null,
+            rawCode: "0",
+            verifiedAtMs: nowMs
+        })
+    });
+    assert.equal(execSl.executed, true);
+    assert.ok((execSl.appliedStopLoss ?? 0) > 0.966);
+
+    // Step 2: Once SL is set, must immediately propose UPDATE_TP when exchange TP is missing
+    const eval2 = evaluatePositionManagementCycle({
+        record: execSl.updatedRecord,
+        livePosition: { ...livePos, stopLoss: execSl.appliedStopLoss },
+        settings,
+        rules: rplRules,
+        signals: bundle.signals,
+        nowMs
+    });
+    assert.equal(eval2.proposedAction?.actionKind, "UPDATE_TP");
+    assert.ok((eval2.proposedAction?.proposedTakeProfit ?? 999) < 0.966);
+});
+
+test("15. Trend weakening compresses TP targets closer and enables earlier trailing SL protection", () => {
+    const nowMs = 1_700_000_000_000;
+    const strongBullBars = Array.from({ length: 60 }, (_, idx) => {
+        const close = 100 + idx * 0.6;
+        return { openTimeMs: nowMs - (60 - idx) * 15 * 60_000, open: close - 0.3, high: close + 0.5, low: close - 0.5, close, volume: 1000 };
+    });
+    const weakReversalBars = Array.from({ length: 60 }, (_, idx) => {
+        const close = idx < 45 ? 100 + idx * 0.5 : 122 - (idx - 45) * 1.1;
+        return { openTimeMs: nowMs - (60 - idx) * 15 * 60_000, open: close + 0.2, high: close + 0.6, low: close - 0.6, close, volume: 1000 };
+    });
+
+    const strongLong = derivePositionSignalsFromKlines({
+        side: "LONG",
+        entryPrice: 120,
+        markPrice: 135,
+        currentStopLoss: 116,
+        currentTakeProfit: null,
+        leverage: 10,
+        bars15m: strongBullBars,
+        bars1h: strongBullBars,
+        bars4h: strongBullBars,
+        fundingRatePer8hPct: 0.01,
+        nowMs,
+        dataSource: "BINANCE_PUBLIC"
+    });
+    const weakLong = derivePositionSignalsFromKlines({
+        side: "LONG",
+        entryPrice: 105,
+        markPrice: 106,
+        currentStopLoss: 101,
+        currentTakeProfit: null,
+        leverage: 10,
+        bars15m: weakReversalBars,
+        bars1h: weakReversalBars,
+        bars4h: weakReversalBars,
+        fundingRatePer8hPct: 0.01,
+        nowMs,
+        dataSource: "BINANCE_PUBLIC"
+    });
+
+    assert.equal(strongLong.trendBias, "BULLISH");
+    assert.ok(strongLong.signals.trendStrengthScore > weakLong.signals.trendStrengthScore);
+    assert.ok(weakLong.signals.reversalRiskScore > strongLong.signals.reversalRiskScore);
+    // Strong trend sets wider R-multiple TP target than reversing trend
+    assert.ok(strongLong.signals.tp1TargetPrice - 120 > weakLong.signals.tp1TargetPrice - 105);
 });

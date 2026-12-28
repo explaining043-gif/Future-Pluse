@@ -2064,7 +2064,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                         events = snapshot.events
                     )
                 }
-                if (triggerPassiveSyncIfEmpty && snapshot.positions.isEmpty() && !prev.isReconciling) {
+                if (triggerPassiveSyncIfEmpty && snapshot.openPositions.isEmpty() && !prev.isReconciling) {
                     val connectedCred = snapshot.credentials.firstOrNull {
                         it.connectionStatus.equals("CONNECTED", ignoreCase = true)
                     }
@@ -2117,6 +2117,10 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateAutoManagementBybit(enabled: Boolean) = updateAutoManagementToggle {
         autoManagementRepo.updateSettings(bybitEnabled = enabled)
+    }
+
+    fun updateAutoManagementTrailingMode(trailingMode: String) = updateAutoManagementToggle {
+        autoManagementRepo.updateSettings(trailingMode = trailingMode)
     }
 
     fun toggleManagedPosition(positionKey: String, enabled: Boolean) = updateAutoManagementToggle {

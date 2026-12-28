@@ -886,3 +886,15 @@ test("15. Trend weakening compresses TP targets closer and enables earlier trail
     // Strong trend sets wider R-multiple TP target than reversing trend
     assert.ok(strongLong.signals.tp1TargetPrice - 120 > weakLong.signals.tp1TargetPrice - 105);
 });
+
+test("16. Edge Functions never call Promise-only .catch() on PostgrestFilterBuilder rpc() calls", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const source = fs.readFileSync(
+        path.join(process.cwd(), "supabase/functions/auto-position-manager/index.ts"),
+        "utf8"
+    );
+    assert.equal(/\.rpc\([\s\S]{0,240}\)\s*\.catch\s*\(/.test(source), false);
+    assert.equal(/\.from\([\s\S]{0,240}\)\s*\.(select|insert|upsert|update|delete)\([\s\S]{0,240}\)\.catch\s*\(/.test(source), false);
+});
+

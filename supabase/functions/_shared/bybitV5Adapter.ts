@@ -212,6 +212,10 @@ export class BybitV5Adapter {
                 throw new Error(`Bybit malformed response HTTP ${resp.status} on ${path}`);
             }
             if (json.retCode !== 0) {
+                if (json.retCode === 10002 && attempt < maxRetries) {
+                    await this.syncServerTime().catch(() => 0);
+                    continue;
+                }
                 throw new Error(`Bybit API error (${json.retCode}) on ${path}: ${String(json.retMsg ?? "").slice(0, 180)}`);
             }
             return {
@@ -269,12 +273,31 @@ export class BybitV5Adapter {
 
     async fetchSymbolRules(symbol: string): Promise<ExchangeSymbolRules> {
         const cleanSym = symbol.trim().toUpperCase();
-        const url = `${this.baseUrl}/v5/market/instruments-info?category=linear&symbol=${encodeURIComponent(cleanSym)}`;
-        const resp = await this.fetchFn(url, { signal: AbortSignal.timeout(10_000) });
-        if (!resp.ok) throw new Error(`Bybit instruments-info HTTP ${resp.status}`);
-        const json = await resp.json() as { retCode?: number; result?: { list?: any[] } };
-        const info = json?.result?.list?.[0];
-        if (!info) throw new Error(`Symbol ${cleanSym} not found on Bybit V5 Linear`);
+        const candidateBases = this.baseUrl === "https://api.bybit.com"
+            ? [this.baseUrl]
+            : [this.baseUrl, "https://api.bybit.com"];
+
+        let info: any = null;
+        let lastErr: string | null = null;
+        for (const base of candidateBases) {
+            try {
+                const url = `${base}/v5/market/instruments-info?category=linear&symbol=${encodeURIComponent(cleanSym)}`;
+                const resp = await this.fetchFn(url, { signal: AbortSignal.timeout(10_000) });
+                if (!resp.ok) {
+                    lastErr = `Bybit instruments-info HTTP ${resp.status}`;
+                    continue;
+                }
+                const json = await resp.json() as { retCode?: number; result?: { list?: any[] } };
+                const candidate = json?.result?.list?.[0];
+                if (candidate) {
+                    info = candidate;
+                    break;
+                }
+            } catch (err: unknown) {
+                lastErr = err instanceof Error ? err.message : String(err);
+            }
+        }
+        if (!info) throw new Error(lastErr ?? `Symbol ${cleanSym} not found on Bybit V5 Linear`);
 
         const lot = info.lotSizeFilter ?? {};
         const price = info.priceFilter ?? {};

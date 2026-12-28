@@ -9,6 +9,19 @@ import {
     type TfCachedPayload
 } from "../_shared/mtfEngine.ts";
 import {
+    ATLAS_CONFIG_VERSION,
+    ATLAS_ENGINE_ID,
+    ATLAS_ENGINE_VERSION,
+    buildSharedOrionBundleFromBinanceCandles,
+    checkOrionProductionPublishEligibility,
+    mapOrionDecisionToTradingSignalRow,
+    resolveActiveEngineGroups,
+    runAtlasEngineEvaluation,
+    runOrionEngineEvaluation,
+    type EngineId,
+    type EngineJobDescriptor
+} from "../_shared/engineRouter.ts";
+import {
     expectedLatestClosedTimeMs,
     TIMEFRAME_DURATION_MS,
     type TimeframeCode
@@ -240,7 +253,8 @@ async function processSymbol(
     cachedRowsByTf: Map<string, any>,
     nowMs: number,
     expectedClosed: Record<"1h" | "4h" | "1d", number>,
-    cachedHistoricalReport: HistoricalIntelligenceReport | null = null
+    cachedHistoricalReport: HistoricalIntelligenceReport | null = null,
+    includeOrionCandles: boolean = false
 ) {
     const htfSources: Partial<Record<"1h" | "4h" | "1d", HtfEvaluationSource>> = {};
     const fetchList: Array<{ tf: "1h" | "4h" | "1d"; limit: number }> = [];
@@ -252,7 +266,7 @@ async function processSymbol(
         const closedAt = row ? Number(row.closed_candle_time) : 0;
         const isFreshBoundary = closedAt === expectedClosed[tf] && (nowMs - closedAt) <= maxAge;
 
-        if (row && isFreshBoundary && isValidCachedPayload(row.payload_json)) {
+        if (!includeOrionCandles && row && isFreshBoundary && isValidCachedPayload(row.payload_json)) {
             htfSources[tf] = { kind: "cached", payload: row.payload_json };
             reusedHtfCount++;
         } else {
@@ -269,20 +283,21 @@ async function processSymbol(
         htfSources[item.tf] = { kind: "candles", candles: fetchedHtf[idx] };
     });
 
-    const analysis = evaluateCloudSymbolWithCache(
+    const atlasOut = runAtlasEngineEvaluation({
         symbol,
-        c15m,
+        candles15m: c15m,
         htfSources,
         fundingRate,
         nowMs,
-        false,
-        null,
-        "BINANCE_FUTURES",
-        null,
-        null,
+        exchange: "BINANCE_FUTURES",
         cachedHistoricalReport
-    );
-    return { analysis, reusedHtfCount, candles15m: c15m };
+    });
+    return {
+        analysis: atlasOut.analysis,
+        reusedHtfCount,
+        candles15m: c15m,
+        htfSources
+    };
 }
 
 function deriveElliottInsightFromInstitutional(
@@ -361,7 +376,12 @@ Deno.serve(async (req) => {
         });
     }
 
-    let body: { chainDepth?: number; cycleId?: string } = {};
+    let body: {
+        chainDepth?: number;
+        cycleId?: string;
+        activeEngines?: string[];
+        engineJobs?: EngineJobDescriptor[];
+    } = {};
     try {
         if (req.method === "POST") {
             const raw = await req.text();
@@ -377,6 +397,27 @@ Deno.serve(async (req) => {
     const requestedCycleId = typeof body.cycleId === "string" && body.cycleId.length > 0 ? body.cycleId : null;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
     const workerId = `worker_${crypto.randomUUID().slice(0, 8)}`;
+
+    // Active-Engine-Driven Cloud Scanning: resolve which engines are genuinely selected by users
+    const initialGroups = await resolveActiveEngineGroups(supabase);
+    const requestedEngines: EngineId[] = Array.isArray(body.activeEngines) && body.activeEngines.length > 0
+        ? body.activeEngines
+            .map((e) => (String(e).trim().toUpperCase() === "ORION" ? "ORION" : "ATLAS"))
+            .filter((v, idx, arr) => arr.indexOf(v) === idx)
+        : initialGroups.activeEngines;
+    const activeEngines: EngineId[] = requestedEngines.filter((e) => initialGroups.activeEngines.includes(e));
+    const engineJobs: EngineJobDescriptor[] = Array.isArray(body.engineJobs) && body.engineJobs.length > 0
+        ? body.engineJobs
+        : initialGroups.engineJobs;
+    const runAtlas = activeEngines.includes("ATLAS");
+    const runOrion = activeEngines.includes("ORION");
+    const atlasJobRevision = engineJobs.find((j) => j.engine_id === "ATLAS")?.selection_revision
+        ?? initialGroups.engineJobs.find((j) => j.engine_id === "ATLAS")?.selection_revision
+        ?? 1;
+    const orionJobRevision = engineJobs.find((j) => j.engine_id === "ORION")?.selection_revision
+        ?? initialGroups.engineJobs.find((j) => j.engine_id === "ORION")?.selection_revision
+        ?? initialGroups.maxOrionRevision
+        ?? 1;
 
     const callInternal = async (
         fnName: string,
@@ -656,6 +697,7 @@ Deno.serve(async (req) => {
         const insertedSignalIds: string[] = [];
         const symbolUpdates: any[] = [];
         const analyzedBatch: Array<{ symbol: string; analysis: CloudAnalysisResult; reusedHtfCount: number; candles15m: MonitoringCandleBar[] }> = [];
+        const orionSignalRows: Array<Record<string, unknown>> = [];
 
         // 3. Evaluate deterministic 4-TF quantitative pipeline in bounded concurrency pairs of 2
         for (let i = 0; i < symbols.length; i += 2) {
@@ -680,7 +722,8 @@ Deno.serve(async (req) => {
                         tfCacheBySymbol.get(sym) ?? new Map(),
                         nowMs,
                         expectedClosed,
-                        cachedHistoricalMap.get(sym) ?? null
+                        cachedHistoricalMap.get(sym) ?? null,
+                        runOrion
                     )
                 )
             );
@@ -706,9 +749,42 @@ Deno.serve(async (req) => {
                     continue;
                 }
 
-                const { analysis, reusedHtfCount, candles15m } = res.value;
+                const { analysis, reusedHtfCount, candles15m, htfSources } = res.value;
                 totalReusedHtf += reusedHtfCount;
                 analyzedBatch.push({ symbol: sym, analysis, reusedHtfCount, candles15m });
+
+                // Independent ORION execution (Active-Engine-Driven): reuses raw perpetual candles safely
+                if (runOrion) {
+                    const c1h = htfSources["1h"]?.kind === "candles" ? htfSources["1h"].candles : [];
+                    const c4h = htfSources["4h"]?.kind === "candles" ? htfSources["4h"].candles : [];
+                    const c1d = htfSources["1d"]?.kind === "candles" ? htfSources["1d"].candles : [];
+                    const orionBundle = buildSharedOrionBundleFromBinanceCandles({
+                        symbol: sym,
+                        candles15m,
+                        candles1h: c1h,
+                        candles4h: c4h,
+                        candles1d: c1d,
+                        fundingRate: fundingMap.get(sym) ?? null,
+                        nowMs
+                    });
+                    if (orionBundle) {
+                        const orionDecision = runOrionEngineEvaluation({
+                            bundle: orionBundle,
+                            userId: null,
+                            isShadowMode: false
+                        });
+                        const pubCheck = checkOrionProductionPublishEligibility(orionDecision);
+                        if (pubCheck.eligible) {
+                            orionSignalRows.push(
+                                mapOrionDecisionToTradingSignalRow({
+                                    decision: orionDecision,
+                                    selectionRevision: orionJobRevision,
+                                    nowIso
+                                })
+                            );
+                        }
+                    }
+                }
                 successCount++;
             }
         }
@@ -1096,7 +1172,9 @@ Deno.serve(async (req) => {
                     createdAtMs: nowMs
                 };
 
-                const { data: insertedRows, error: sigErr } = await supabase
+                const { data: insertedRows, error: sigErr } = !runAtlas
+                    ? { data: [], error: null }
+                    : await supabase
                     .from("trading_signals")
                     .upsert({
                         symbol: sym,
@@ -1114,7 +1192,10 @@ Deno.serve(async (req) => {
                         confidence_score: analysis.confluenceScore,
                         signal_quality: analysis.signalQuality,
                         regime: analysis.regime,
-                        engine_version: "v4-adaptive-persistence",
+                        engine_id: ATLAS_ENGINE_ID,
+                        engine_version: ATLAS_ENGINE_VERSION,
+                        configuration_version: ATLAS_CONFIG_VERSION,
+                        selection_revision: atlasJobRevision,
                         signal_reason: analysis.signalReason,
                         invalidation_condition: analysis.invalidationCondition,
                         score_summary: analysis.scoreSummary,
@@ -1147,6 +1228,29 @@ Deno.serve(async (req) => {
                         if (row?.signal_id) insertedSignalIds.push(row.signal_id);
                     }
                     recentSignalMap.set(cooldownKey, analysis.candleConfirmationTime);
+                }
+            }
+        }
+
+        // Stale-worker guard & publish for independent ORION production decisions
+        if (orionSignalRows.length > 0 && runOrion) {
+            const latestGroups = await resolveActiveEngineGroups(supabase);
+            if (!latestGroups.hasOrionUsers || orionJobRevision < latestGroups.minOrionRevision) {
+                logger.warn("orion_stale_publish", "ORION_STALE_WORKER_REJECTED",
+                    `Rejected ${orionSignalRows.length} stale ORION signal(s): jobRev=${orionJobRevision}, activeOrionUsers=${latestGroups.orionCount}`);
+            } else {
+                for (const row of orionSignalRows) {
+                    const { data: orionInserted, error: orionPubErr } = await supabase
+                        .from("trading_signals")
+                        .upsert(row, { onConflict: "dedupe_key", ignoreDuplicates: true })
+                        .select("signal_id");
+                    if (orionPubErr) {
+                        logger.warn("orion_publish", "ORION_SIGNAL_UPSERT_WARN", orionPubErr.message);
+                    } else if (Array.isArray(orionInserted)) {
+                        for (const r of orionInserted) {
+                            if (r?.signal_id) insertedSignalIds.push(r.signal_id);
+                        }
+                    }
                 }
             }
         }
@@ -1398,7 +1502,9 @@ Deno.serve(async (req) => {
                 backgroundTasks.push(
                     callInternal("scanner-worker", "self_chain_worker", {
                         cycleId,
-                        chainDepth: chainDepth + 1
+                        chainDepth: chainDepth + 1,
+                        activeEngines,
+                        engineJobs
                     }, cycleId, claimedBatchId, batchRetryCount, { timeoutMs: 30_000, isAsyncHandoff: true })
                 );
             }

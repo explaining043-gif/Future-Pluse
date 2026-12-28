@@ -109,6 +109,7 @@ function formatSignalNotificationText(
     const dirLabel = isLong ? "LONG" : "SHORT";
     const symbol = asFcmStr(sig?.symbol, "MARKET");
     const tf = asFcmStr(sig?.entry_timeframe, "15m");
+    const engineId = asFcmStr(sig?.engine_id, "ATLAS").trim().toUpperCase() === "ORION" ? "ORION" : "ATLAS";
     const aiTag = aiStatus.toUpperCase() === "AI APPROVED" ? " • AI" : "";
     const normEvt = String(eventType || "SIGNAL_CONFIRMED").toUpperCase();
     const prefix =
@@ -119,7 +120,7 @@ function formatSignalNotificationText(
         : normEvt === "SIGNAL_INVALIDATED" ? "INVALIDATED • "
         : normEvt === "SIGNAL_WARNING" ? "WARNING • "
         : "";
-    const title = `${prefix}${dirLabel} ${symbol} (${tf})${aiTag}`;
+    const title = `[${engineId}] ${prefix}${dirLabel} ${symbol} (${tf})${aiTag}`;
 
     const parts: string[] = [];
     const entry = Number(sig?.entry_price);
@@ -249,7 +250,11 @@ export function buildHighPriorityDataFcmPayload(params: {
                 invalidation_condition: asFcmStr(sig.invalidation_condition).slice(0, 260),
                 score_summary: asFcmStr(sig.score_summary).slice(0, 220),
                 candle_confirmation_time_ms: asFcmStr(sig.candle_confirmation_time_ms),
-                expires_at_ms: asFcmStr(sig.expires_at_ms)
+                expires_at_ms: asFcmStr(sig.expires_at_ms),
+                engine_id: asFcmStr(sig?.engine_id, "ATLAS").trim().toUpperCase() === "ORION" ? "ORION" : "ATLAS",
+                engine_version: asFcmStr(sig?.engine_version, "v4-adaptive-persistence"),
+                configuration_version: asFcmStr(sig?.configuration_version, "atlas-cfg-1.0.0"),
+                selection_revision: asFcmStr(sig?.selection_revision, "1")
             }
         }
     };

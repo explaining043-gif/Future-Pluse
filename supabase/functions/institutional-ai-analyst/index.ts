@@ -11,6 +11,12 @@ import { createSupabaseInstitutionalCacheRepo } from "../_shared/institutionalGe
 import { sanitizeSymbol } from "../_shared/institutionalGeminiSchemas.ts";
 import { runGeminiChiefTraderAnalysis } from "../_shared/geminiChiefTrader.ts";
 import { validateTradeWithRiskFirewall } from "../_shared/riskFirewall.ts";
+import {
+    buildSharedOrionBundleFromBinanceCandles,
+    resolveUserEngineSelection,
+    runAtlasEngineEvaluation,
+    runOrionEngineEvaluation
+} from "../_shared/engineRouter.ts";
 
 Deno.serve(async (req) => {
     const logger = createFunctionLogger("institutional-ai-analyst", req);
@@ -71,20 +77,61 @@ Deno.serve(async (req) => {
             fetchBinanceKlines(symbol, "1d", 100)
         ]);
 
-        const analysis = evaluateCloudSymbolWithCache(
+        supabase = createClient(supabaseUrl, supabaseServiceKey);
+        const requestedUserId = typeof body?.userId === "string" && body.userId.trim() ? body.userId.trim() : null;
+        const userSelection = await resolveUserEngineSelection(supabase, requestedUserId);
+        const effectiveEngine = body?.engineId === "ORION" || userSelection.active_engine_id === "ORION"
+            ? (userSelection.orion_production_approved || body?.forceShadowMode === true ? "ORION" : "ATLAS")
+            : "ATLAS";
+
+        if (effectiveEngine === "ORION") {
+            const orionBundle = buildSharedOrionBundleFromBinanceCandles({
+                symbol,
+                candles15m: c15m,
+                candles1h: c1h,
+                candles4h: c4h,
+                candles1d: c1d,
+                fundingRate: typeof body?.fundingRate === "number" ? body.fundingRate : null,
+                nowMs
+            });
+            if (!orionBundle) {
+                return new Response(JSON.stringify({
+                    engine_id: "ORION",
+                    status: "DATA_PENDING",
+                    reason: "Insufficient perpetual MTF candles for ORION analysis",
+                    requestId: logger.requestId,
+                    executionId: logger.executionId
+                }), { headers: logger.responseHeaders(), status: 200 });
+            }
+            const orionDecision = runOrionEngineEvaluation({
+                bundle: orionBundle,
+                userId: requestedUserId,
+                isShadowMode: body?.forceShadowMode === true || !userSelection.orion_production_approved
+            });
+            return new Response(JSON.stringify({
+                engine_id: "ORION",
+                engine_version: orionDecision.engine_version,
+                configuration_version: orionDecision.configuration_version,
+                selection_revision: userSelection.selection_revision,
+                decision: orionDecision,
+                requestId: logger.requestId,
+                executionId: logger.executionId
+            }), { headers: logger.responseHeaders(), status: 200 });
+        }
+
+        const atlasOutput = runAtlasEngineEvaluation({
             symbol,
-            c15m,
-            {
+            candles15m: c15m,
+            htfSources: {
                 "1h": { kind: "candles", candles: c1h },
                 "4h": { kind: "candles", candles: c4h },
                 "1d": { kind: "candles", candles: c1d }
             },
-            typeof body?.fundingRate === "number" ? body.fundingRate : null,
-            nowMs,
-            false
-        );
+            fundingRate: typeof body?.fundingRate === "number" ? body.fundingRate : null,
+            nowMs
+        });
+        const analysis = atlasOutput.analysis;
 
-        supabase = createClient(supabaseUrl, supabaseServiceKey);
         const cacheRepo = createSupabaseInstitutionalCacheRepo(supabase);
         const budgetRepo = createSupabaseBudgetRepo(supabase);
 

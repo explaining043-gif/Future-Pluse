@@ -164,11 +164,12 @@ object SignalAlertEngine {
                 isFuturesSignalRule -> SignalAlertCategory.ENTRY_SIGNAL
                 else -> SignalAlertCategory.NORMAL_SIGNAL_UPDATE
             }
+            if (analysis.isShadowMode || analysis.isDataPending) continue
             triggered += TriggeredAlertEvent(
                 id = UUID.randomUUID().toString(),
                 symbol = analysis.symbol,
                 timeframeCode = analysis.timeframe.code,
-                title = title,
+                title = "[${analysis.engineId}] $title",
                 message = matchedReason,
                 directionName = dirName,
                 triggerPrice = planEntry,
@@ -179,7 +180,11 @@ object SignalAlertEngine {
                 signalId = ha?.signalId,
                 alertCategory = alertCategory,
                 signalVersion = ha?.signalVersion ?: 1,
-                marketCategory = ha?.marketCategory ?: "Futures Perpetual"
+                marketCategory = ha?.marketCategory ?: "Futures Perpetual",
+                engineId = analysis.engineId,
+                engineVersion = analysis.engineVersion,
+                configurationVersion = analysis.configurationVersion,
+                selectionRevision = analysis.selectionRevision
             )
         }
 
@@ -188,6 +193,8 @@ object SignalAlertEngine {
             val monitoredSet = botConfig.watchlist.map { it.trim().uppercase() }.toSet()
             for (analysis in analyses) {
                 if (analysis.symbol.trim().uppercase() !in monitoredSet) continue
+                // Never fire production alerts from Shadow Mode or DATA_PENDING analyses
+                if (analysis.isShadowMode || analysis.isDataPending) continue
                 // Never fire perpetual Futures watchlist alerts on Spot fallback data
                 if (analysis.ticker.feedSource == MarketFeedSource.BINANCE_VISION_MIRROR) continue
 
@@ -218,7 +225,7 @@ object SignalAlertEngine {
                             id = UUID.randomUUID().toString(),
                             symbol = analysis.symbol,
                             timeframeCode = analysis.timeframe.code,
-                            title = "${ha.decision.label} • ${analysis.symbol} (${analysis.timeframe.label}) • ${ha.confluenceScore}/100",
+                            title = "[${analysis.engineId}] ${ha.decision.label} • ${analysis.symbol} (${analysis.timeframe.label}) • ${ha.confluenceScore}/100",
                             message = "${ha.signalQuality.label} • Net R:R ${String.format(Locale.US, "%.2f", plan.netRiskRewardTp2)}R at ${formatPrice(plan.entryPrice)}",
                             directionName = dirEnum.name,
                             triggerPrice = plan.entryPrice,
@@ -229,7 +236,11 @@ object SignalAlertEngine {
                             signalId = ha.signalId,
                             alertCategory = SignalAlertCategory.ENTRY_SIGNAL,
                             signalVersion = ha.signalVersion,
-                            marketCategory = ha.marketCategory
+                            marketCategory = ha.marketCategory,
+                            engineId = analysis.engineId,
+                            engineVersion = analysis.engineVersion,
+                            configurationVersion = analysis.configurationVersion,
+                            selectionRevision = analysis.selectionRevision
                         )
                     }
                 } else {
@@ -261,7 +272,7 @@ object SignalAlertEngine {
                             id = UUID.randomUUID().toString(),
                             symbol = analysis.symbol,
                             timeframeCode = analysis.timeframe.code,
-                            title = "$prefix • ${analysis.symbol} (${analysis.timeframe.label}) • ${analysis.confidencePct}%",
+                            title = "[${analysis.engineId}] $prefix • ${analysis.symbol} (${analysis.timeframe.label}) • ${analysis.confidencePct}%",
                             message = "$topFactor at ${formatPrice(plan.entryPrice)}",
                             directionName = analysis.direction.name,
                             triggerPrice = plan.entryPrice,
@@ -269,7 +280,11 @@ object SignalAlertEngine {
                             takeProfit1 = plan.takeProfit1,
                             confidencePct = analysis.confidencePct,
                             triggeredAtMillis = nowMillis,
-                            alertCategory = SignalAlertCategory.ENTRY_SIGNAL
+                            alertCategory = SignalAlertCategory.ENTRY_SIGNAL,
+                            engineId = analysis.engineId,
+                            engineVersion = analysis.engineVersion,
+                            configurationVersion = analysis.configurationVersion,
+                            selectionRevision = analysis.selectionRevision
                         )
                     }
                 }
@@ -313,7 +328,7 @@ object SignalAlertEngine {
                             id = UUID.randomUUID().toString(),
                             symbol = analysis.symbol,
                             timeframeCode = analysis.timeframe.code,
-                            title = "${reversal.reversalDirection.label} • ${analysis.symbol} (${analysis.timeframe.label}) • ${reversal.reversalRiskScore}/100",
+                            title = "[${analysis.engineId}] ${reversal.reversalDirection.label} • ${analysis.symbol} (${analysis.timeframe.label}) • ${reversal.reversalRiskScore}/100",
                             message = "${reversal.riskLevel.label}$invText — $evidence",
                             directionName = dirEnum.name,
                             triggerPrice = refPrice,
@@ -324,7 +339,11 @@ object SignalAlertEngine {
                             signalId = ha.signalId,
                             alertCategory = revCategory,
                             signalVersion = ha.signalVersion,
-                            marketCategory = ha.marketCategory
+                            marketCategory = ha.marketCategory,
+                            engineId = analysis.engineId,
+                            engineVersion = analysis.engineVersion,
+                            configurationVersion = analysis.configurationVersion,
+                            selectionRevision = analysis.selectionRevision
                         )
                     }
                 }

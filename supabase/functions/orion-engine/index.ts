@@ -17,6 +17,14 @@ import {
     resolveOrionGeminiConfig,
     runOrionGeminiValidation
 } from "../_shared/orion/orionGeminiAnalyst.ts";
+import {
+    ATLAS_CONFIG_VERSION,
+    ATLAS_ENGINE_VERSION,
+    checkOrionProductionPublishEligibility,
+    mapOrionDecisionToTradingSignalRow,
+    mapPreferenceRowToSelection,
+    validateJobSelectionFreshness
+} from "../_shared/engineRouter.ts";
 
 const CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
@@ -107,15 +115,32 @@ Deno.serve(async (req) => {
                     .limit(10)
             ]);
 
-            const preferences = prefsRes.data ?? {
-                active_engine: "ATLAS",
-                orion_shadow_mode_enabled: true,
-                orion_production_approved: false,
-                orion_approved_at: null,
-                live_auto_trading_enabled: false,
-                engine_config_version: ORION_CONFIG_VERSION,
-                selection_revision: 1
-            };
+            const selection = mapPreferenceRowToSelection(prefsRes.data, userId);
+            const preferences = prefsRes.data
+                ? {
+                    ...prefsRes.data,
+                    active_engine: selection.active_engine_id,
+                    active_engine_id: selection.active_engine_id,
+                    engine_version: selection.engine_version,
+                    configuration_version: selection.configuration_version,
+                    selection_revision: selection.selection_revision,
+                    activation_status: selection.activation_status,
+                    activation_timestamp: selection.activation_timestamp
+                }
+                : {
+                    active_engine: "ATLAS",
+                    active_engine_id: "ATLAS",
+                    engine_version: ATLAS_ENGINE_VERSION,
+                    configuration_version: ATLAS_CONFIG_VERSION,
+                    orion_shadow_mode_enabled: true,
+                    orion_production_approved: false,
+                    orion_approved_at: null,
+                    live_auto_trading_enabled: false,
+                    engine_config_version: ATLAS_CONFIG_VERSION,
+                    selection_revision: 1,
+                    activation_status: "ACTIVE",
+                    activation_timestamp: null
+                };
 
             const geminiCfg = resolveOrionGeminiConfig();
             return jsonResponse({
@@ -169,29 +194,76 @@ Deno.serve(async (req) => {
                 }, 403);
             }
 
-            const nextRevision = Number(existing?.selection_revision ?? 0) + 1;
+            const expectedRevision = typeof body.expected_revision === "number" && Number.isFinite(body.expected_revision)
+                ? Math.floor(body.expected_revision)
+                : null;
+            const currentRevision = Number(existing?.selection_revision ?? 0);
+            if (existing && expectedRevision !== null && currentRevision !== expectedRevision) {
+                return jsonResponse({
+                    error: `STALE_REVISION: expected revision ${expectedRevision}, current revision is ${currentRevision}. Please refresh and retry.`,
+                    code: "STALE_REVISION",
+                    current_revision: currentRevision,
+                    preferences: mapPreferenceRowToSelection(existing, userId)
+                }, 409);
+            }
+
+            const nextRevision = currentRevision + 1;
             const nowIso = new Date().toISOString();
-            const { data: saved, error: upsertErr } = await admin
+            const nextVersion = requestedEngine === "ORION" ? ORION_ENGINE_VERSION : ATLAS_ENGINE_VERSION;
+            const nextConfigVersion = requestedEngine === "ORION" ? ORION_CONFIG_VERSION : ATLAS_CONFIG_VERSION;
+
+            const basePayload: Record<string, unknown> = {
+                user_id: userId,
+                active_engine: requestedEngine,
+                orion_shadow_mode_enabled: nextShadow,
+                orion_production_approved: nextApproved,
+                orion_approved_at: requestedEngine === "ORION"
+                    ? (existing?.orion_approved_at ?? nowIso)
+                    : (existing?.orion_approved_at ?? null),
+                live_auto_trading_enabled: false,
+                engine_config_version: nextConfigVersion,
+                selection_revision: nextRevision,
+                updated_at: nowIso
+            };
+
+            let { data: saved, error: upsertErr } = await admin
                 .from("user_engine_preferences")
                 .upsert({
-                    user_id: userId,
-                    active_engine: requestedEngine,
-                    orion_shadow_mode_enabled: nextShadow,
-                    orion_production_approved: nextApproved,
-                    orion_approved_at: requestedEngine === "ORION"
-                        ? (existing?.orion_approved_at ?? nowIso)
-                        : (existing?.orion_approved_at ?? null),
-                    live_auto_trading_enabled: false,
-                    selection_revision: nextRevision,
-                    updated_at: nowIso
+                    ...basePayload,
+                    engine_version: nextVersion,
+                    activation_status: "ACTIVE",
+                    activation_timestamp: nowIso
                 }, { onConflict: "user_id" })
                 .select("*")
                 .single();
 
+            // Backwards compatibility if migration 20261229000000 has not been applied on remote DB yet
+            if (upsertErr && /column .* does not exist/i.test(upsertErr.message)) {
+                const retry = await admin
+                    .from("user_engine_preferences")
+                    .upsert(basePayload, { onConflict: "user_id" })
+                    .select("*")
+                    .single();
+                saved = retry.data;
+                upsertErr = retry.error;
+            }
+
             if (upsertErr) {
                 return jsonResponse({ error: sanitizeLogMessage(upsertErr.message) }, 500);
             }
-            return jsonResponse({ preferences: saved }, 200);
+            const normalized = mapPreferenceRowToSelection(saved, userId);
+            return jsonResponse({
+                preferences: {
+                    ...saved,
+                    active_engine: normalized.active_engine_id,
+                    active_engine_id: normalized.active_engine_id,
+                    engine_version: normalized.engine_version,
+                    configuration_version: normalized.configuration_version,
+                    selection_revision: normalized.selection_revision,
+                    activation_status: normalized.activation_status,
+                    activation_timestamp: normalized.activation_timestamp ?? nowIso
+                }
+            }, 200);
         }
 
         // 2. Analyze single symbol on Binance or Bybit perpetuals (Shadow Mode enforced when unapproved)
@@ -214,15 +286,22 @@ Deno.serve(async (req) => {
                 .limit(1)
                 .maybeSingle();
 
-            // Always run in Shadow Mode unless user explicitly approved production AND selected ORION
+            // Always run in Shadow Mode unless caller explicitly targets production AND user approved ORION
             let isShadowMode = true;
+            let userSelectionRevision = 1;
+            let userPrefRow: Record<string, any> | null = null;
             if (userId) {
                 const { data: pref } = await admin
                     .from("user_engine_preferences")
-                    .select("active_engine, orion_production_approved")
+                    .select("*")
                     .eq("user_id", userId)
                     .maybeSingle();
-                if (pref?.active_engine === "ORION" && pref?.orion_production_approved === true) {
+                userPrefRow = pref ?? null;
+                userSelectionRevision = Math.max(1, Number(pref?.selection_revision ?? 1) || 1);
+                const allowProduction = body.force_shadow_mode !== true &&
+                    pref?.active_engine === "ORION" &&
+                    pref?.orion_production_approved === true;
+                if (allowProduction) {
                     isShadowMode = false;
                 }
             }
@@ -322,6 +401,7 @@ Deno.serve(async (req) => {
                     status_transition_reason: decision.status_transition_reason,
                     ai_vision_status: decision.ai_vision_status,
                     is_shadow_mode: decision.is_shadow_mode,
+                    selection_revision: userSelectionRevision,
                     decision_timestamp: decision.decision_timestamp,
                     idempotency_key: decision.idempotency_key
                 }, { onConflict: "idempotency_key", ignoreDuplicates: false });
@@ -355,10 +435,54 @@ Deno.serve(async (req) => {
                                 user_id: decision.user_id
                             }, { onConflict: "signal_id", ignoreDuplicates: true });
                     }
+                } else if (!decision.is_shadow_mode && userId) {
+                    // Production ORION publish gate: re-verify freshness before writing to trading_signals
+                    const publishCheck = checkOrionProductionPublishEligibility(decision);
+                    if (publishCheck.eligible) {
+                        const { data: latestPref } = await admin
+                            .from("user_engine_preferences")
+                            .select("*")
+                            .eq("user_id", userId)
+                            .maybeSingle();
+                        const currentSelection = mapPreferenceRowToSelection(latestPref ?? userPrefRow, userId);
+                        const freshness = validateJobSelectionFreshness({
+                            engine_id: ORION_ENGINE_ID,
+                            engine_version: decision.engine_version,
+                            configuration_version: decision.configuration_version,
+                            selection_revision: userSelectionRevision
+                        }, currentSelection);
+
+                        if (freshness.fresh) {
+                            const row = mapOrionDecisionToTradingSignalRow({
+                                decision,
+                                selectionRevision: currentSelection.selection_revision,
+                                nowIso: new Date().toISOString()
+                            });
+                            const { data: insertedRows, error: pubErr } = await admin
+                                .from("trading_signals")
+                                .upsert(row, { onConflict: "dedupe_key", ignoreDuplicates: true })
+                                .select("signal_id");
+                            if (!pubErr && Array.isArray(insertedRows) && insertedRows.length > 0) {
+                                const sigIds = insertedRows.map((r: any) => r.signal_id).filter(Boolean);
+                                if (sigIds.length > 0) {
+                                    await admin.rpc("enqueue_signal_outbox_events", { p_signal_ids: sigIds });
+                                }
+                            } else if (pubErr) {
+                                logger.warn("analyze", "ORION_PROD_PUBLISH_WARN", sanitizeLogMessage(pubErr.message));
+                            }
+                        } else {
+                            logger.warn("analyze", "ORION_STALE_PUBLISH_REJECTED", freshness.reason ?? "Stale ORION decision");
+                        }
+                    }
                 }
             }
 
-            return jsonResponse({ decision }, 200);
+            return jsonResponse({
+                decision: {
+                    ...decision,
+                    selection_revision: userSelectionRevision
+                }
+            }, 200);
         }
 
         // 3. Real deterministic historical backtest (no fabricated stats)

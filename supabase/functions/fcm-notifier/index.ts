@@ -5,6 +5,12 @@ import {
     checkFcmSignalEligibility
 } from "../_shared/fcmPayload.ts";
 import { createFunctionLogger, persistExecutionLog, sanitizeLogMessage } from "../_shared/logger.ts";
+import {
+    defaultEngineSelection,
+    filterOutboxRecipientByEngine,
+    mapPreferenceRowToSelection,
+    type EngineSelectionRecord
+} from "../_shared/engineRouter.ts";
 
 function base64url(input: Uint8Array | string): string {
     const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
@@ -264,15 +270,29 @@ Deno.serve(async (req) => {
             { data: tokenRows, error: tokLoadErr }
         ] = await Promise.all([
             supabase.from("trading_signals")
-                .select("signal_id, symbol, direction, entry_timeframe, entry_price, entry_zone_low, entry_zone_high, stop_loss, tp1, tp2, tp3, confidence_score, signal_quality, regime, signal_reason, invalidation_condition, score_summary, institutional_ai_summary, ai_decision_status, ai_final_decision, candle_confirmation_time_ms, expires_at_ms, lifecycle_status")
+                .select("signal_id, symbol, direction, entry_timeframe, entry_price, entry_zone_low, entry_zone_high, stop_loss, tp1, tp2, tp3, confidence_score, signal_quality, regime, engine_id, engine_version, configuration_version, selection_revision, signal_reason, invalidation_condition, score_summary, institutional_ai_summary, ai_decision_status, ai_final_decision, candle_confirmation_time_ms, expires_at_ms, lifecycle_status")
                 .in("signal_id", signalIds),
-            supabase.from("fcm_device_tokens").select("device_id, fcm_token, notifications_enabled").in("device_id", deviceIds)
+            supabase.from("fcm_device_tokens").select("device_id, user_id, fcm_token, notifications_enabled").in("device_id", deviceIds)
         ]);
         if (sigLoadErr) {
             throw new Error(`Failed to load trading_signals for outbox: ${sigLoadErr.message}`);
         }
         if (tokLoadErr) {
             throw new Error(`Failed to load fcm_device_tokens for outbox: ${tokLoadErr.message}`);
+        }
+
+        const userIds = [...new Set((tokenRows ?? []).map((t: any) => t?.user_id).filter(Boolean).map(String))];
+        const userPrefMap = new Map<string, EngineSelectionRecord>();
+        if (userIds.length > 0) {
+            const { data: prefRows } = await supabase
+                .from("user_engine_preferences")
+                .select("*")
+                .in("user_id", userIds);
+            for (const row of (prefRows ?? [])) {
+                if (row?.user_id) {
+                    userPrefMap.set(String(row.user_id), mapPreferenceRowToSelection(row, String(row.user_id)));
+                }
+            }
         }
 
         const signalMap = new Map<string, any>((signalRows ?? []).map((s: any) => [s.signal_id, s]));
@@ -308,11 +328,19 @@ Deno.serve(async (req) => {
             const sig = signalMap.get(ev.signal_id);
             const tok = tokenMap.get(ev.device_id);
             const eligibility = checkFcmSignalEligibility(sig, Date.now());
-            if (!eligibility.eligible || !tok || !tok.notifications_enabled || !tok.fcm_token) {
+            const recipientSelection: EngineSelectionRecord = tok?.user_id
+                ? (userPrefMap.get(String(tok.user_id)) ?? defaultEngineSelection(String(tok.user_id)))
+                : defaultEngineSelection(null);
+            const engineCheck = filterOutboxRecipientByEngine(sig?.engine_id, recipientSelection);
+            if (!eligibility.eligible || !engineCheck.allowed || !tok || !tok.notifications_enabled || !tok.fcm_token) {
                 const reason = !eligibility.eligible
                     ? (eligibility.reason ?? "Signal ineligible")
-                    : "Device token missing or notifications disabled";
-                const finalBlockStatus = !eligibility.eligible ? (eligibility.suppressStatus ?? "FAILED") : "FAILED";
+                    : !engineCheck.allowed
+                        ? (engineCheck.reason ?? "Engine mismatch suppressed")
+                        : "Device token missing or notifications disabled";
+                const finalBlockStatus = !eligibility.eligible
+                    ? (eligibility.suppressStatus ?? "FAILED")
+                    : "FAILED";
                 const { error: blockUpdErr } = await supabase
                     .from("notification_outbox")
                     .update({
@@ -327,7 +355,11 @@ Deno.serve(async (req) => {
                         details: { eventId: ev.event_id }
                     });
                 }
-                failedCount++;
+                if (!engineCheck.allowed) {
+                    skippedCount++;
+                } else {
+                    failedCount++;
+                }
                 return;
             }
 

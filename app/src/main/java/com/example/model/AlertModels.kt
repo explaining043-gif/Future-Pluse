@@ -70,7 +70,11 @@ data class TriggeredAlertEvent(
     val eventType: String? = null,
     val eventVersion: Int = 1,
     val exchange: String = "Bybit",
-    val coinImageUrl: String? = null
+    val coinImageUrl: String? = null,
+    val engineId: String = "ATLAS",
+    val engineVersion: String = "v4-adaptive-persistence",
+    val configurationVersion: String = "atlas-cfg-1.0.0",
+    val selectionRevision: Long = 1L
 ) {
     val direction: SignalDirection
         get() = SignalDirection.entries.firstOrNull { it.name == directionName } ?: SignalDirection.NEUTRAL

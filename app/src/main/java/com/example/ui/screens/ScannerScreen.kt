@@ -345,8 +345,8 @@ fun ScannerScreen(
                             onClick = onScanNow,
                             shape = ButtonShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = BinanceGold,
-                                contentColor = Color(0xFF141414)
+                                containerColor = TextPrimary,
+                                contentColor = ObsidianBg
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -359,7 +359,7 @@ fun ScannerScreen(
                                 modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.width(7.dp))
-                            Text("SCAN UNIVERSE", fontWeight = FontWeight.ExtraBold)
+                            Text("Scan Universe", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -371,11 +371,11 @@ fun ScannerScreen(
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                         LinearProgressIndicator(
                             progress = { progress },
-                            color = BinanceGold,
-                            trackColor = TerminalSurfaceHigh,
+                            color = TextPrimary,
+                            trackColor = Color(0xFF262626),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
+                                .height(3.dp)
                                 .clip(CircleShape)
                         )
                     }
@@ -386,7 +386,7 @@ fun ScannerScreen(
                 // UNIVERSE Segmented Control
                 Column(modifier = Modifier.padding(horizontal = 14.dp)) {
                     Surface(
-                        color = DeepNavyCanvas,
+                        color = TerminalSurface,
                         border = BorderStroke(1.dp, TerminalBorder),
                         shape = SegControlShape,
                         modifier = Modifier.fillMaxWidth()
@@ -394,8 +394,8 @@ fun ScannerScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             ScannerUniverse.entries.forEach { universe ->
                                 val active = universe == config.scannerUniverse
@@ -405,8 +405,8 @@ fun ScannerScreen(
                                     ScannerUniverse.ALL_PERPS -> "All Perps (${allPerpContracts.size})"
                                 }
                                 Surface(
-                                    color = if (active) TerminalSurfaceHigh else Color.Transparent,
-                                    border = if (active) BorderStroke(1.dp, BinanceGold.copy(alpha = 0.42f)) else null,
+                                    color = if (active) Color(0xFF262626) else Color.Transparent,
+                                    border = if (active) BorderStroke(1.dp, Color(0x26FFFFFF)) else null,
                                     shape = SegItemShape,
                                     modifier = Modifier
                                         .weight(1f)
@@ -422,10 +422,10 @@ fun ScannerScreen(
                                         Text(
                                             text = label,
                                             style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                                 fontSize = 11.5.sp
                                             ),
-                                            color = if (active) BinanceGold else TextSecondary,
+                                            color = if (active) TextPrimary else TextSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -444,18 +444,18 @@ fun ScannerScreen(
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ScannerFilter.entries.forEach { filter ->
                         val active = filter == scannerState.filter
                         Surface(
-                            color = if (active) BinanceGold.copy(alpha = 0.16f) else TerminalSurface,
-                            border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
-                            shape = PillShape,
+                            color = if (active) Color(0xFF262626) else TerminalSurface,
+                            border = BorderStroke(1.dp, if (active) Color(0x33FFFFFF) else TerminalBorder),
+                            shape = BadgeShape,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clip(PillShape)
+                                .clip(BadgeShape)
                                 .clickable { onSelectFilter(filter) }
                                 .testTag("scanner_filter_${filter.name.lowercase()}")
                         ) {
@@ -463,10 +463,10 @@ fun ScannerScreen(
                                 text = filter.label,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                                 ),
-                                color = if (active) BinanceGold else TextSecondary,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                                color = if (active) TextPrimary else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
                         }
                     }

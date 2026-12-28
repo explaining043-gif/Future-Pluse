@@ -212,7 +212,15 @@ data class ChartAnalysis(
     val droppedUnclosedCandle: Boolean = false,
     val feedWarning: String? = null,
     val elliottWave: ElliottWaveAnalysis? = null,
-    val historicalIntelligence: HistoricalIntelligenceReport? = null
+    val historicalIntelligence: HistoricalIntelligenceReport? = null,
+    val engineId: String = "ATLAS",
+    val engineVersion: String = "v4-adaptive-persistence",
+    val configurationVersion: String = "atlas-cfg-1.0.0",
+    val selectionRevision: Long = 1L,
+    val engineActivationStatus: String = "ACTIVE",
+    val cloudDiscrepancyNote: String? = null,
+    val isShadowMode: Boolean = false,
+    val isDataPending: Boolean = false
 )
 
 data class BotConfig(

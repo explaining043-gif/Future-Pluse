@@ -396,12 +396,12 @@ fun ChartAnalysisScreen(
                 Timeframe.entries.forEach { tf ->
                     val active = tf == config.timeframe
                     Surface(
-                        color = if (active) BinanceGold.copy(alpha = 0.16f) else TerminalSurface,
-                        border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
-                        shape = PillShape,
+                        color = if (active) Color(0xFF262626) else TerminalSurface,
+                        border = BorderStroke(1.dp, if (active) Color(0x33FFFFFF) else TerminalBorder),
+                        shape = BadgeShape,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(PillShape)
+                            .clip(BadgeShape)
                             .clickable { onSelectTimeframe(tf) }
                             .testTag("timeframe_chip_${tf.code}")
                     ) {
@@ -409,10 +409,10 @@ fun ChartAnalysisScreen(
                             text = tf.label,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                             ),
-                            color = if (active) BinanceGold else TextSecondary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                            color = if (active) TextPrimary else TextSecondary,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
                         )
                     }
                 }
@@ -428,14 +428,14 @@ fun ChartAnalysisScreen(
                             .padding(horizontal = 24.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        V2GlassCard(accentColor = BinanceGold) {
+                        V2GlassCard {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(28.dp)
                             ) {
-                                CircularProgressIndicator(color = BinanceGold)
+                                CircularProgressIndicator(color = TextPrimary, strokeWidth = 2.dp)
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -507,14 +507,14 @@ fun ChartAnalysisScreen(
                                         onClick = onRefreshNow,
                                         shape = ButtonShape,
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = BinanceGold,
-                                            contentColor = Color(0xFF141414)
+                                            containerColor = TextPrimary,
+                                            contentColor = ObsidianBg
                                         ),
                                         modifier = Modifier
                                             .height(48.dp)
                                             .testTag("retry_chart_button")
                                     ) {
-                                        Text("Retry Live Feed", fontWeight = FontWeight.ExtraBold)
+                                        Text("Retry Live Feed", fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
@@ -1042,8 +1042,8 @@ private fun BotVerdictCard(
                         onClick = onTrackTrade,
                         shape = ButtonShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = BinanceGold,
-                            contentColor = Color(0xFF141414)
+                            containerColor = TextPrimary,
+                            contentColor = ObsidianBg
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1056,7 +1056,7 @@ private fun BotVerdictCard(
                             modifier = Modifier.size(17.dp)
                         )
                         Spacer(modifier = Modifier.width(7.dp))
-                        Text("TRACK THIS TRADE", fontWeight = FontWeight.ExtraBold)
+                        Text("Track This Trade", fontWeight = FontWeight.SemiBold)
                     }
                 }
             } else {

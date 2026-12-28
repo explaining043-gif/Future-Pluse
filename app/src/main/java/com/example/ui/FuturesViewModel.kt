@@ -217,7 +217,17 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private val _backupStatusMessage = MutableStateFlow<String?>(null)
     val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
 
-    private val cloudScannerRepo = com.example.data.CloudScannerRepository(application)
+    private val engineManager = com.example.engine.EngineSelectionManager.getInstance(application)
+    val verifiedEngineSelection: StateFlow<com.example.engine.VerifiedEngineSelection> = engineManager.selection
+    private val orionCloudRepo = com.example.orion.OrionCloudRepository(authRepo)
+    private val orionSymbolAnalyzer: suspend (String) -> Result<com.example.orion.OrionDecisionUi> = { sym ->
+        orionCloudRepo.analyzeSymbol(com.example.orion.OrionExchangeId.BINANCE, sym)
+    }
+
+    private val cloudScannerRepo = com.example.data.CloudScannerRepository(
+        context = application,
+        activeEngineIdProvider = { engineManager.currentSelection.activeEngineId.name }
+    )
     private val autoManagementRepo = AutoManagementRepository(authRepo)
     private val _autoManagementState = MutableStateFlow(com.example.model.AutoManagementDashboardState())
     val autoManagementState: StateFlow<com.example.model.AutoManagementDashboardState> = _autoManagementState.asStateFlow()
@@ -300,6 +310,28 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         CloudSignalSyncWorker.schedulePeriodicSync(appContext)
         connectivityObserver.start()
 
+        // React to verified active engine changes (single source of truth across entire app)
+        viewModelScope.launch {
+            var lastSeenEngine = engineManager.currentSelection.activeEngineId
+            var lastSeenRevision = engineManager.currentSelection.selectionRevision
+            engineManager.selection.collect { sel ->
+                if (sel.activeEngineId != lastSeenEngine ||
+                    (sel.cloudVerified && sel.selectionRevision != lastSeenRevision && sel.activationStatus == com.example.engine.EngineActivationStatus.ACTIVE)
+                ) {
+                    val engineChanged = sel.activeEngineId != lastSeenEngine
+                    lastSeenEngine = sel.activeEngineId
+                    lastSeenRevision = sel.selectionRevision
+                    if (engineChanged && sel.activationStatus == com.example.engine.EngineActivationStatus.ACTIVE) {
+                        val targetName = sel.activeEngineId.name
+                        _cloudSignals.value = prefsStore.getCloudSignalsCacheSnapshot()
+                            .filter { (it.engineId ?: "ATLAS").equals(targetName, ignoreCase = true) }
+                        refreshActiveChart(showLoading = true, forceFuturesProbe = false)
+                        launchCloudScannerSync(force = false)
+                    }
+                }
+            }
+        }
+
         viewModelScope.launch {
             val initialConfig = prefsStore.configFlow.first()
             _config.value = initialConfig
@@ -307,7 +339,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             _alertPreferences.value = initialAlertPrefs
             _alertRules.value = prefsStore.alertRulesFlow.first()
             _triggeredAlerts.value = prefsStore.triggeredAlertsFlow.first()
+            val activeEngineName = engineManager.currentSelection.activeEngineId.name
             _cloudSignals.value = prefsStore.getCloudSignalsCacheSnapshot()
+                .filter { (it.engineId ?: "ATLAS").equals(activeEngineName, ignoreCase = true) }
             _cloudHealthSummary.value = prefsStore.getCloudHealthCacheSnapshot()
             cooldownsCache = prefsStore.cooldownsFlow.first()
             _tradeNotifPrefs.value = prefsStore.getTradeNotificationPreferencesSnapshot()
@@ -553,7 +587,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     timeframe = targetTf,
                     config = cfgSnapshot,
                     includeMicrostructure = true,
-                    forceFuturesProbe = forceFuturesProbe
+                    forceFuturesProbe = forceFuturesProbe,
+                    engineSelection = engineManager.currentSelection,
+                    orionCloudAnalyzer = orionSymbolAnalyzer
                 )
                 val activeCfg = _config.value
                 val stillCurrent = isActive &&
@@ -909,7 +945,15 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             val analysis = _profitGuidanceChartAnalyses.value[pos.symbol]
                 ?: profitGuidanceCoordinator.latestChartAnalysisForSymbol(pos.symbol)
                 ?: (_chartState.value as? ChartUiState.Success)?.analysis?.takeIf { it.symbol == pos.symbol }
-                ?: runCatching { repository.analyzeSymbol(pos.symbol, tf, cfg) }.getOrNull()
+                ?: runCatching {
+                    repository.analyzeSymbol(
+                        symbol = pos.symbol,
+                        timeframe = tf,
+                        config = cfg,
+                        engineSelection = engineManager.currentSelection,
+                        orionCloudAnalyzer = orionSymbolAnalyzer
+                    )
+                }.getOrNull()
 
             val marketCtx = analysis?.let {
                 PositionMarketContextFactory.fromChartAnalysis(
@@ -1003,6 +1047,21 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun syncEngineSelectionFromCloud() {
+        viewModelScope.launch {
+            engineManager.syncWithCloud()
+        }
+    }
+
+    fun switchActiveEngine(targetEngine: String, explicitUserApproval: Boolean = true) {
+        viewModelScope.launch {
+            engineManager.switchEngine(
+                targetEngine = com.example.engine.EngineId.fromRaw(targetEngine),
+                explicitUserApproval = explicitUserApproval
+            )
+        }
+    }
+
     fun refreshCloudScanner() {
         cloudScannerRepo.resetRpcAvailability()
         launchCloudScannerSync(force = true)
@@ -1021,8 +1080,10 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             _latestCloudCycle.value = result.latestCycle
             _cloudSymbols.value = result.symbols
             if (result.signals.isNotEmpty() || result.errorMessage == null) {
-                _cloudSignals.value = result.signals
-                val signalSymbols = result.signals.map { it.symbol }.distinct()
+                val targetName = engineManager.currentSelection.activeEngineId.name
+                val filteredSignals = result.signals.filter { (it.engineId ?: "ATLAS").equals(targetName, ignoreCase = true) }
+                _cloudSignals.value = filteredSignals
+                val signalSymbols = filteredSignals.map { it.symbol }.distinct()
                 if (signalSymbols.isNotEmpty()) {
                     prefsStore.updateConfig { cfg ->
                         val missing = signalSymbols.filter { it !in cfg.watchlist }
@@ -1079,7 +1140,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 val results = repository.scanWatchlist(
                     symbols = symbolsToScan,
                     timeframe = cfg.timeframe,
-                    config = cfg
+                    config = cfg,
+                    engineSelection = engineManager.currentSelection,
+                    orionCloudAnalyzer = orionSymbolAnalyzer
                 ) { done, total, partialResults ->
                     _scannerState.update {
                         it.copy(
@@ -1130,7 +1193,15 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 .distinct()
                 .filter { (sym, tf) -> "${sym}_${tf.code}" !in existingKeys }
                 .mapNotNull { (sym, tf) ->
-                    runCatching { repository.analyzeSymbol(sym, tf, latestConfig) }
+                    runCatching {
+                        repository.analyzeSymbol(
+                            symbol = sym,
+                            timeframe = tf,
+                            config = latestConfig,
+                            engineSelection = engineManager.currentSelection,
+                            orionCloudAnalyzer = orionSymbolAnalyzer
+                        )
+                    }
                         .onFailure { err ->
                             fetchErrors += "Rule fetch failed for $sym (${tf.code}): ${err.message ?: "network error"}"
                         }
@@ -1180,7 +1251,13 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             val cfg = _config.value
             val currentSuccess = (_chartState.value as? ChartUiState.Success)?.analysis
             val analysis = currentSuccess ?: runCatching {
-                repository.analyzeSymbol(cfg.selectedSymbol, cfg.timeframe, cfg)
+                repository.analyzeSymbol(
+                    symbol = cfg.selectedSymbol,
+                    timeframe = cfg.timeframe,
+                    config = cfg,
+                    engineSelection = engineManager.currentSelection,
+                    orionCloudAnalyzer = orionSymbolAnalyzer
+                )
             }.getOrNull()
 
             val event = if (analysis != null) {
@@ -1202,14 +1279,18 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     id = UUID.randomUUID().toString(),
                     symbol = analysis.symbol,
                     timeframeCode = analysis.timeframe.code,
-                    title = "$dirLabel • ${analysis.symbol} (${analysis.timeframe.label}) • ${analysis.confidencePct}%",
+                    title = "[${analysis.engineId}] $dirLabel • ${analysis.symbol} (${analysis.timeframe.label}) • ${analysis.confidencePct}%",
                     message = "Live signal check at ${formatPrice(analysis.ticker.lastPrice)} — ${analysis.factors.firstOrNull()?.title ?: analysis.marketRegime}",
                     directionName = effectiveDirection.name,
                     triggerPrice = plan?.entryPrice ?: analysis.candles.lastOrNull()?.close ?: analysis.ticker.lastPrice,
                     stopLoss = plan?.stopLoss ?: 0.0,
                     takeProfit1 = plan?.takeProfit1 ?: 0.0,
                     confidencePct = analysis.confidencePct,
-                    triggeredAtMillis = System.currentTimeMillis()
+                    triggeredAtMillis = System.currentTimeMillis(),
+                    engineId = analysis.engineId,
+                    engineVersion = analysis.engineVersion,
+                    configurationVersion = analysis.configurationVersion,
+                    selectionRevision = analysis.selectionRevision
                 )
             } else {
                 TriggeredAlertEvent(
@@ -1285,7 +1366,13 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             }
             // Immediately evaluate against live feed for instant feedback
             runCatching {
-                val analysis = repository.analyzeSymbol(cleanSymbol, timeframe, _config.value)
+                val analysis = repository.analyzeSymbol(
+                    symbol = cleanSymbol,
+                    timeframe = timeframe,
+                    config = _config.value,
+                    engineSelection = engineManager.currentSelection,
+                    orionCloudAnalyzer = orionSymbolAnalyzer
+                )
                 evaluateSignalsAndNotify(listOf(analysis))
             }.onFailure { err ->
                 _alertDiagnostics.update { prev ->

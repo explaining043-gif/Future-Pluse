@@ -16,19 +16,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoMode
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoMode
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -41,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -57,33 +55,20 @@ import com.example.model.Timeframe
 import com.example.model.TrackingConnectionStatus
 import com.example.ui.components.ManualPositionEntryDialog
 import com.example.ui.components.ProfitManagementSection
-import com.example.ui.components.V2Badge
-import com.example.ui.components.V2GlassCard
-import com.example.ui.components.V2LiveDot
-import com.example.ui.components.V2RecessedTile
 import com.example.ui.components.formatCompactUsd
-import com.example.ui.theme.BearCrimson
-import com.example.ui.theme.BinanceGold
-import com.example.ui.theme.BullEmerald
-import com.example.ui.theme.ButtonShape
-import com.example.ui.theme.InfoCyan
-import com.example.ui.theme.MonoCaption
-import com.example.ui.theme.MonoPriceLarge
-import com.example.ui.theme.PillShape
-import com.example.ui.theme.TerminalBorder
-import com.example.ui.theme.TerminalHighlightBorder
-import com.example.ui.theme.TerminalSurfaceHigh
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
-import com.example.ui.theme.TileShape
+import com.example.ui.trades.CossFrame
+import com.example.ui.trades.CossFramePanel
+import com.example.ui.trades.CossOutlineButton
+import com.example.ui.trades.CossPrimaryButton
+import com.example.ui.trades.CossStatusDot
+import com.example.ui.trades.CossTradeTokens
 import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Unified AI Position Tracking & Profit Management Dashboard.
- * Clean two-row responsive header, streamlined portfolio summary hero card,
- * and spacious, readable position cards with zero text collision.
+ * Trades Tab — redesigned cleanly with coss.com/ui neutral Frame/Panel architecture,
+ * opaque hairline borders, calm typography hierarchy, and high-contrast monochrome actions.
+ * Strictly isolated to the Trades tab; all other tabs and underlying logic stay unchanged.
  */
 @Composable
 fun TradesDashboardScreen(
@@ -153,9 +138,9 @@ fun TradesDashboardScreen(
 
     val isBinanceConfigured = exchangeTypeLabel?.startsWith("BINANCE", ignoreCase = true) == true
     val exchangeShortName = when {
-        hasBinancePositions && hasBybitPositions -> "DUAL"
-        isBinanceConfigured || hasBinancePositions -> "BINANCE"
-        else -> "BYBIT"
+        hasBinancePositions && hasBybitPositions -> "Dual"
+        isBinanceConfigured || hasBinancePositions -> "Binance"
+        else -> "Bybit"
     }
 
     val availableSymbols = remember(allPerpContracts, defaultSymbol) {
@@ -166,10 +151,26 @@ fun TradesDashboardScreen(
             .take(12)
     }
 
+    val isWsLive = streamConnectionStatus == TrackingConnectionStatus.CONNECTED_WS
+    val statusDotColor = when {
+        isWsLive -> CossTradeTokens.Positive
+        streamConnectionStatus == TrackingConnectionStatus.RECONNECTING -> CossTradeTokens.Warning
+        hasExchangeCredentials -> CossTradeTokens.Info
+        else -> CossTradeTokens.Muted
+    }
+    val statusPillLabel = when {
+        hasExchangeCredentials && isWsLive -> "$exchangeShortName · Live"
+        hasExchangeCredentials && streamConnectionStatus == TrackingConnectionStatus.RECONNECTING -> "$exchangeShortName · Retry"
+        hasExchangeCredentials -> "$exchangeShortName · Sync"
+        isWsLive -> "WS Live"
+        streamConnectionStatus == TrackingConnectionStatus.RECONNECTING -> "Reconnecting"
+        else -> "Standby"
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Transparent)
+            .background(CossTradeTokens.Canvas)
             .testTag("ai_position_tracking_dashboard"),
         contentAlignment = Alignment.TopCenter
     ) {
@@ -178,211 +179,189 @@ fun TradesDashboardScreen(
                 .fillMaxSize()
                 .widthIn(max = 860.dp)
         ) {
-            // Two-row responsive header — prevents vertical text wrapping on narrow phones
+            // Minimal coss.com/ui Header
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            text = "Positions & Profit",
+                            text = "Trades",
                             style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-0.3).sp
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.4).sp
                             ),
-                            color = TextPrimary,
+                            color = CossTradeTokens.Foreground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = buildString {
+                                append("${activePositions.size} open")
+                                if (longCount + shortCount > 0) append(" · ${longCount}L/${shortCount}S")
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = CossTradeTokens.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        )
+                    }
+
+                    // Neutral hairline connection badge
+                    Surface(
+                        color = CossTradeTokens.Panel,
+                        shape = CossTradeTokens.PillShape,
+                        border = BorderStroke(1.dp, CossTradeTokens.Border)
+                    ) {
                         Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            val isWsLive = streamConnectionStatus == TrackingConnectionStatus.CONNECTED_WS
-                            V2LiveDot(
-                                color = if (isWsLive || hasExchangeCredentials) BullEmerald else BinanceGold,
-                                active = isWsLive || activePositions.isNotEmpty(),
-                                size = 6.dp
-                            )
+                            CossStatusDot(color = statusDotColor, size = 6.dp)
                             Text(
-                                text = buildString {
-                                    append("${longCount}L • ${shortCount}S")
-                                    if (manualCount > 0) append(" • $manualCount Manual")
-                                    if (exchangeCount > 0) append(" • $exchangeCount $exchangeShortName")
-                                },
-                                style = MonoCaption.copy(fontSize = 11.sp),
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = statusPillLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = CossTradeTokens.Secondary,
+                                maxLines = 1
                             )
                         }
                     }
-
-                    val syncBadgeText = when {
-                        hasExchangeCredentials && streamConnectionStatus == TrackingConnectionStatus.CONNECTED_WS ->
-                            "$exchangeShortName + WS"
-                        hasExchangeCredentials && streamConnectionStatus == TrackingConnectionStatus.RECONNECTING ->
-                            "$exchangeShortName • RETRY"
-                        hasExchangeCredentials -> "$exchangeShortName • REST"
-                        streamConnectionStatus == TrackingConnectionStatus.CONNECTED_WS -> "BINANCE WS"
-                        streamConnectionStatus == TrackingConnectionStatus.RECONNECTING -> "WS RETRY"
-                        else -> "LIVE"
-                    }
-                    val syncBadgeColor = when {
-                        hasExchangeCredentials && streamConnectionStatus == TrackingConnectionStatus.CONNECTED_WS -> BullEmerald
-                        hasExchangeCredentials -> BinanceGold
-                        streamConnectionStatus == TrackingConnectionStatus.CONNECTED_WS -> InfoCyan
-                        else -> BinanceGold
-                    }
-                    V2Badge(
-                        text = syncBadgeText,
-                        fgColor = syncBadgeColor,
-                        shape = PillShape
-                    )
                 }
 
-                // Clean Action Bar Row
+                // Clean Action Row (Outline secondary + Monochrome white primary + Refresh icon)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
+                    CossOutlineButton(
+                        text = "Auto Manage",
                         onClick = onOpenAutoManagement,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.5f)),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoMode,
+                                contentDescription = "Open Auto Management",
+                                tint = CossTradeTokens.Secondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
                         modifier = Modifier
                             .weight(1f)
-                            .minimumInteractiveComponentSize()
                             .testTag("open_auto_management_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoMode,
-                            contentDescription = "Open Auto Management",
-                            tint = BinanceGold,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Auto Manage",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = BinanceGold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    )
 
-                    Button(
+                    CossPrimaryButton(
+                        text = "Track Trade",
                         onClick = { showManualPositionDialog = true },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BinanceGold,
-                            contentColor = Color(0xFF0A0D12)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = "Track a new trade",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
                         modifier = Modifier
                             .weight(1f)
-                            .minimumInteractiveComponentSize()
                             .testTag("open_manual_position_header_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Open Manual Position",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "Track Trade",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    )
 
                     Surface(
-                        color = TerminalSurfaceHigh,
-                        border = BorderStroke(1.dp, TerminalBorder),
-                        shape = RoundedCornerShape(10.dp)
+                        color = CossTradeTokens.Panel,
+                        shape = CossTradeTokens.ControlShape,
+                        border = BorderStroke(1.dp, CossTradeTokens.BorderStrong)
                     ) {
                         IconButton(
                             onClick = onRefreshProfitGuidance,
+                            enabled = !isProfitGuidanceRefreshing,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("bybit_sync_refresh_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Refresh Live Positions",
-                                tint = BinanceGold,
-                                modifier = Modifier.size(19.dp)
-                            )
+                            if (isProfitGuidanceRefreshing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = CossTradeTokens.Foreground
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = "Refresh Live Positions",
+                                    tint = CossTradeTokens.Secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            LazyColumn(
+            HorizontalDivider(color = CossTradeTokens.Divider, thickness = 1.dp)
+
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 24.dp)
                     .testTag("ai_position_lazy_list"),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Streamlined Portfolio Summary Hero Card
-                item(key = "ai_portfolio_kpi") {
-                    AiPortfolioSummaryCard(
-                        totalUnrealizedPnl = totalUnrealizedPnl,
-                        totalRealizedPnl = totalRealizedPnl,
-                        totalNotionalUsd = totalNotionalUsd,
-                        longCount = longCount,
-                        shortCount = shortCount,
-                        manualCount = manualCount,
-                        exchangeCount = exchangeCount,
-                        exchangeShortName = exchangeShortName,
-                        totalPositions = activePositions.size,
-                        hasCredentials = hasExchangeCredentials,
-                        errorMessage = profitGuidanceError
-                    )
-                }
+                CossPortfolioSummaryFrame(
+                    totalUnrealizedPnl = totalUnrealizedPnl,
+                    totalRealizedPnl = totalRealizedPnl,
+                    totalNotionalUsd = totalNotionalUsd,
+                    longCount = longCount,
+                    shortCount = shortCount,
+                    manualCount = manualCount,
+                    exchangeCount = exchangeCount,
+                    exchangeShortName = exchangeShortName,
+                    totalPositions = activePositions.size,
+                    hasCredentials = hasExchangeCredentials,
+                    errorMessage = profitGuidanceError
+                )
 
-                // Clean Profit Management & AI Position Tracking Section
-                item(key = "adaptive_profit_management") {
-                    ProfitManagementSection(
-                        activePositions = activePositions,
-                        closedPositions = closedPositions,
-                        alertPreferences = profitGuidanceSnapshot.alertPreferences,
-                        isRefreshing = isProfitGuidanceRefreshing,
-                        lastSyncMillis = profitGuidanceSnapshot.lastExchangeSyncMillis,
-                        errorMessage = profitGuidanceError,
-                        hasExchangeCredentials = hasExchangeCredentials,
-                        onRefreshClick = onRefreshProfitGuidance,
-                        onToggleAlerts = onToggleProfitGuidanceAlerts,
-                        onOpenSymbolChart = { sym ->
-                            val tf = activePositions.firstOrNull { it.symbol == sym }?.timeframeCode
-                                ?.let { Timeframe.fromCode(it) }
-                            onOpenGuidanceSymbolChart(sym, tf)
-                        },
-                        pendingConfirmations = profitGuidanceSnapshot.pendingConfirmations,
-                        executionAudits = profitGuidanceSnapshot.executionAudits,
-                        isActionExecuting = isProfitActionExecuting,
-                        onConfirmAction = onConfirmProfitAction,
-                        onRejectAction = onRejectProfitAction,
-                        onOpenManualPositionClick = { showManualPositionDialog = true },
-                        onRequestManualAction = onRequestManualAction,
-                        onTogglePausePosition = onTogglePausePosition,
-                        onAnalyzePositionWithGemini = onAnalyzePositionWithGemini,
-                        onRemoveClosedPosition = onRemoveClosedPosition
-                    )
-                }
+                ProfitManagementSection(
+                    activePositions = activePositions,
+                    closedPositions = closedPositions,
+                    alertPreferences = profitGuidanceSnapshot.alertPreferences,
+                    isRefreshing = isProfitGuidanceRefreshing,
+                    lastSyncMillis = profitGuidanceSnapshot.lastExchangeSyncMillis,
+                    errorMessage = profitGuidanceError,
+                    hasExchangeCredentials = hasExchangeCredentials,
+                    onRefreshClick = onRefreshProfitGuidance,
+                    onToggleAlerts = onToggleProfitGuidanceAlerts,
+                    onOpenSymbolChart = { sym ->
+                        val tf = activePositions.firstOrNull { it.symbol == sym }?.timeframeCode
+                            ?.let { Timeframe.fromCode(it) }
+                        onOpenGuidanceSymbolChart(sym, tf)
+                    },
+                    pendingConfirmations = profitGuidanceSnapshot.pendingConfirmations,
+                    executionAudits = profitGuidanceSnapshot.executionAudits,
+                    isActionExecuting = isProfitActionExecuting,
+                    onConfirmAction = onConfirmProfitAction,
+                    onRejectAction = onRejectProfitAction,
+                    onOpenManualPositionClick = { showManualPositionDialog = true },
+                    onRequestManualAction = onRequestManualAction,
+                    onTogglePausePosition = onTogglePausePosition,
+                    onAnalyzePositionWithGemini = onAnalyzePositionWithGemini,
+                    onRemoveClosedPosition = onRemoveClosedPosition
+                )
             }
         }
     }
@@ -407,7 +386,7 @@ fun TradesDashboardScreen(
 }
 
 @Composable
-private fun AiPortfolioSummaryCard(
+private fun CossPortfolioSummaryFrame(
     totalUnrealizedPnl: Double,
     totalRealizedPnl: Double,
     totalNotionalUsd: Double,
@@ -421,145 +400,196 @@ private fun AiPortfolioSummaryCard(
     errorMessage: String?
 ) {
     val pnlColor = when {
-        totalPositions == 0 && totalUnrealizedPnl == 0.0 -> TextPrimary
-        totalUnrealizedPnl >= 0.0 -> BullEmerald
-        else -> BearCrimson
+        totalPositions == 0 && totalUnrealizedPnl == 0.0 -> CossTradeTokens.Foreground
+        totalUnrealizedPnl >= 0.0 -> CossTradeTokens.Positive
+        else -> CossTradeTokens.Negative
     }
-    val cardAccent = if (totalPositions == 0) BinanceGold else pnlColor
+    val realizedColor = when {
+        totalRealizedPnl > 0.004 -> CossTradeTokens.Positive
+        totalRealizedPnl < -0.004 -> CossTradeTokens.Negative
+        else -> CossTradeTokens.Foreground
+    }
 
-    V2GlassCard(
-        accentColor = cardAccent,
-        borderColor = if (totalPositions > 0) cardAccent.copy(alpha = 0.36f) else TerminalHighlightBorder,
+    CossFrame(
         modifier = Modifier.testTag("ai_portfolio_summary_card")
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(cardAccent.copy(alpha = 0.08f), Color.Transparent)
-                    )
-                )
+        // Inner elevated KPI Panel
+        CossFramePanel(
+            padding = 10.dp,
+            modifier = Modifier.padding(3.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "NET UNREALIZED PNL",
-                            style = MonoCaption.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp
-                            ),
-                            color = TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = formatSignedUsd(totalUnrealizedPnl),
-                            style = MonoPriceLarge.copy(fontSize = 30.sp, fontWeight = FontWeight.ExtraBold),
-                            color = pnlColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    V2Badge(
-                        text = "$totalPositions ACTIVE",
-                        fgColor = BinanceGold,
-                        shape = PillShape
-                    )
-                }
-
-                if (longCount + shortCount > 0) {
-                    val longFrac = (longCount.toFloat() / (longCount + shortCount).toFloat()).coerceIn(0f, 1f)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "LONG $longCount",
-                                style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                color = BullEmerald
-                            )
-                            Text(
-                                text = "SHORT $shortCount",
-                                style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                color = BearCrimson
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(CircleShape)
-                                .background(BearCrimson.copy(alpha = 0.85f))
-                        ) {
-                            if (longFrac > 0f) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(longFrac)
-                                        .fillMaxHeight()
-                                        .background(BullEmerald)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    V2RecessedTile(
-                        label = "Notional",
-                        value = formatCompactUsd(totalNotionalUsd),
-                        valueColor = TextPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    V2RecessedTile(
-                        label = "Realized",
-                        value = formatSignedUsd(totalRealizedPnl),
-                        valueColor = if (totalRealizedPnl >= 0.0) BullEmerald else BearCrimson,
-                        modifier = Modifier.weight(1f)
-                    )
-                    V2RecessedTile(
-                        label = "L / S",
-                        value = "${longCount} / ${shortCount}",
-                        valueColor = BinanceGold,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                if (!hasCredentials) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Manual live tracking active ($manualCount) • Connect Bybit or Binance Demo keys in Bot Config for exchange sync.",
-                        style = MonoCaption.copy(fontSize = 10.5.sp),
-                        color = TextMuted
+                        text = "Net Unrealized PnL",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = CossTradeTokens.Muted
                     )
-                } else if (errorMessage != null) {
-                    Surface(
-                        color = BearCrimson.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.38f)),
-                        shape = TileShape,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "$exchangeShortName Sync Notice ($exchangeCount synced): $errorMessage",
-                            style = MonoCaption.copy(fontSize = 10.5.sp),
-                            color = BearCrimson,
-                            modifier = Modifier.padding(10.dp)
+                    Text(
+                        text = formatSignedUsd(totalUnrealizedPnl),
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 23.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.5).sp
+                        ),
+                        color = pnlColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(
+                    color = Color(0x12FFFFFF),
+                    shape = CossTradeTokens.BadgeShape,
+                    border = BorderStroke(1.dp, CossTradeTokens.Border)
+                ) {
+                    Text(
+                        text = "$totalPositions active",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = CossTradeTokens.Secondary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (longCount + shortCount > 0) {
+                val longFrac = (longCount.toFloat() / (longCount + shortCount).toFloat()).coerceIn(0f, 1f)
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Long $longCount",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                        color = CossTradeTokens.Positive
+                    )
+                    Text(
+                        text = "Short $shortCount",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                        color = CossTradeTokens.Negative
+                    )
+                }
+                Spacer(modifier = Modifier.height(5.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(CossTradeTokens.Negative.copy(alpha = 0.65f))
+                ) {
+                    if (longFrac > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(longFrac)
+                                .fillMaxHeight()
+                                .background(CossTradeTokens.Positive.copy(alpha = 0.9f))
                         )
                     }
                 }
             }
         }
+
+        // Frame Footer 3-Column Metrics Row (clean hairline dividers, no noisy inner boxes)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PortfolioFooterMetric(
+                label = "Notional",
+                value = formatCompactUsd(totalNotionalUsd),
+                valueColor = CossTradeTokens.Foreground,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(28.dp)
+                    .background(CossTradeTokens.Divider)
+            )
+            PortfolioFooterMetric(
+                label = "Realized",
+                value = formatSignedUsd(totalRealizedPnl),
+                valueColor = realizedColor,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(28.dp)
+                    .background(CossTradeTokens.Divider)
+            )
+            PortfolioFooterMetric(
+                label = "Exposure",
+                value = "${longCount}L / ${shortCount}S",
+                valueColor = CossTradeTokens.Foreground,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp)
+            )
+        }
+
+        if (!hasCredentials) {
+            HorizontalDivider(color = CossTradeTokens.Divider, thickness = 1.dp)
+            Text(
+                text = "Manual tracking ($manualCount) · Connect Bybit or Binance Demo in Bot Config to sync.",
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                color = CossTradeTokens.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+            )
+        } else if (errorMessage != null) {
+            HorizontalDivider(color = CossTradeTokens.Divider, thickness = 1.dp)
+            Text(
+                text = "$exchangeShortName sync notice ($exchangeCount synced): $errorMessage",
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                color = CossTradeTokens.Negative,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PortfolioFooterMetric(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = CossTradeTokens.Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.2).sp
+            ),
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

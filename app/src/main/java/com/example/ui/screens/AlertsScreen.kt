@@ -233,8 +233,8 @@ fun AlertsScreen(
                         onClick = { showCreateRuleSheet = true },
                         shape = ButtonShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = BinanceGold,
-                            contentColor = Color(0xFF141414)
+                            containerColor = TextPrimary,
+                            contentColor = ObsidianBg
                         ),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier
@@ -247,7 +247,7 @@ fun AlertsScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("New Rule", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("New Rule", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -350,14 +350,14 @@ fun AlertsScreen(
                                 },
                                 shape = ButtonShape,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = BinanceGold,
-                                    contentColor = Color(0xFF141414)
+                                    containerColor = TextPrimary,
+                                    contentColor = ObsidianBg
                                 ),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("grant_notifications_button")
                             ) {
-                                Text("Allow Signal Notifications", fontWeight = FontWeight.ExtraBold)
+                                Text("Allow Signal Notifications", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -632,12 +632,12 @@ fun AlertsScreen(
                                     listOf(5, 15, 30, 60).forEach { mins ->
                                         val active = alertPrefs.cooldownMinutes == mins
                                         Surface(
-                                            color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
-                                            border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
-                                            shape = PillShape,
+                                            color = if (active) Color(0xFF262626) else TerminalSurfaceHigh,
+                                            border = BorderStroke(1.dp, if (active) Color(0x33FFFFFF) else TerminalBorder),
+                                            shape = BadgeShape,
                                             modifier = Modifier
                                                 .minimumInteractiveComponentSize()
-                                                .clip(PillShape)
+                                                .clip(BadgeShape)
                                                 .clickable {
                                                     onUpdateAlertPrefs { it.copy(cooldownMinutes = mins) }
                                                 }
@@ -650,9 +650,9 @@ fun AlertsScreen(
                                                     text = "${mins}m",
                                                     style = MaterialTheme.typography.labelMedium.copy(
                                                         fontSize = 12.sp,
-                                                        fontWeight = FontWeight.SemiBold
+                                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                                                     ),
-                                                    color = if (active) BinanceGold else TextSecondary
+                                                    color = if (active) TextPrimary else TextSecondary
                                                 )
                                             }
                                         }
@@ -975,12 +975,12 @@ private fun TradeLifecycleAlertsConfigCard(
                         listOf(5.0, 10.0, 15.0, 20.0).forEach { pct ->
                             val active = prefs.approachingThresholdPct == pct
                             Surface(
-                                color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
-                                border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
-                                shape = PillShape,
+                                color = if (active) Color(0xFF262626) else TerminalSurfaceHigh,
+                                border = BorderStroke(1.dp, if (active) Color(0x33FFFFFF) else TerminalBorder),
+                                shape = BadgeShape,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .clip(PillShape)
+                                    .clip(BadgeShape)
                                     .clickable {
                                         onUpdatePrefs { it.copy(approachingThresholdPct = pct) }
                                     }
@@ -991,8 +991,8 @@ private fun TradeLifecycleAlertsConfigCard(
                                 ) {
                                     Text(
                                         text = "${pct.toInt()}%",
-                                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
-                                        color = if (active) BinanceGold else TextSecondary
+                                        style = MonoCaption.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                                        color = if (active) TextPrimary else TextSecondary
                                     )
                                 }
                             }
@@ -1014,20 +1014,20 @@ private fun TradeLifecycleAlertsConfigCard(
                         TradePriceSource.entries.forEach { source ->
                             val active = prefs.targetPriceSource == source
                             Surface(
-                                color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
-                                border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
-                                shape = PillShape,
+                                color = if (active) Color(0xFF262626) else TerminalSurfaceHigh,
+                                border = BorderStroke(1.dp, if (active) Color(0x33FFFFFF) else TerminalBorder),
+                                shape = BadgeShape,
                                 modifier = Modifier
                                     .weight(1f)
                                     .minimumInteractiveComponentSize()
-                                    .clip(PillShape)
+                                    .clip(BadgeShape)
                                     .clickable { onUpdatePrefs { it.copy(targetPriceSource = source) } }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
                                     Text(
                                         text = source.label,
-                                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
-                                        color = if (active) BinanceGold else TextSecondary
+                                        style = MonoCaption.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                                        color = if (active) TextPrimary else TextSecondary
                                     )
                                 }
                             }
@@ -1288,12 +1288,12 @@ private fun CreateAlertRuleSheet(
                 Timeframe.entries.forEach { tf ->
                     val active = tf == selectedTimeframe
                     Surface(
-                        color = if (active) BinanceGold.copy(alpha = 0.15f) else TerminalSurfaceHigh,
-                        border = BorderStroke(1.dp, if (active) BinanceGold else TerminalBorder),
-                        shape = PillShape,
+                        color = if (active) Color(0xFF262626) else TerminalSurfaceHigh,
+                        border = BorderStroke(1.dp, if (active) Color(0x33FFFFFF) else TerminalBorder),
+                        shape = BadgeShape,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(PillShape)
+                            .clip(BadgeShape)
                             .clickable { selectedTimeframe = tf }
                     ) {
                         Box(
@@ -1303,7 +1303,7 @@ private fun CreateAlertRuleSheet(
                             Text(
                                 text = tf.label,
                                 style = MonoMetric,
-                                color = if (active) BinanceGold else TextSecondary
+                                color = if (active) TextPrimary else TextSecondary
                             )
                         }
                     }
@@ -1353,7 +1353,7 @@ private fun CreateAlertRuleSheet(
                     label = { Text("Target Price (USDT)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BinanceGold,
+                        focusedBorderColor = Color(0x40FFFFFF),
                         unfocusedBorderColor = TerminalBorder,
                         focusedContainerColor = TerminalSurfaceHigh,
                         unfocusedContainerColor = TerminalSurfaceHigh,
@@ -1373,15 +1373,15 @@ private fun CreateAlertRuleSheet(
                 enabled = isValid,
                 shape = ButtonShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = BinanceGold,
-                    contentColor = Color(0xFF141414)
+                    containerColor = TextPrimary,
+                    contentColor = ObsidianBg
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
                     .testTag("confirm_create_rule_button")
             ) {
-                Text("Activate Real-Time Alert", fontWeight = FontWeight.ExtraBold)
+                Text("Activate Real-Time Alert", fontWeight = FontWeight.SemiBold)
             }
         }
     }

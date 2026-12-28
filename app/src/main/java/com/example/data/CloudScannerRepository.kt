@@ -45,7 +45,8 @@ class CloudScannerRepository(
     private val context: Context,
     private val injectedApi: SupabaseScannerApi? = null,
     private val supabaseUrlOverride: String? = null,
-    private val supabaseAnonKeyOverride: String? = null
+    private val supabaseAnonKeyOverride: String? = null,
+    private val activeEngineIdProvider: () -> String = { "ATLAS" }
 ) {
 
     private val prefsStore = BotPreferencesStore(context)
@@ -137,15 +138,25 @@ class CloudScannerRepository(
             if (syncMissedSignals) {
                 syncMissedAndNewSignals(recordSyncedAlerts = recordSyncedAlerts)
             } else {
-                val res = runCatching { api.getTradingSignals(apiKey = anonKey, authorization = authHeader) }
+                val targetEngine = activeEngineIdProvider().trim().uppercase().let { if (it == "ORION") "ORION" else "ATLAS" }
+                val res = runCatching {
+                    api.getTradingSignals(
+                        apiKey = anonKey,
+                        authorization = resolveAuthHeader() ?: authHeader,
+                        engineIdFilter = "eq.$targetEngine"
+                    )
+                }
                 res.fold(
                     onSuccess = { fetched ->
                         val merged = prefsStore.mergeAndSaveCloudSignalsCache(fetched)
-                        CloudSyncOutcome(allCachedSignals = merged)
+                        CloudSyncOutcome(
+                            allCachedSignals = merged.filter { (it.engineId ?: "ATLAS").equals(targetEngine, ignoreCase = true) }
+                        )
                     },
                     onFailure = { err ->
                         CloudSyncOutcome(
-                            allCachedSignals = prefsStore.getCloudSignalsCacheSnapshot(),
+                            allCachedSignals = prefsStore.getCloudSignalsCacheSnapshot()
+                                .filter { (it.engineId ?: "ATLAS").equals(targetEngine, ignoreCase = true) },
                             errorMessage = formatSyncError(err)
                         )
                     }
@@ -199,6 +210,7 @@ class CloudScannerRepository(
 
         val deviceId = fcmTokenRepo.getOrCreateDeviceId()
         val effectiveAuthHeader = resolveAuthHeader()
+        val targetEngine = activeEngineIdProvider().trim().uppercase().let { if (it == "ORION") "ORION" else "ATLAS" }
 
         // 1. Flush any offline queued DELIVERED / ACKNOWLEDGED acks first
         val flushedCount = flushPendingOutboxAcksInternal(deviceId, effectiveAuthHeader)
@@ -223,7 +235,8 @@ class CloudScannerRepository(
                             deviceId = deviceId,
                             afterCreatedAt = cursorCreatedAt,
                             afterSignalId = cursorSignalId,
-                            limit = pageSize
+                            limit = pageSize,
+                            engineId = targetEngine
                         )
                     )
                 }
@@ -252,7 +265,12 @@ class CloudScannerRepository(
         // Fallback if RPC wasn't migrated yet on remote server (graceful HTTP 404 degradation or skipped if unavailable)
         if (isCursorRpcUnavailable || lastError?.contains("HTTP 404") == true || (!usedCursorRpc && fetchedAllNew.isEmpty())) {
             val fallbackRes = runCatching {
-                api.getTradingSignals(apiKey = anonKey, authorization = authHeader, limit = 200)
+                api.getTradingSignals(
+                    apiKey = anonKey,
+                    authorization = effectiveAuthHeader ?: authHeader,
+                    engineIdFilter = "eq.$targetEngine",
+                    limit = 200
+                )
             }
             if (fallbackRes.isSuccess) {
                 lastError = null

@@ -13,48 +13,49 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.core.view.WindowCompat
 
 private val FuturesDarkColorScheme = darkColorScheme(
-    primary = BinanceGold,
-    onPrimary = Color(0xFF141100),
-    primaryContainer = BinanceGoldContainer,
-    onPrimaryContainer = BinanceGold,
+    primary = Color(0xFFFAFAFA),
+    onPrimary = Color(0xFF0A0A0A),
+    primaryContainer = Color(0xFF262626),
+    onPrimaryContainer = Color(0xFFFAFAFA),
     secondary = BullEmerald,
-    onSecondary = Color(0xFF002114),
+    onSecondary = Color(0xFF031F16),
     secondaryContainer = BullEmeraldContainer,
     onSecondaryContainer = BullEmerald,
     tertiary = InfoCyan,
-    onTertiary = Color(0xFF001F2E),
+    onTertiary = Color(0xFF08192B),
     error = BearCrimson,
-    onError = Color(0xFFFFFFFF),
+    onError = Color(0xFF220708),
     errorContainer = BearCrimsonContainer,
     onErrorContainer = BearCrimson,
     background = ObsidianBg,
     onBackground = TextPrimary,
-    surface = TerminalSurface,
+    surface = DeepNavyCanvas,
     onSurface = TextPrimary,
     surfaceVariant = TerminalSurfaceHigh,
     onSurfaceVariant = TextSecondary,
-    surfaceContainerLow = TerminalSurface,
-    surfaceContainer = TerminalSurfaceHigh,
-    surfaceContainerHigh = TerminalSurfaceHighest,
-    outline = TerminalBorder,
-    outlineVariant = TerminalBorderSubtle
+    surfaceContainerLow = DeepNavyCanvas,
+    surfaceContainer = TerminalSurface,
+    surfaceContainerHigh = TerminalSurfaceHigh,
+    surfaceContainerHighest = TerminalSurfaceHighest,
+    outline = TerminalHighlightBorder,
+    outlineVariant = TerminalBorder
 )
 
 val FuturesShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 val PillShape = RoundedCornerShape(24.dp)
-val CardShape = RoundedCornerShape(18.dp)
-val ButtonShape = RoundedCornerShape(12.dp)
-val BadgeShape = RoundedCornerShape(8.dp)
-val TileShape = RoundedCornerShape(13.dp)
-val SegControlShape = RoundedCornerShape(14.dp)
-val SegItemShape = RoundedCornerShape(10.dp)
+val CardShape = RoundedCornerShape(14.dp)
+val ButtonShape = RoundedCornerShape(8.dp)
+val BadgeShape = RoundedCornerShape(6.dp)
+val TileShape = RoundedCornerShape(10.dp)
+val SegControlShape = RoundedCornerShape(10.dp)
+val SegItemShape = RoundedCornerShape(8.dp)
 
 @Composable
 fun FuturesPulseTheme(

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,9 +49,95 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.CircularProgressIndicator
 import com.example.R
+import com.example.engine.EngineActivationStatus
 import com.example.ui.theme.BadgeShape
 import com.example.ui.theme.CardShape
+
+/**
+ * Compact verified active-engine indicator pill for production screens (Chart Bot, Auto Scan, Alerts, Trades).
+ * Displays exact uploaded logo, engine ID, version, and Cloud sync/activation status.
+ */
+@Composable
+fun ActiveEngineStatusPill(
+    engineId: String,
+    engineVersion: String,
+    activationStatus: EngineActivationStatus = EngineActivationStatus.ACTIVE,
+    selectionRevision: Long = 1L,
+    isShadowMode: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val isOrion = engineId.equals("ORION", ignoreCase = true)
+    val accent = when {
+        activationStatus == EngineActivationStatus.SWITCH_FAILED ||
+            activationStatus == EngineActivationStatus.VERSION_MISMATCH -> cs.error
+        activationStatus == EngineActivationStatus.SWITCH_PENDING ||
+            activationStatus == EngineActivationStatus.SYNC_PENDING -> cs.tertiary
+        isOrion -> cs.secondary
+        else -> Color(0xFFFAFAFA)
+    }
+    val statusText = when {
+        activationStatus == EngineActivationStatus.SWITCH_PENDING -> "Switching…"
+        activationStatus == EngineActivationStatus.SYNC_PENDING -> "Sync pending"
+        activationStatus == EngineActivationStatus.SWITCH_FAILED -> "Switch failed"
+        activationStatus == EngineActivationStatus.VERSION_MISMATCH -> "Version mismatch"
+        isOrion && isShadowMode -> "Shadow"
+        else -> "Verified"
+    }
+
+    Surface(
+        shape = BadgeShape,
+        color = Color(0xFF171717),
+        border = BorderStroke(1.dp, Color(0x18FFFFFF)),
+        modifier = modifier
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
+            .testTag("active_engine_status_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            EngineLogoBadge(
+                engineId = engineId,
+                size = 18.dp,
+                cornerRadius = 4.dp,
+                isActive = activationStatus == EngineActivationStatus.ACTIVE
+            )
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(accent)
+            )
+            Text(
+                text = "${if (isOrion) "ORION" else "ATLAS"} • $statusText",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color(0xFFFAFAFA),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${engineVersion.take(14)} r$selectionRevision",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF737373),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
 /**
  * Displays the user's exact uploaded logo mark for ORION or ATLAS.
@@ -66,7 +154,7 @@ fun EngineLogoBadge(
     val drawableRes = if (isOrion) R.drawable.ic_engine_orion else R.drawable.ic_engine_atlas
     val contentDesc = if (isOrion) "ORION engine logo" else "ATLAS engine logo"
     val borderColor by animateColorAsState(
-        targetValue = if (isActive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+        targetValue = if (isActive) Color(0x40FFFFFF) else Color(0x18FFFFFF),
         animationSpec = spring(),
         label = "engine_logo_border"
     )
@@ -76,7 +164,7 @@ fun EngineLogoBadge(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .border(width = if (isActive) 2.dp else 1.dp, color = borderColor, shape = shape)
+            .border(width = 1.dp, color = borderColor, shape = shape)
     ) {
         Image(
             painter = painterResource(id = drawableRes),
@@ -97,13 +185,25 @@ fun EngineLogoBadge(
 @Composable
 fun DualEngineSwitcherCard(
     activeEngine: String,
+    engineVersion: String = "v4-adaptive-persistence",
+    selectionRevision: Long = 1L,
+    activationStatus: EngineActivationStatus = EngineActivationStatus.ACTIVE,
+    pendingTargetEngine: String? = null,
+    errorMessage: String? = null,
     onSwitchEngine: (targetEngine: String) -> Unit,
     onOpenOrionConsole: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
     val normalizedActive = if (activeEngine.equals("ORION", ignoreCase = true)) "ORION" else "ATLAS"
+    val isSwitching = activationStatus == EngineActivationStatus.SWITCH_PENDING
     var pendingTarget by remember { mutableStateOf<String?>(null) }
+
+    val badgeColor = when (activationStatus) {
+        EngineActivationStatus.ACTIVE -> cs.secondary
+        EngineActivationStatus.SWITCH_PENDING, EngineActivationStatus.SYNC_PENDING -> cs.tertiary
+        EngineActivationStatus.SWITCH_FAILED, EngineActivationStatus.VERSION_MISMATCH -> cs.error
+    }
 
     Card(
         shape = CardShape,
@@ -127,21 +227,59 @@ fun DualEngineSwitcherCard(
                         color = cs.onSurface
                     )
                     Text(
-                        text = "Tap a logo card to switch between ATLAS and ORION",
+                        text = if (isSwitching && pendingTargetEngine != null) {
+                            "Waiting for Cloud confirmation to activate $pendingTargetEngine…"
+                        } else {
+                            "Verified: $normalizedActive ($engineVersion • rev $selectionRevision)"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant
+                        color = cs.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Surface(
                     shape = BadgeShape,
-                    color = cs.secondary.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, cs.secondary.copy(alpha = 0.45f))
+                    color = badgeColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (isSwitching) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.5.dp,
+                                color = badgeColor
+                            )
+                        }
+                        Text(
+                            text = if (activationStatus == EngineActivationStatus.ACTIVE) {
+                                normalizedActive
+                            } else {
+                                "$normalizedActive • ${activationStatus.displayLabel}"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = badgeColor
+                        )
+                    }
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = cs.errorContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, cs.error.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = normalizedActive,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                        color = cs.secondary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        text = errorMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.error,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                     )
                 }
             }
@@ -153,11 +291,11 @@ fun DualEngineSwitcherCard(
                 EngineChoiceTile(
                     engineId = "ATLAS",
                     title = "ATLAS",
-                    subtitle = "Existing Engine",
+                    subtitle = if (normalizedActive == "ATLAS" && activationStatus == EngineActivationStatus.ACTIVE) "Verified Active" else "Existing Engine",
                     isSelected = normalizedActive == "ATLAS",
                     accent = cs.primary,
                     onClick = {
-                        if (normalizedActive != "ATLAS") {
+                        if (!isSwitching && normalizedActive != "ATLAS") {
                             pendingTarget = "ATLAS"
                         }
                     },
@@ -169,11 +307,11 @@ fun DualEngineSwitcherCard(
                 EngineChoiceTile(
                     engineId = "ORION",
                     title = "ORION",
-                    subtitle = "Next-Gen AI",
+                    subtitle = if (normalizedActive == "ORION" && activationStatus == EngineActivationStatus.ACTIVE) "Verified Active" else "Next-Gen AI",
                     isSelected = normalizedActive == "ORION",
                     accent = cs.secondary,
                     onClick = {
-                        if (normalizedActive != "ORION") {
+                        if (!isSwitching && normalizedActive != "ORION") {
                             pendingTarget = "ORION"
                         }
                     },
@@ -186,6 +324,8 @@ fun DualEngineSwitcherCard(
             if (onOpenOrionConsole != null) {
                 OutlinedButton(
                     onClick = onOpenOrionConsole,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, Color(0x26FFFFFF)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -193,12 +333,14 @@ fun DualEngineSwitcherCard(
                 ) {
                     Text(
                         text = if (normalizedActive == "ORION") "Open ORION Console" else "Open ORION Shadow Console",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = Color(0xFFFAFAFA)
                     )
                     Spacer(Modifier.width(6.dp))
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = null,
+                        tint = Color(0xFFA3A3A3),
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -266,22 +408,23 @@ private fun EngineChoiceTile(
 ) {
     val cs = MaterialTheme.colorScheme
     val borderColor by animateColorAsState(
-        targetValue = if (isSelected) accent else cs.outlineVariant,
+        targetValue = if (isSelected) Color(0x40FFFFFF) else Color(0x18FFFFFF),
         animationSpec = spring(),
         label = "engine_tile_border"
     )
     val bgColor by animateColorAsState(
-        targetValue = if (isSelected) accent.copy(alpha = 0.12f) else cs.surfaceVariant.copy(alpha = 0.45f),
+        targetValue = if (isSelected) Color(0xFF1F1F1F) else Color(0xFF171717),
         animationSpec = spring(),
         label = "engine_tile_bg"
     )
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = bgColor,
-        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
     ) {
         Column(
@@ -295,8 +438,8 @@ private fun EngineChoiceTile(
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     EngineLogoBadge(
                         engineId = engineId,
-                        size = 54.dp,
-                        cornerRadius = 14.dp,
+                        size = 52.dp,
+                        cornerRadius = 10.dp,
                         isActive = isSelected
                     )
                 }
@@ -306,23 +449,23 @@ private fun EngineChoiceTile(
                         contentDescription = "$title active",
                         tint = accent,
                         modifier = Modifier
-                            .size(20.dp)
-                            .background(cs.surface, RoundedCornerShape(10.dp))
+                            .size(18.dp)
+                            .background(Color(0xFF1F1F1F), RoundedCornerShape(9.dp))
                     )
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = if (isSelected) accent else cs.onSurface,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFFFAFAFA),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = if (isSelected) "Active • $subtitle" else subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = cs.onSurfaceVariant,
+                    color = if (isSelected) Color(0xFFA3A3A3) else Color(0xFF737373),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

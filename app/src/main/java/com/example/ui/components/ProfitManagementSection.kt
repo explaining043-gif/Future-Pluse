@@ -23,33 +23,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CandlestickChart
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Gavel
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.NotificationsOff
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.TrendingUp
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CandlestickChart
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Gavel
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -74,7 +69,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.ConfirmationActionType
 import com.example.model.ExecutionAuditRecord
-import com.example.model.GivebackAction
 import com.example.model.ManualPositionDraft
 import com.example.model.MonitoredPositionState
 import com.example.model.PendingConfirmationRecommendation
@@ -87,33 +81,17 @@ import com.example.model.ProfitMilestoneCheckpoint
 import com.example.model.ProfitPositionSide
 import com.example.model.ProgressiveExitAction
 import com.example.model.ReversalExitTier
-import com.example.profitmanagement.ExchangePrecisionHelper
 import com.example.profitmanagement.ProfitCalculationEngine
-import com.example.ui.theme.BadgeShape
-import com.example.ui.theme.BinanceGold
-import com.example.ui.theme.BullEmerald
-import com.example.ui.theme.CardShape
-import com.example.ui.theme.DeepNavyCanvas
-import com.example.ui.theme.InfoCyan
-import com.example.ui.theme.MonoCaption
-import com.example.ui.theme.MonoMetric
-import com.example.ui.theme.OrangeEma
-import com.example.ui.theme.PillShape
-import com.example.ui.theme.TerminalBorder
-import com.example.ui.theme.TerminalSurface
-import com.example.ui.theme.TerminalSurfaceHigh
-import com.example.ui.theme.TerminalSurfaceHighest
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
-import com.example.ui.theme.TileShape
+import com.example.ui.trades.CossBadge
+import com.example.ui.trades.CossFrame
+import com.example.ui.trades.CossFramePanel
+import com.example.ui.trades.CossOutlineButton
+import com.example.ui.trades.CossPrimaryButton
+import com.example.ui.trades.CossSegmentedTabs
+import com.example.ui.trades.CossSemanticBadge
+import com.example.ui.trades.CossTradeTokens
 import java.util.Locale
 import kotlin.math.abs
-
-private val GuidanceBullGreen = Color(0xFF00A86B)
-private val GuidanceBearRed = Color(0xFFF00018)
-private val GuidanceNeutralGray = Color(0xFF6B7280)
-private val GuidanceAmberWarn = Color(0xFFF59E0B)
 
 private data class ManualConfirmDialogRequest(
     val position: MonitoredPositionState,
@@ -126,6 +104,11 @@ private data class ManualConfirmDialogRequest(
     val estNetPnlUsd: Double? = null
 )
 
+/**
+ * Trades-tab position tracking & profit management section styled with coss.com/ui
+ * neutral Frame/Panel cards, hairline opaque borders, and recessed segmented tabs.
+ * All callbacks, validations, confirmation gates, and testTags are preserved intact.
+ */
 @Composable
 fun ProfitManagementSection(
     activePositions: List<MonitoredPositionState>,
@@ -186,31 +169,32 @@ fun ProfitManagementSection(
         modifier = modifier
             .fillMaxWidth()
             .testTag("profit_management_section"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Clean Section Header (no heavy outer box wrapper)
+        // Minimal Section Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
-                    text = "Tracked Positions",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = TextPrimary,
+                    text = "Positions",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.3).sp
+                    ),
+                    color = CossTradeTokens.Foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = buildString {
-                        append("AI Advisory • Manual Confirm")
-                        if (lastSyncMillis > 0L) {
-                            append(" • Sync ${formatClockTime(lastSyncMillis)}")
-                        }
+                        append("Advisory · manual confirm")
+                        if (lastSyncMillis > 0L) append(" · ${formatClockTime(lastSyncMillis)}")
                     },
-                    style = MonoCaption.copy(fontSize = 10.sp),
-                    color = TextMuted,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    color = CossTradeTokens.Muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -224,10 +208,10 @@ fun ProfitManagementSection(
                         .testTag("open_manual_position_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Add,
+                        imageVector = Icons.Outlined.Add,
                         contentDescription = "Open Manual Position",
-                        tint = BullEmerald,
-                        modifier = Modifier.size(20.dp)
+                        tint = CossTradeTokens.Secondary,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 IconButton(
@@ -238,17 +222,17 @@ fun ProfitManagementSection(
                 ) {
                     Icon(
                         imageVector = if (alertPreferences.enabled) {
-                            Icons.Default.NotificationsActive
+                            Icons.Outlined.NotificationsActive
                         } else {
-                            Icons.Default.NotificationsOff
+                            Icons.Outlined.NotificationsOff
                         },
                         contentDescription = if (alertPreferences.enabled) {
                             "Disable AI position alerts"
                         } else {
                             "Enable AI position alerts"
                         },
-                        tint = if (alertPreferences.enabled) BinanceGold else TextMuted,
-                        modifier = Modifier.size(19.dp)
+                        tint = if (alertPreferences.enabled) CossTradeTokens.Foreground else CossTradeTokens.Muted,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 IconButton(
@@ -260,339 +244,332 @@ fun ProfitManagementSection(
                 ) {
                     if (isRefreshing) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(17.dp),
-                            strokeWidth = 2.dp,
-                            color = BinanceGold
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 1.8.dp,
+                            color = CossTradeTokens.Foreground
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Default.Refresh,
+                            imageVector = Icons.Outlined.Refresh,
                             contentDescription = "Refresh live market and exchange positions",
-                            tint = BinanceGold,
-                            modifier = Modifier.size(19.dp)
+                            tint = CossTradeTokens.Secondary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
         }
 
-            if (!errorMessage.isNullOrBlank()) {
-                Surface(
-                    color = GuidanceAmberWarn.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, GuidanceAmberWarn.copy(alpha = 0.45f)),
-                    shape = TileShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("profit_guidance_error_banner")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Warning,
-                            contentDescription = "Position sync warning",
-                            tint = GuidanceAmberWarn,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = errorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            // Section: User Confirmation Center (engine-generated action prompts awaiting confirm/reject)
-            if (activePendingConfirmations.isNotEmpty()) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.testTag("user_confirmation_center")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Gavel,
-                            contentDescription = "Pending Confirmations",
-                            tint = BinanceGold,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = "User Confirmation Center (${activePendingConfirmations.size})",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                            color = BinanceGold
-                        )
-                    }
-                    activePendingConfirmations.forEach { conf ->
-                        ConfirmationActionCard(
-                            recommendation = conf,
-                            isExecuting = isActionExecuting,
-                            onConfirm = { onConfirmAction(conf.confirmationId) },
-                            onReject = { onRejectAction(conf.confirmationId) }
-                        )
-                    }
-                }
-            }
-
-            // Section F: Position Category Filter Tabs
-            Row(
+        // Sync Warning Banner (clean coss Alert style)
+        if (!errorMessage.isNullOrBlank()) {
+            Surface(
+                color = CossTradeTokens.Warning.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, CossTradeTokens.Warning.copy(alpha = 0.28f)),
+                shape = CossTradeTokens.PanelShape,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .testTag("profit_guidance_error_banner")
             ) {
-                PositionFilterCategory.entries.forEach { cat ->
-                    val count = when (cat) {
-                        PositionFilterCategory.OPEN_POSITIONS -> openPositions.size
-                        PositionFilterCategory.PARTIALLY_CLOSED -> partiallyClosedPositions.size
-                        PositionFilterCategory.COMPLETED_POSITIONS -> completedPositions.size
-                    }
-                    val selected = selectedFilter == cat
-                    Surface(
-                        color = if (selected) BinanceGold.copy(alpha = 0.16f) else TerminalSurfaceHigh,
-                        border = BorderStroke(1.dp, if (selected) BinanceGold else TerminalBorder),
-                        shape = PillShape,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(PillShape)
-                            .clickable { selectedFilter = cat }
-                            .testTag("position_filter_tab_${cat.name.lowercase(Locale.US)}")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = "${cat.label} ($count)",
-                                style = MonoCaption.copy(
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
-                                ),
-                                color = if (selected) BinanceGold else TextSecondary
-                            )
-                        }
-                    }
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.WarningAmber,
+                        contentDescription = "Position sync warning",
+                        tint = CossTradeTokens.Warning,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = CossTradeTokens.Foreground,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
+        }
 
-            // Positions List or Category Empty State
-            if (displayedPositions.isEmpty()) {
-                Surface(
-                    color = DeepNavyCanvas,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    shape = TileShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("profit_guidance_empty_state")
+        // Pending Action Confirmations Center
+        if (activePendingConfirmations.isNotEmpty()) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.testTag("user_confirmation_center")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Gavel,
+                        contentDescription = "Pending Confirmations",
+                        tint = CossTradeTokens.Warning,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Pending Confirmations (${activePendingConfirmations.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = CossTradeTokens.Foreground
+                    )
+                }
+                activePendingConfirmations.forEach { conf ->
+                    CossConfirmationActionCard(
+                        recommendation = conf,
+                        isExecuting = isActionExecuting,
+                        onConfirm = { onConfirmAction(conf.confirmationId) },
+                        onReject = { onRejectAction(conf.confirmationId) }
+                    )
+                }
+            }
+        }
+
+        // Equal-width coss.com/ui Segmented Tabs
+        CossSegmentedTabs(
+            items = PositionFilterCategory.entries,
+            selectedItem = selectedFilter,
+            labelProvider = { cat ->
+                when (cat) {
+                    PositionFilterCategory.OPEN_POSITIONS -> "Open"
+                    PositionFilterCategory.PARTIALLY_CLOSED -> "Partial"
+                    PositionFilterCategory.COMPLETED_POSITIONS -> "Closed"
+                }
+            },
+            countProvider = { cat ->
+                when (cat) {
+                    PositionFilterCategory.OPEN_POSITIONS -> openPositions.size
+                    PositionFilterCategory.PARTIALLY_CLOSED -> partiallyClosedPositions.size
+                    PositionFilterCategory.COMPLETED_POSITIONS -> completedPositions.size
+                }
+            },
+            tagProvider = { cat -> "position_filter_tab_${cat.name.lowercase(Locale.US)}" },
+            onSelect = { selectedFilter = it }
+        )
+
+        // Position Cards or Clean Empty State
+        if (displayedPositions.isEmpty()) {
+            CossFrame(modifier = Modifier.testTag("profit_guidance_empty_state")) {
+                CossFramePanel(
+                    padding = 24.dp,
+                    modifier = Modifier.padding(4.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Surface(
+                            color = Color(0x12FFFFFF),
+                            shape = CossTradeTokens.PanelShape,
+                            border = BorderStroke(1.dp, CossTradeTokens.Border)
+                        ) {
+                            Box(
+                                modifier = Modifier.size(40.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Inbox,
+                                    contentDescription = null,
+                                    tint = CossTradeTokens.Muted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = when (selectedFilter) {
-                                PositionFilterCategory.OPEN_POSITIONS -> "No Open Positions Tracked"
-                                PositionFilterCategory.PARTIALLY_CLOSED -> "No Partially Closed Positions"
-                                PositionFilterCategory.COMPLETED_POSITIONS -> "No Completed Positions Yet"
+                                PositionFilterCategory.OPEN_POSITIONS -> "No open positions"
+                                PositionFilterCategory.PARTIALLY_CLOSED -> "No partial positions"
+                                PositionFilterCategory.COMPLETED_POSITIONS -> "No closed positions yet"
                             },
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = TextPrimary
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.2).sp
+                            ),
+                            color = CossTradeTokens.Foreground
                         )
                         Text(
                             text = when (selectedFilter) {
                                 PositionFilterCategory.OPEN_POSITIONS ->
                                     if (hasExchangeCredentials) {
-                                        "Add a manual position, or open a trade on Bybit / Binance Demo to track it with AI milestones, Giveback Protection, and Fee-Aware Break-Even."
+                                        "Add a manual trade or open a position on Bybit / Binance Demo to track PnL, milestones, and break-even."
                                     } else {
-                                        "Tap Track Trade above to monitor any LONG or SHORT futures position using live prices — or connect Bybit / Binance Demo keys in Bot Config."
+                                        "Track any LONG or SHORT futures position with live prices, or connect exchange keys in Bot Config."
                                     }
                                 PositionFilterCategory.PARTIALLY_CLOSED ->
-                                    "Positions with confirmed partial profit bookings appear here so you can manage your remaining profit runner and trailing protection."
+                                    "Positions with confirmed partial bookings appear here while runners stay active."
                                 PositionFilterCategory.COMPLETED_POSITIONS ->
-                                    "Closed manual, Bybit, and Binance positions appear here with realized net PnL and execution audit records."
+                                    "Closed trades appear here with realized net PnL and execution history."
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp
+                            ),
+                            color = CossTradeTokens.Muted
                         )
                         if (selectedFilter == PositionFilterCategory.OPEN_POSITIONS) {
-                            Button(
+                            Spacer(modifier = Modifier.height(6.dp))
+                            CossPrimaryButton(
+                                text = "Track Manual Position",
                                 onClick = onOpenManualPositionClick,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = BinanceGold,
-                                    contentColor = Color(0xFF0A0D12)
-                                ),
-                                shape = RoundedCornerShape(10.dp),
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = "Open Manual Position",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .minimumInteractiveComponentSize()
                                     .testTag("empty_open_manual_position_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "Open Manual Position",
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "+ OPEN MANUAL POSITION",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
-                                )
-                            }
+                            )
                         }
-                    }
-                }
-            } else {
-                displayedPositions.forEach { pos ->
-                    if (selectedFilter == PositionFilterCategory.COMPLETED_POSITIONS ||
-                        pos.lifecycleState.isTerminal
-                    ) {
-                        CompletedPositionCard(
-                            position = pos,
-                            onOpenSymbolChart = { onOpenSymbolChart(pos.symbol) },
-                            onRemove = { onRemoveClosedPosition(pos.lifecycleId) }
-                        )
-                    } else {
-                        UnifiedPositionCard(
-                            position = pos,
-                            isActionExecuting = isActionExecuting,
-                            onOpenSymbolChart = { onOpenSymbolChart(pos.symbol) },
-                            onTogglePause = { onTogglePausePosition(pos.positionKey) },
-                            onAnalyzeWithGemini = { onAnalyzePositionWithGemini(pos.positionKey) },
-                            onOpenPartialPicker = { partialPickerPosition = pos },
-                            onRequestMoveBe = {
-                                val be = pos.breakEvenAdvice
-                                val sl = be?.proposedSlPrice ?: be?.netBreakEvenPrice
-                                if (sl != null) {
-                                    pendingManualDialog = ManualConfirmDialogRequest(
-                                        position = pos,
-                                        actionType = ConfirmationActionType.MOVE_SL_BREAK_EVEN,
-                                        proposedStopLoss = sl,
-                                        title = "Confirm Break-Even Stop Loss",
-                                        summary = "Set Stop Loss on ${pos.symbol} ${pos.side.label} to Fee-Aware Net BE ${formatPrice(sl)} (locks fees & funding).",
-                                        estNetPnlUsd = be?.expectedNetOutcomeIfTriggeredUsd
-                                    )
-                                }
-                            },
-                            onRequestTrailSl = {
-                                val trail = pos.trailingStopAdvice
-                                val sl = trail?.newSuggestedSl ?: trail?.effectiveStopFloor
-                                if (sl != null) {
-                                    pendingManualDialog = ManualConfirmDialogRequest(
-                                        position = pos,
-                                        actionType = ConfirmationActionType.UPDATE_TRAILING_SL,
-                                        proposedStopLoss = sl,
-                                        title = "Confirm Trailing Stop Update",
-                                        summary = "Tighten Stop Loss on ${pos.symbol} ${pos.side.label} to ${formatPrice(sl)} (${trail?.structuralAnchorLabel ?: "Adaptive Trail"}).",
-                                        estNetPnlUsd = trail?.estProtectedNetProfitUsd
-                                    )
-                                }
-                            },
-                            onRequestFullClose = {
-                                pendingManualDialog = ManualConfirmDialogRequest(
-                                    position = pos,
-                                    actionType = ConfirmationActionType.FULL_POSITION_EXIT,
-                                    title = "Confirm Full Exit (${pos.symbol})",
-                                    summary = "Close remaining ${formatQty(pos.snapshot.size)} ${pos.symbol} (${pos.side.label}) at ~${formatPrice(pos.snapshot.effectiveMarketPrice)}.",
-                                    estNetPnlUsd = pos.metrics.estimatedNetUnrealizedPnlUsd
-                                )
-                            }
-                        )
                     }
                 }
             }
+        } else {
+            displayedPositions.forEach { pos ->
+                if (selectedFilter == PositionFilterCategory.COMPLETED_POSITIONS ||
+                    pos.lifecycleState.isTerminal
+                ) {
+                    CossCompletedPositionCard(
+                        position = pos,
+                        onOpenSymbolChart = { onOpenSymbolChart(pos.symbol) },
+                        onRemove = { onRemoveClosedPosition(pos.lifecycleId) }
+                    )
+                } else {
+                    CossPositionFrameCard(
+                        position = pos,
+                        isActionExecuting = isActionExecuting,
+                        onOpenSymbolChart = { onOpenSymbolChart(pos.symbol) },
+                        onTogglePause = { onTogglePausePosition(pos.positionKey) },
+                        onAnalyzeWithGemini = { onAnalyzePositionWithGemini(pos.positionKey) },
+                        onOpenPartialPicker = { partialPickerPosition = pos },
+                        onRequestMoveBe = {
+                            val be = pos.breakEvenAdvice
+                            val sl = be?.proposedSlPrice ?: be?.netBreakEvenPrice
+                            if (sl != null) {
+                                pendingManualDialog = ManualConfirmDialogRequest(
+                                    position = pos,
+                                    actionType = ConfirmationActionType.MOVE_SL_BREAK_EVEN,
+                                    proposedStopLoss = sl,
+                                    title = "Confirm Break-Even Stop",
+                                    summary = "Move Stop Loss on ${pos.symbol} ${pos.side.label} to Fee-Aware Net BE ${formatPrice(sl)}.",
+                                    estNetPnlUsd = be?.expectedNetOutcomeIfTriggeredUsd
+                                )
+                            }
+                        },
+                        onRequestTrailSl = {
+                            val trail = pos.trailingStopAdvice
+                            val sl = trail?.newSuggestedSl ?: trail?.effectiveStopFloor
+                            if (sl != null) {
+                                pendingManualDialog = ManualConfirmDialogRequest(
+                                    position = pos,
+                                    actionType = ConfirmationActionType.UPDATE_TRAILING_SL,
+                                    proposedStopLoss = sl,
+                                    title = "Confirm Trailing Stop",
+                                    summary = "Tighten Stop Loss on ${pos.symbol} ${pos.side.label} to ${formatPrice(sl)} (${trail?.structuralAnchorLabel ?: "Adaptive Trail"}).",
+                                    estNetPnlUsd = trail?.estProtectedNetProfitUsd
+                                )
+                            }
+                        },
+                        onRequestFullClose = {
+                            pendingManualDialog = ManualConfirmDialogRequest(
+                                position = pos,
+                                actionType = ConfirmationActionType.FULL_POSITION_EXIT,
+                                title = "Close ${pos.symbol} Position",
+                                summary = "Close remaining ${formatQty(pos.snapshot.size)} ${pos.symbol} (${pos.side.label}) at ~${formatPrice(pos.snapshot.effectiveMarketPrice)}.",
+                                estNetPnlUsd = pos.metrics.estimatedNetUnrealizedPnlUsd
+                            )
+                        }
+                    )
+                }
+            }
+        }
 
-            // Confirmed Execution Audit Trail
-            if (executionAudits.isNotEmpty()) {
-                Surface(
-                    color = TerminalSurfaceHigh,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    shape = TileShape,
+        // Clean Collapsible Execution Audit Log
+        if (executionAudits.isNotEmpty()) {
+            CossFrame(modifier = Modifier.testTag("profit_execution_audits_toggle")) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .minimumInteractiveComponentSize()
-                        .clip(TileShape)
                         .clickable { showExecutionAudits = !showExecutionAudits }
-                        .testTag("profit_execution_audits_toggle")
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = "Confirmed execution audit log",
-                                tint = GuidanceBullGreen,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "Confirmed Action Audit Log (${executionAudits.size})",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = TextSecondary
-                            )
-                        }
                         Icon(
-                            imageVector = if (showExecutionAudits) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (showExecutionAudits) "Collapse audits" else "Expand audits",
-                            tint = TextSecondary
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = "Confirmed execution audit log",
+                            tint = CossTradeTokens.Positive,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Action Audit Log (${executionAudits.size})",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = CossTradeTokens.Secondary
                         )
                     }
+                    Icon(
+                        imageVector = if (showExecutionAudits) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = if (showExecutionAudits) "Collapse audits" else "Expand audits",
+                        tint = CossTradeTokens.Muted,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
                 AnimatedVisibility(visible = showExecutionAudits) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         executionAudits.take(12).forEach { audit ->
                             val statusColor = if (audit.status == ProfitConfirmationStatus.EXECUTED_VERIFIED) {
-                                GuidanceBullGreen
+                                CossTradeTokens.Positive
                             } else {
-                                GuidanceBearRed
+                                CossTradeTokens.Negative
                             }
-                            Surface(
-                                color = DeepNavyCanvas,
-                                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f)),
-                                shape = TileShape,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                            CossFramePanel(padding = 10.dp) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "${audit.symbol} ${audit.side.label} • ${audit.actionType.label}",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = TextPrimary
-                                        )
-                                        GuidanceBadge(text = audit.status.label, color = statusColor)
-                                    }
-                                    val detailText = buildString {
-                                        audit.filledQty?.let { append("Booked: ${formatQty(it)} ") }
-                                        audit.avgFillPrice?.let { append("@ ${formatPrice(it)} ") }
-                                        audit.realizedPnlUsd?.let { append("• Net ${formatSignedGuidanceUsd(it)} ") }
-                                        audit.requestedSl?.let { append("SL: ${formatPrice(it)} ") }
-                                        audit.failureReason?.let { append(it) }
-                                    }.trim()
-                                    if (detailText.isNotBlank()) {
-                                        Text(
-                                            text = detailText,
-                                            style = MonoCaption.copy(fontSize = 10.sp),
-                                            color = TextSecondary
-                                        )
-                                    }
+                                    Text(
+                                        text = "${audit.symbol} ${audit.side.label} · ${audit.actionType.label}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = CossTradeTokens.Foreground,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    CossSemanticBadge(text = audit.status.label, accent = statusColor)
+                                }
+                                val detailText = buildString {
+                                    audit.filledQty?.let { append("Booked ${formatQty(it)} ") }
+                                    audit.avgFillPrice?.let { append("@ ${formatPrice(it)} ") }
+                                    audit.realizedPnlUsd?.let { append("· Net ${formatSignedGuidanceUsd(it)} ") }
+                                    audit.requestedSl?.let { append("SL ${formatPrice(it)} ") }
+                                    audit.failureReason?.let { append(it) }
+                                }.trim()
+                                if (detailText.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = detailText,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                        color = CossTradeTokens.Muted
+                                    )
                                 }
                             }
                         }
@@ -600,6 +577,7 @@ fun ProfitManagementSection(
                 }
             }
         }
+    }
 
     // Partial Percent Picker Dialog
     partialPickerPosition?.let { pos ->
@@ -607,20 +585,22 @@ fun ProfitManagementSection(
         val presets = listOf(25, 30, 50, 75)
         AlertDialog(
             onDismissRequest = { partialPickerPosition = null },
-            containerColor = TerminalSurface,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
+            containerColor = CossTradeTokens.Panel,
+            titleContentColor = CossTradeTokens.Foreground,
+            textContentColor = CossTradeTokens.Secondary,
+            shape = CossTradeTokens.FrameShape,
             title = {
                 Text(
-                    text = "Select Partial Booking % (${pos.symbol})",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    text = "Book Partial (${pos.symbol})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Remaining qty: ${formatQty(pos.snapshot.size)} ${pos.symbol}. AI suggestion: $suggestedPct%.",
-                        style = MaterialTheme.typography.bodySmall
+                        text = "Remaining: ${formatQty(pos.snapshot.size)} ${pos.symbol}. Suggested: $suggestedPct%.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CossTradeTokens.Secondary
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -628,40 +608,44 @@ fun ProfitManagementSection(
                     ) {
                         presets.forEach { pct ->
                             val isRecommended = pct == suggestedPct
-                            OutlinedButton(
-                                onClick = {
-                                    val estQty = (pos.snapshot.size * (pct / 100.0)).coerceIn(0.0, pos.snapshot.size)
-                                    val estNet = ProfitCalculationEngine.calculateRealizedSliceNetPnl(
-                                        side = pos.side,
-                                        closedQty = estQty,
-                                        avgEntryPrice = pos.snapshot.avgEntryPrice,
-                                        exitReferencePrice = pos.snapshot.effectiveMarketPrice
-                                    )
-                                    partialPickerPosition = null
-                                    pendingManualDialog = ManualConfirmDialogRequest(
-                                        position = pos,
-                                        actionType = if (pos.tp1Completed) {
-                                            ConfirmationActionType.RUNNER_PARTIAL_CLOSE
-                                        } else {
-                                            ConfirmationActionType.TP1_PARTIAL_CLOSE
-                                        },
-                                        partialClosePct = pct.toDouble(),
-                                        checkpointKey = pos.progressiveExitAssessment?.checkpointKey,
-                                        title = "Confirm $pct% Partial Profit Booking",
-                                        summary = "Book $pct% (~${formatQty(estQty)} ${pos.symbol}) at ${formatPrice(pos.snapshot.effectiveMarketPrice)} and leave ~${formatQty((pos.snapshot.size - estQty).coerceAtLeast(0.0))} ${pos.symbol} running.",
-                                        estNetPnlUsd = estNet
-                                    )
-                                },
-                                border = BorderStroke(1.dp, if (isRecommended) BinanceGold else TerminalBorder),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("partial_pct_option_$pct")
-                            ) {
-                                Text(
+                            val clickHandler = {
+                                val estQty = (pos.snapshot.size * (pct / 100.0)).coerceIn(0.0, pos.snapshot.size)
+                                val estNet = ProfitCalculationEngine.calculateRealizedSliceNetPnl(
+                                    side = pos.side,
+                                    closedQty = estQty,
+                                    avgEntryPrice = pos.snapshot.avgEntryPrice,
+                                    exitReferencePrice = pos.snapshot.effectiveMarketPrice
+                                )
+                                partialPickerPosition = null
+                                pendingManualDialog = ManualConfirmDialogRequest(
+                                    position = pos,
+                                    actionType = if (pos.tp1Completed) {
+                                        ConfirmationActionType.RUNNER_PARTIAL_CLOSE
+                                    } else {
+                                        ConfirmationActionType.TP1_PARTIAL_CLOSE
+                                    },
+                                    partialClosePct = pct.toDouble(),
+                                    checkpointKey = pos.progressiveExitAssessment?.checkpointKey,
+                                    title = "Confirm $pct% Partial Close",
+                                    summary = "Book $pct% (~${formatQty(estQty)} ${pos.symbol}) at ${formatPrice(pos.snapshot.effectiveMarketPrice)} and leave ~${formatQty((pos.snapshot.size - estQty).coerceAtLeast(0.0))} ${pos.symbol} running.",
+                                    estNetPnlUsd = estNet
+                                )
+                            }
+                            if (isRecommended) {
+                                CossPrimaryButton(
                                     text = "$pct%",
-                                    style = MonoCaption.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = if (isRecommended) BinanceGold else TextPrimary
+                                    onClick = clickHandler,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("partial_pct_option_$pct")
+                                )
+                            } else {
+                                CossOutlineButton(
+                                    text = "$pct%",
+                                    onClick = clickHandler,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("partial_pct_option_$pct")
                                 )
                             }
                         }
@@ -674,52 +658,58 @@ fun ProfitManagementSection(
                     onClick = { partialPickerPosition = null },
                     modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", color = CossTradeTokens.Secondary)
                 }
             }
         )
     }
 
-    // Explicit Manual Action Confirmation Modal
+    // Explicit Manual Action Confirmation Dialog
     pendingManualDialog?.let { req ->
         AlertDialog(
             onDismissRequest = { pendingManualDialog = null },
-            containerColor = TerminalSurface,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
+            containerColor = CossTradeTokens.Panel,
+            titleContentColor = CossTradeTokens.Foreground,
+            textContentColor = CossTradeTokens.Secondary,
+            shape = CossTradeTokens.FrameShape,
             modifier = Modifier.testTag("manual_action_confirm_dialog"),
             title = {
                 Text(
                     text = req.title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(text = req.summary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                    Text(
+                        text = req.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CossTradeTokens.Foreground
+                    )
                     req.estNetPnlUsd?.let { pnl ->
                         Text(
                             text = "Estimated Net PnL / Floor: ${formatSignedGuidanceUsd(pnl)}",
-                            style = MonoCaption.copy(fontWeight = FontWeight.Bold),
-                            color = if (pnl >= 0.0) GuidanceBullGreen else GuidanceBearRed
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (pnl >= 0.0) CossTradeTokens.Positive else CossTradeTokens.Negative
                         )
                     }
                     Text(
                         text = when {
                             req.position.isManualPosition ->
-                                "Manual local tracking only — updates position & realized balance cleanly without exchange API orders."
+                                "Manual local tracking only — updates balance cleanly without exchange orders."
                             req.position.exchangeEnvironmentCode.startsWith("BINANCE", ignoreCase = true) ->
-                                "Binance Demo/Futures positions are tracked read-only here. Use Cloud Auto Management or execute directly on Binance."
+                                "Binance Demo/Futures positions are read-only here. Use Cloud Auto Management or execute on Binance."
                             else ->
-                                "Confirmed action will be submitted to Bybit V5 after strict safety revalidation."
+                                "Submitted to Bybit V5 after safety revalidation."
                         },
-                        style = MonoCaption.copy(fontSize = 10.sp),
-                        color = InfoCyan
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = CossTradeTokens.Muted
                     )
                 }
             },
             confirmButton = {
-                Button(
+                CossPrimaryButton(
+                    text = "Confirm",
                     onClick = {
                         pendingManualDialog = null
                         onRequestManualAction(
@@ -730,16 +720,8 @@ fun ProfitManagementSection(
                             req.checkpointKey
                         )
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = BinanceGold,
-                        contentColor = Color(0xFF0A0D12)
-                    ),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("manual_dialog_confirm_button")
-                ) {
-                    Text("CONFIRM ACTION", fontWeight = FontWeight.ExtraBold)
-                }
+                    modifier = Modifier.testTag("manual_dialog_confirm_button")
+                )
             },
             dismissButton = {
                 TextButton(
@@ -748,7 +730,7 @@ fun ProfitManagementSection(
                         .minimumInteractiveComponentSize()
                         .testTag("manual_dialog_cancel_button")
                 ) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", color = CossTradeTokens.Secondary)
                 }
             }
         )
@@ -757,7 +739,7 @@ fun ProfitManagementSection(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UnifiedPositionCard(
+private fun CossPositionFrameCard(
     position: MonitoredPositionState,
     isActionExecuting: Boolean,
     onOpenSymbolChart: () -> Unit,
@@ -770,8 +752,8 @@ private fun UnifiedPositionCard(
 ) {
     var detailsExpanded by remember { mutableStateOf(false) }
 
-    val sideColor = if (position.side == ProfitPositionSide.LONG) GuidanceBullGreen else GuidanceBearRed
-    val netColor = if (position.metrics.estimatedNetUnrealizedPnlUsd >= 0.0) GuidanceBullGreen else GuidanceBearRed
+    val sideColor = if (position.side == ProfitPositionSide.LONG) CossTradeTokens.Positive else CossTradeTokens.Negative
+    val netColor = if (position.metrics.estimatedNetUnrealizedPnlUsd >= 0.0) CossTradeTokens.Positive else CossTradeTokens.Negative
     val actionColor = resolveUnifiedActionColor(position)
     val ageMinutes = ((System.currentTimeMillis() - position.openedAtMillis).coerceAtLeast(0L) / 60_000L)
     val ageLabel = when {
@@ -783,8 +765,8 @@ private fun UnifiedPositionCard(
     val prog = position.progressiveExitAssessment
     val gb = position.givebackAssessment
     val primaryActionHeadline = when {
-        !position.exitDecision.isReliableData -> "WAIT FOR DATA"
-        prog != null -> prog.action.label.uppercase(Locale.US)
+        !position.exitDecision.isReliableData -> "Wait for Data"
+        prog != null -> prog.action.label
         else -> position.exitDecision.primaryAction.label
     }
     val pullbackBadgeLabel = prog?.pullbackVsReversalLabel
@@ -792,36 +774,27 @@ private fun UnifiedPositionCard(
         ?: position.reversalAssessment?.tier?.label
 
     val originLabel = when {
-        position.exchangeEnvironmentCode.equals("BINANCE_DEMO", ignoreCase = true) -> "BINANCE DEMO"
-        position.exchangeEnvironmentCode.equals("BINANCE_TESTNET", ignoreCase = true) -> "BINANCE TEST"
-        position.exchangeEnvironmentCode.equals("BINANCE_LIVE", ignoreCase = true) -> "BINANCE LIVE"
-        position.exchangeEnvironmentCode.equals("BYBIT_DEMO", ignoreCase = true) -> "BYBIT DEMO"
-        position.exchangeEnvironmentCode.equals("BYBIT_TESTNET", ignoreCase = true) -> "BYBIT TEST"
-        position.exchangeEnvironmentCode.equals("BYBIT_LIVE", ignoreCase = true) -> "BYBIT LIVE"
-        position.originKind == PositionOriginKind.MANUAL_TRACKED -> "MANUAL"
-        position.originKind == PositionOriginKind.FUTUREPLUS_SIGNAL -> "SIGNAL"
-        position.originKind == PositionOriginKind.FUTUREPLUS_AUTO_MATCHED -> "AUTO"
-        else -> "EXCHANGE"
-    }
-    val originColor = when {
-        position.isManualPosition -> InfoCyan
-        position.exchangeEnvironmentCode.startsWith("BINANCE", ignoreCase = true) -> BinanceGold
-        else -> Color(0xFFB79CFF)
+        position.exchangeEnvironmentCode.equals("BINANCE_DEMO", ignoreCase = true) -> "Binance Demo"
+        position.exchangeEnvironmentCode.equals("BINANCE_TESTNET", ignoreCase = true) -> "Binance Test"
+        position.exchangeEnvironmentCode.equals("BINANCE_LIVE", ignoreCase = true) -> "Binance Live"
+        position.exchangeEnvironmentCode.equals("BYBIT_DEMO", ignoreCase = true) -> "Bybit Demo"
+        position.exchangeEnvironmentCode.equals("BYBIT_TESTNET", ignoreCase = true) -> "Bybit Test"
+        position.exchangeEnvironmentCode.equals("BYBIT_LIVE", ignoreCase = true) -> "Bybit Live"
+        position.originKind == PositionOriginKind.MANUAL_TRACKED -> "Manual"
+        position.originKind == PositionOriginKind.FUTUREPLUS_SIGNAL -> "Signal"
+        position.originKind == PositionOriginKind.FUTUREPLUS_AUTO_MATCHED -> "Auto"
+        else -> "Exchange"
     }
 
-    Surface(
-        color = TerminalSurface,
-        border = BorderStroke(1.dp, netColor.copy(alpha = 0.24f)),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("profit_guidance_card_${position.symbol}_${position.positionIdx}")
+    CossFrame(
+        modifier = Modifier.testTag("profit_guidance_card_${position.symbol}_${position.positionIdx}")
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        // Inner Main Panel
+        CossFramePanel(
+            padding = 12.dp,
+            modifier = Modifier.padding(start = 3.dp, end = 3.dp, top = 3.dp)
         ) {
-            // 1. Clean Top Identity + PnL Row
+            // 1. Identity & PnL Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -830,32 +803,35 @@ private fun UnifiedPositionCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                        .clickable(onClick = onOpenSymbolChart)
                 ) {
-                    CoinLogo(symbol = position.symbol, size = 30.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    CoinLogo(symbol = position.symbol, size = 32.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = position.symbol,
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 letterSpacing = (-0.2).sp
                             ),
-                            color = TextPrimary,
+                            color = CossTradeTokens.Foreground,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clickable(onClick = onOpenSymbolChart)
+                            overflow = TextOverflow.Ellipsis
                         )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            GuidanceBadge(
+                            CossSemanticBadge(
                                 text = "${position.side.label} ${position.snapshot.leverage.toInt()}x",
-                                color = sideColor
+                                accent = sideColor
                             )
-                            GuidanceBadge(text = originLabel, color = originColor)
+                            CossBadge(text = originLabel)
                             if (position.isPaused) {
-                                GuidanceBadge(text = "PAUSED", color = GuidanceAmberWarn)
+                                CossSemanticBadge(text = "Paused", accent = CossTradeTokens.Warning)
                             }
                         }
                     }
@@ -864,37 +840,48 @@ private fun UnifiedPositionCard(
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = formatSignedGuidanceUsd(position.metrics.estimatedNetUnrealizedPnlUsd),
-                        style = MonoMetric.copy(fontWeight = FontWeight.ExtraBold, fontSize = 18.sp),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.4).sp
+                        ),
                         color = netColor,
                         maxLines = 1
                     )
                     Text(
-                        text = "${String.format(Locale.US, "%+.1f%%", position.metrics.netRoePct)} • ${String.format(Locale.US, "%+.2f", position.metrics.currentRMultiple)}R",
-                        style = MonoCaption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                        color = netColor.copy(alpha = 0.9f),
+                        text = "${String.format(Locale.US, "%+.1f%%", position.metrics.netRoePct)} · ${String.format(Locale.US, "%+.2f", position.metrics.currentRMultiple)}R",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = netColor.copy(alpha = 0.88f),
                         maxLines = 1
                     )
                     Text(
                         text = ageLabel,
-                        style = MonoCaption.copy(fontSize = 9.5.sp),
-                        color = TextMuted
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = CossTradeTokens.Muted
                     )
                 }
             }
 
-            // 2. Spacious 2x2 Price & Size Grid (never collides even with long decimals)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(color = CossTradeTokens.Divider, thickness = 1.dp)
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 2. Clean Open 2x2 Key-Value Grid (zero nested card clutter)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    PositionStatTile(
-                        label = "ENTRY PRICE",
+                    CossDataField(
+                        label = "Entry Price",
                         value = formatPrice(position.snapshot.avgEntryPrice),
                         modifier = Modifier.weight(1f)
                     )
-                    PositionStatTile(
-                        label = "LIVE MARK",
+                    CossDataField(
+                        label = "Mark Price",
                         value = formatPrice(position.snapshot.effectiveMarketPrice),
                         valueColor = netColor,
                         modifier = Modifier.weight(1f)
@@ -902,23 +889,25 @@ private fun UnifiedPositionCard(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    PositionStatTile(
-                        label = "QTY (REM / INIT)",
+                    CossDataField(
+                        label = "Size (Rem / Init)",
                         value = "${formatQty(position.snapshot.size)} / ${formatQty(position.initialQuantity)}",
                         modifier = Modifier.weight(1f)
                     )
-                    PositionStatTile(
-                        label = "STOP LOSS",
-                        value = position.snapshot.exchangeStopLoss?.let { formatPrice(it) } ?: "None",
-                        valueColor = if (position.snapshot.exchangeStopLoss == null) GuidanceAmberWarn else TextPrimary,
+                    CossDataField(
+                        label = "Stop Loss",
+                        value = position.snapshot.exchangeStopLoss?.let { formatPrice(it) } ?: "Not set",
+                        valueColor = if (position.snapshot.exchangeStopLoss == null) CossTradeTokens.Warning else CossTradeTokens.Foreground,
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
 
-            // 3. Slim AI Verdict Strip (left accent bar instead of heavy nested bordered box)
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 3. Calm Advisory Strip (thin semantic accent bar + neutral text)
             val explanationText = position.geminiAnalysis?.summary?.takeIf { it.isNotBlank() }
                 ?: prog?.rationale?.takeIf { it.isNotBlank() }
                 ?: position.exitDecision.explanation
@@ -926,20 +915,20 @@ private fun UnifiedPositionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(IntrinsicSize.Min)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(actionColor.copy(alpha = 0.08f))
+                    .clip(CossTradeTokens.ControlShape)
+                    .background(Color(0x09FFFFFF))
                     .testTag("profit_guidance_action_banner_${position.symbol}")
             ) {
                 Box(
                     modifier = Modifier
-                        .width(3.5.dp)
+                        .width(2.5.dp)
                         .fillMaxHeight()
                         .background(actionColor)
                 )
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
@@ -952,19 +941,19 @@ private fun UnifiedPositionCard(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            GuidanceBadge(text = primaryActionHeadline, color = actionColor)
+                            CossSemanticBadge(text = primaryActionHeadline, accent = actionColor)
                             if (position.exitDecision.isReliableData) {
-                                GuidanceBadge(
+                                CossBadge(
                                     text = "${prog?.confidencePct ?: position.exitDecision.confidencePct}%",
-                                    color = TextPrimary
+                                    foreground = CossTradeTokens.Foreground
                                 )
                             } else {
-                                GuidanceBadge(text = "NO DATA", color = GuidanceAmberWarn)
+                                CossSemanticBadge(text = "No data", accent = CossTradeTokens.Warning)
                             }
                             if (!pullbackBadgeLabel.isNullOrBlank()) {
-                                GuidanceBadge(
-                                    text = pullbackBadgeLabel.uppercase(Locale.US),
-                                    color = resolvePullbackColor(position.reversalAssessment?.tier)
+                                CossSemanticBadge(
+                                    text = pullbackBadgeLabel,
+                                    accent = resolvePullbackColor(position.reversalAssessment?.tier)
                                 )
                             }
                         }
@@ -975,9 +964,9 @@ private fun UnifiedPositionCard(
                                 .testTag("gemini_refresh_position_${position.symbol}")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = "Refresh Gemini Position Insight",
-                                tint = BinanceGold,
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = "Refresh AI Position Insight",
+                                tint = CossTradeTokens.Secondary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -985,23 +974,30 @@ private fun UnifiedPositionCard(
 
                     Text(
                         text = position.exitDecision.headline,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = TextPrimary,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = CossTradeTokens.Foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = explanationText,
-                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
-                        color = TextSecondary,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp
+                        ),
+                        color = CossTradeTokens.Secondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            // 4. Compact Horizontal Milestones (no extra outer box)
+            // 4. Milestones Strip
             if (position.milestoneCheckpoints.isNotEmpty() || position.extendedTrendMode) {
+                Spacer(modifier = Modifier.height(12.dp))
                 Column(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.testTag("milestone_checkpoints_${position.symbol}")
@@ -1013,11 +1009,11 @@ private fun UnifiedPositionCard(
                     ) {
                         Text(
                             text = "Milestones",
-                            style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                            color = TextMuted
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = CossTradeTokens.Muted
                         )
                         if (position.extendedTrendMode) {
-                            GuidanceBadge(text = "EXTENDED >=300%", color = BullEmerald)
+                            CossSemanticBadge(text = "Extended ≥300%", accent = CossTradeTokens.Positive)
                         }
                     }
                     Row(
@@ -1027,256 +1023,262 @@ private fun UnifiedPositionCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         position.milestoneCheckpoints.forEach { cp ->
-                            MilestoneChip(cp)
+                            CossMilestoneChip(cp)
                         }
                     }
                 }
             }
 
-            // 5. Clean Protection Metrics Row (spaced cleanly, never overlaps)
-            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.6f))
+            // 5. Hairline-divided Protection Metrics Row
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = CossTradeTokens.Divider, thickness = 1.dp)
+            Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("profit_protection_panel_${position.symbol}"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                MetricMiniColumn(
+                CossMiniStat(
                     label = "Max ROI",
                     value = String.format(Locale.US, "%+.1f%%", position.highestObservedRoiPct),
-                    valueColor = GuidanceBullGreen,
+                    valueColor = CossTradeTokens.Positive,
                     modifier = Modifier.weight(1f)
                 )
-                MetricMiniColumn(
+                CossMiniStat(
                     label = "Giveback",
                     value = if (gb != null && gb.maxAchievedRoiPct > 0.0) {
                         "${String.format(Locale.US, "%.1f", gb.givebackRoiPct)}%"
                     } else "0.0%",
-                    valueColor = if ((gb?.givebackRiskScore ?: 0) >= 55) GuidanceAmberWarn else TextSecondary,
+                    valueColor = if ((gb?.givebackRiskScore ?: 0) >= 55) CossTradeTokens.Warning else CossTradeTokens.Secondary,
                     modifier = Modifier.weight(1f)
                 )
-                MetricMiniColumn(
+                CossMiniStat(
                     label = "Net BE",
                     value = position.breakEvenAdvice?.let { formatPrice(it.netBreakEvenPrice) } ?: "—",
-                    valueColor = InfoCyan,
+                    valueColor = CossTradeTokens.Foreground,
                     modifier = Modifier.weight(1f)
                 )
-                MetricMiniColumn(
+                CossMiniStat(
                     label = "Risk",
                     value = gb?.let { "${it.givebackRiskScore}/100" } ?: "—",
                     valueColor = when {
-                        (gb?.givebackRiskScore ?: 0) >= 70 -> GuidanceBearRed
-                        (gb?.givebackRiskScore ?: 0) >= 45 -> GuidanceAmberWarn
-                        else -> GuidanceBullGreen
+                        (gb?.givebackRiskScore ?: 0) >= 70 -> CossTradeTokens.Negative
+                        (gb?.givebackRiskScore ?: 0) >= 45 -> CossTradeTokens.Warning
+                        else -> CossTradeTokens.Positive
                     },
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
 
-            // 6. Clean Tonal Action Grid (Manual Confirm Always Required)
-            val canMoveBe = (position.breakEvenAdvice?.proposedSlPrice ?: position.breakEvenAdvice?.netBreakEvenPrice)
-                ?.let { candidate ->
-                    val curSl = position.snapshot.exchangeStopLoss
-                    val ref = position.snapshot.effectiveMarketPrice
-                    val validSide = if (position.side.isShort) candidate > ref else candidate < ref
-                    val monotonic = curSl == null || (if (position.side.isShort) candidate <= curSl + 1e-8 else candidate >= curSl - 1e-8)
-                    validSide && monotonic
-                } ?: false
-            val canTrail = position.trailingStopAdvice?.newSuggestedSl != null
+        // Frame Footer Actions (outside inner panel — signature coss.com/ui CardFrame pattern)
+        val canMoveBe = (position.breakEvenAdvice?.proposedSlPrice ?: position.breakEvenAdvice?.netBreakEvenPrice)
+            ?.let { candidate ->
+                val curSl = position.snapshot.exchangeStopLoss
+                val ref = position.snapshot.effectiveMarketPrice
+                val validSide = if (position.side.isShort) candidate > ref else candidate < ref
+                val monotonic = curSl == null || (if (position.side.isShort) candidate <= curSl + 1e-8 else candidate >= curSl - 1e-8)
+                validSide && monotonic
+            } ?: false
+        val canTrail = position.trailingStopAdvice?.newSuggestedSl != null
 
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("manual_controls_${position.symbol}")
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .testTag("manual_controls_${position.symbol}")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ActionPillButton(
-                        text = "Book Partial",
-                        accent = BinanceGold,
-                        enabled = !isActionExecuting && position.snapshot.size > 0.0,
-                        onClick = onOpenPartialPicker,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("manual_book_partial_button_${position.symbol}")
-                    )
-                    ActionPillButton(
-                        text = "Move BE",
-                        accent = InfoCyan,
-                        enabled = !isActionExecuting && canMoveBe,
-                        onClick = onRequestMoveBe,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("manual_move_be_button_${position.symbol}")
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ActionPillButton(
-                        text = "Trail SL",
-                        accent = GuidanceBullGreen,
-                        enabled = !isActionExecuting && canTrail,
-                        onClick = onRequestTrailSl,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("manual_trail_sl_button_${position.symbol}")
-                    )
-                    ActionPillButton(
-                        text = "Close",
-                        accent = GuidanceBearRed,
-                        enabled = !isActionExecuting && position.snapshot.size > 0.0,
-                        onClick = onRequestFullClose,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("manual_close_position_button_${position.symbol}")
-                    )
-                    IconButton(
-                        onClick = onTogglePause,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("toggle_pause_position_${position.symbol}")
-                    ) {
-                        Icon(
-                            imageVector = if (position.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                            contentDescription = if (position.isPaused) "Resume alerts" else "Pause alerts",
-                            tint = if (position.isPaused) GuidanceBullGreen else BinanceGold,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenSymbolChart,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("open_position_chart_${position.symbol}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CandlestickChart,
-                            contentDescription = "Open chart for ${position.symbol}",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
+                CossOutlineButton(
+                    text = "Book Partial",
+                    enabled = !isActionExecuting && position.snapshot.size > 0.0,
+                    onClick = onOpenPartialPicker,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("manual_book_partial_button_${position.symbol}")
+                )
+                CossOutlineButton(
+                    text = "Move BE",
+                    enabled = !isActionExecuting && canMoveBe,
+                    onClick = onRequestMoveBe,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("manual_move_be_button_${position.symbol}")
+                )
             }
 
-            // 7. Expandable Details & Timeline Drawer (keeps main card calm & clean)
-            Surface(
-                color = TerminalSurfaceHigh,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { detailsExpanded = !detailsExpanded }
-                    .testTag("profit_guidance_history_toggle_${position.symbol}")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                CossOutlineButton(
+                    text = "Trail SL",
+                    enabled = !isActionExecuting && canTrail,
+                    onClick = onRequestTrailSl,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("manual_trail_sl_button_${position.symbol}")
+                )
+                CossOutlineButton(
+                    text = "Close",
+                    destructive = true,
+                    enabled = !isActionExecuting && position.snapshot.size > 0.0,
+                    onClick = onRequestFullClose,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("manual_close_position_button_${position.symbol}")
+                )
+                IconButton(
+                    onClick = onTogglePause,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("toggle_pause_position_${position.symbol}")
+                ) {
+                    Icon(
+                        imageVector = if (position.isPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                        contentDescription = if (position.isPaused) "Resume alerts" else "Pause alerts",
+                        tint = if (position.isPaused) CossTradeTokens.Positive else CossTradeTokens.Secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onOpenSymbolChart,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("open_position_chart_${position.symbol}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CandlestickChart,
+                        contentDescription = "Open chart for ${position.symbol}",
+                        tint = CossTradeTokens.Secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        // Expandable Details & Timeline Footer
+        HorizontalDivider(color = CossTradeTokens.Divider, thickness = 1.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("profit_guidance_history_toggle_${position.symbol}")
+                .clickable { detailsExpanded = !detailsExpanded }
+                .padding(horizontal = 14.dp, vertical = 11.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Details & Timeline (${position.guidanceHistory.size})",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = CossTradeTokens.Muted
+                )
+                Icon(
+                    imageVector = if (detailsExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (detailsExpanded) "Collapse details" else "Expand details",
+                    tint = CossTradeTokens.Muted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            AnimatedVisibility(visible = detailsExpanded) {
+                Column(
+                    modifier = Modifier.padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    position.geminiAnalysis?.riskWarning?.takeIf { it.isNotBlank() }?.let { warn ->
                         Text(
-                            text = "Details & Timeline (${position.guidanceHistory.size})",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = TextSecondary
-                        )
-                        Icon(
-                            imageVector = if (detailsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (detailsExpanded) "Collapse details" else "Expand details",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(18.dp)
+                            text = "Risk Note: $warn",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                            color = CossTradeTokens.Warning
                         )
                     }
-                    AnimatedVisibility(visible = detailsExpanded) {
-                        Column(
-                            modifier = Modifier.padding(top = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            position.geminiAnalysis?.riskWarning?.takeIf { it.isNotBlank() }?.let { warn ->
-                                Text(
-                                    text = "AI Risk Note: $warn",
-                                    style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                    color = GuidanceAmberWarn
-                                )
-                            }
-                            position.exitDecision.evidenceBullets.take(4).forEach { bullet ->
-                                Text(
-                                    text = "• $bullet",
-                                    style = MonoCaption.copy(fontSize = 10.sp),
-                                    color = TextPrimary.copy(alpha = 0.88f)
-                                )
-                            }
-                            if (position.highestObservedRoiPct > 0.0) {
-                                Text(
-                                    text = "Peak: ${formatPrice(position.peakPrice)} (${formatClockTime(position.peakTimestampMillis)}) • Est Peak Net ${formatSignedGuidanceUsd(position.peakUnrealizedPnlUsd)}",
-                                    style = MonoCaption.copy(fontSize = 9.5.sp),
-                                    color = TextSecondary
-                                )
-                            }
-                            position.trailingStopAdvice?.newSuggestedSl?.let { newSl ->
-                                Text(
-                                    text = "Suggested Trail SL: ${formatPrice(newSl)} (${position.trailingStopAdvice.structuralAnchorLabel})",
-                                    style = MonoCaption.copy(fontSize = 9.5.sp),
-                                    color = GuidanceBullGreen
-                                )
-                            }
-                            position.trailingStopAdvice?.estProtectedNetProfitUsd?.let { floorUsd ->
-                                Text(
-                                    text = "Protected Profit Floor: ${formatSignedGuidanceUsd(floorUsd)}",
-                                    style = MonoCaption.copy(fontSize = 9.5.sp),
-                                    color = if (floorUsd >= 0.0) GuidanceBullGreen else TextSecondary
-                                )
-                            }
-                            if (abs(position.accumulatedRealizedPnlUsd) > 0.005) {
-                                Text(
-                                    text = "Realized PnL: ${formatSignedGuidanceUsd(position.accumulatedRealizedPnlUsd)}",
-                                    style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                    color = if (position.accumulatedRealizedPnlUsd >= 0.0) GuidanceBullGreen else GuidanceBearRed
-                                )
-                            }
-                            if (position.guidanceHistory.isNotEmpty()) {
-                                HorizontalDivider(color = TerminalBorder.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
-                                position.guidanceHistory.take(10).forEach { h ->
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(DeepNavyCanvas, RoundedCornerShape(6.dp))
-                                            .padding(8.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = "${h.previousAction?.label ?: "INIT"} -> ${h.newAction.label}",
-                                                style = MonoCaption.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
-                                                color = TextPrimary,
-                                                modifier = Modifier.weight(1f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = formatClockTime(h.timestampMillis),
-                                                style = MonoCaption.copy(fontSize = 9.sp),
-                                                color = TextMuted
-                                            )
-                                        }
-                                        Text(
-                                            text = h.reason,
-                                            style = MonoCaption.copy(fontSize = 9.5.sp),
-                                            color = TextSecondary
-                                        )
-                                    }
+                    position.exitDecision.evidenceBullets.take(4).forEach { bullet ->
+                        Text(
+                            text = "• $bullet",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = CossTradeTokens.Secondary
+                        )
+                    }
+                    if (position.highestObservedRoiPct > 0.0) {
+                        Text(
+                            text = "Peak ${formatPrice(position.peakPrice)} (${formatClockTime(position.peakTimestampMillis)}) · Est Net ${formatSignedGuidanceUsd(position.peakUnrealizedPnlUsd)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = CossTradeTokens.Muted
+                        )
+                    }
+                    position.trailingStopAdvice?.newSuggestedSl?.let { newSl ->
+                        Text(
+                            text = "Suggested Trail SL: ${formatPrice(newSl)} (${position.trailingStopAdvice.structuralAnchorLabel})",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = CossTradeTokens.Positive
+                        )
+                    }
+                    position.trailingStopAdvice?.estProtectedNetProfitUsd?.let { floorUsd ->
+                        Text(
+                            text = "Protected Profit Floor: ${formatSignedGuidanceUsd(floorUsd)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = if (floorUsd >= 0.0) CossTradeTokens.Positive else CossTradeTokens.Secondary
+                        )
+                    }
+                    if (abs(position.accumulatedRealizedPnlUsd) > 0.005) {
+                        Text(
+                            text = "Realized PnL: ${formatSignedGuidanceUsd(position.accumulatedRealizedPnlUsd)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                            color = if (position.accumulatedRealizedPnlUsd >= 0.0) CossTradeTokens.Positive else CossTradeTokens.Negative
+                        )
+                    }
+                    if (position.guidanceHistory.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        HorizontalDivider(color = CossTradeTokens.Divider, thickness = 1.dp)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        position.guidanceHistory.take(10).forEach { h ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0x0BFFFFFF))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${h.previousAction?.label ?: "INIT"} → ${h.newAction.label}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = CossTradeTokens.Foreground,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = formatClockTime(h.timestampMillis),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = CossTradeTokens.Muted
+                                    )
                                 }
+                                Text(
+                                    text = h.reason,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+                                    color = CossTradeTokens.Secondary
+                                )
                             }
                         }
                     }
@@ -1287,29 +1289,27 @@ private fun UnifiedPositionCard(
 }
 
 @Composable
-private fun PositionStatTile(
+private fun CossDataField(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
-    valueColor: Color = TextPrimary
+    valueColor: Color = CossTradeTokens.Foreground
 ) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(TerminalSurfaceHigh)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = label,
-            style = MonoCaption.copy(fontSize = 9.sp, letterSpacing = 0.4.sp),
-            color = TextMuted,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = CossTradeTokens.Muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Text(
             text = value,
-            style = MonoMetric.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = (-0.1).sp
+            ),
             color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1318,28 +1318,27 @@ private fun PositionStatTile(
 }
 
 @Composable
-private fun ActionPillButton(
-    text: String,
-    accent: Color,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+private fun CossMiniStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = CossTradeTokens.Foreground
 ) {
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, if (enabled) accent.copy(alpha = 0.5f) else TerminalBorder),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (enabled) accent.copy(alpha = 0.1f) else Color.Transparent,
-            contentColor = if (enabled) accent else TextMuted
-        ),
-        modifier = modifier.minimumInteractiveComponentSize()
-    ) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = if (enabled) accent else TextMuted,
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            color = CossTradeTokens.Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1347,24 +1346,19 @@ private fun ActionPillButton(
 }
 
 @Composable
-private fun CompletedPositionCard(
+private fun CossCompletedPositionCard(
     position: MonitoredPositionState,
     onOpenSymbolChart: () -> Unit,
     onRemove: () -> Unit
 ) {
-    val pnlColor = if (position.accumulatedRealizedPnlUsd >= 0.0) GuidanceBullGreen else GuidanceBearRed
-    val sideColor = if (position.side == ProfitPositionSide.LONG) GuidanceBullGreen else GuidanceBearRed
-    Surface(
-        color = DeepNavyCanvas,
-        border = BorderStroke(1.dp, pnlColor.copy(alpha = 0.4f)),
-        shape = CardShape,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("completed_position_card_${position.lifecycleId}")
+    val pnlColor = if (position.accumulatedRealizedPnlUsd >= 0.0) CossTradeTokens.Positive else CossTradeTokens.Negative
+    val sideColor = if (position.side == ProfitPositionSide.LONG) CossTradeTokens.Positive else CossTradeTokens.Negative
+    CossFrame(
+        modifier = Modifier.testTag("completed_position_card_${position.lifecycleId}")
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        CossFramePanel(
+            padding = 12.dp,
+            modifier = Modifier.padding(4.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1373,61 +1367,76 @@ private fun CompletedPositionCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                 ) {
-                    CoinLogo(symbol = position.symbol, size = 24.dp)
-                    Column {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CoinLogo(symbol = position.symbol, size = 26.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
                                 text = position.symbol,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = TextPrimary
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = CossTradeTokens.Foreground
                             )
-                            GuidanceBadge(text = "${position.side.label} ${position.snapshot.leverage.toInt()}x", color = sideColor)
-                            GuidanceBadge(text = position.originKind.label, color = InfoCyan)
+                            CossSemanticBadge(
+                                text = "${position.side.label} ${position.snapshot.leverage.toInt()}x",
+                                accent = sideColor
+                            )
+                            CossBadge(text = position.originKind.label)
                         }
                         Text(
-                            text = "Closed ${formatClockTime(position.closedAtMillis ?: position.lastAnalysisTimestampMillis)} • Entry ${formatPrice(position.snapshot.avgEntryPrice)}",
-                            style = MonoCaption.copy(fontSize = 10.sp),
-                            color = TextMuted
+                            text = "Closed ${formatClockTime(position.closedAtMillis ?: position.lastAnalysisTimestampMillis)} · Entry ${formatPrice(position.snapshot.avgEntryPrice)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = CossTradeTokens.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
                 Text(
                     text = formatSignedGuidanceUsd(position.accumulatedRealizedPnlUsd),
-                    style = MonoMetric.copy(fontWeight = FontWeight.ExtraBold),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
                     color = pnlColor
                 )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Max ROI ${String.format(Locale.US, "%+.1f%%", position.highestObservedRoiPct)} • Booked Qty ${formatQty(position.executedPartialQtyTotal.coerceAtLeast(position.initialQuantity))}",
-                    style = MonoCaption.copy(fontSize = 10.sp),
-                    color = TextSecondary
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onOpenSymbolChart, modifier = Modifier.minimumInteractiveComponentSize()) {
-                        Icon(
-                            imageVector = Icons.Default.CandlestickChart,
-                            contentDescription = "View chart for ${position.symbol}",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    IconButton(onClick = onRemove, modifier = Modifier.minimumInteractiveComponentSize()) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Remove completed history item",
-                            tint = GuidanceBearRed,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Max ROI ${String.format(Locale.US, "%+.1f%%", position.highestObservedRoiPct)} · Qty ${formatQty(position.executedPartialQtyTotal.coerceAtLeast(position.initialQuantity))}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = CossTradeTokens.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onOpenSymbolChart, modifier = Modifier.minimumInteractiveComponentSize()) {
+                    Icon(
+                        imageVector = Icons.Outlined.CandlestickChart,
+                        contentDescription = "View chart for ${position.symbol}",
+                        tint = CossTradeTokens.Secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(onClick = onRemove, modifier = Modifier.minimumInteractiveComponentSize()) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = "Remove completed history item",
+                        tint = CossTradeTokens.Negative,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
@@ -1435,26 +1444,40 @@ private fun CompletedPositionCard(
 }
 
 @Composable
-private fun MilestoneChip(cp: ProfitMilestoneCheckpoint) {
-    val color = when {
-        cp.isBooked -> GuidanceBullGreen
-        cp.isCurrentTier -> BinanceGold
-        cp.isReached -> InfoCyan
-        else -> TextMuted
+private fun CossMilestoneChip(cp: ProfitMilestoneCheckpoint) {
+    val accent = when {
+        cp.isBooked -> CossTradeTokens.Positive
+        cp.isCurrentTier -> CossTradeTokens.Foreground
+        cp.isReached -> CossTradeTokens.Info
+        else -> CossTradeTokens.Muted
     }
     Surface(
-        color = if (cp.isBooked || cp.isCurrentTier) color.copy(alpha = 0.16f) else TerminalSurfaceHigh,
-        border = BorderStroke(1.dp, color.copy(alpha = if (cp.isReached || cp.isBooked) 0.7f else 0.35f)),
-        shape = TileShape
+        color = when {
+            cp.isBooked -> CossTradeTokens.Positive.copy(alpha = 0.10f)
+            cp.isCurrentTier -> Color(0x18FFFFFF)
+            else -> Color(0x08FFFFFF)
+        },
+        border = BorderStroke(
+            1.dp,
+            when {
+                cp.isBooked -> CossTradeTokens.Positive.copy(alpha = 0.30f)
+                cp.isCurrentTier -> CossTradeTokens.BorderStrong
+                else -> CossTradeTokens.Divider
+            }
+        ),
+        shape = CossTradeTokens.ControlShape
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = cp.tierLabel,
-                style = MonoCaption.copy(fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold),
-                color = color
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = accent
             )
             Text(
                 text = when {
@@ -1463,8 +1486,156 @@ private fun MilestoneChip(cp: ProfitMilestoneCheckpoint) {
                     cp.isReached -> "Passed"
                     else -> "Next"
                 },
-                style = MonoCaption.copy(fontSize = 8.5.sp),
-                color = color.copy(alpha = 0.9f)
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                color = accent.copy(alpha = 0.8f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CossConfirmationActionCard(
+    recommendation: PendingConfirmationRecommendation,
+    isExecuting: Boolean,
+    onConfirm: () -> Unit,
+    onReject: () -> Unit
+) {
+    val sideColor = if (recommendation.side == ProfitPositionSide.LONG) CossTradeTokens.Positive else CossTradeTokens.Negative
+    val remainingSec = ((recommendation.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
+    val expiryLabel = if (remainingSec >= 60L) "${remainingSec / 60L}m ${remainingSec % 60L}s" else "${remainingSec}s"
+
+    CossFrame(
+        borderColor = CossTradeTokens.Warning.copy(alpha = 0.38f),
+        modifier = Modifier.testTag("confirmation_action_card_${recommendation.confirmationId}")
+    ) {
+        CossFramePanel(
+            padding = 14.dp,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    CossSemanticBadge(text = recommendation.actionType.label, accent = CossTradeTokens.Warning)
+                    CossSemanticBadge(text = "${recommendation.symbol} ${recommendation.side.label}", accent = sideColor)
+                }
+                Text(
+                    text = expiryLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = CossTradeTokens.Muted
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = recommendation.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = CossTradeTokens.Foreground
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = recommendation.reason,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                color = CossTradeTokens.Secondary
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                recommendation.proposedOrderQty?.let { qty ->
+                    CossMiniStat("Order Qty", formatQty(qty), modifier = Modifier.weight(1f))
+                }
+                recommendation.proposedClosePct?.let { pct ->
+                    CossMiniStat("Close %", "${pct.toInt()}%", modifier = Modifier.weight(1f))
+                }
+                recommendation.remainingQtyAfterAction?.let { rem ->
+                    CossMiniStat("Remain", formatQty(rem), modifier = Modifier.weight(1f))
+                }
+                recommendation.proposedStopLoss?.let { sl ->
+                    CossMiniStat("Proposed SL", formatPrice(sl), modifier = Modifier.weight(1f))
+                }
+                recommendation.currentExchangeStopLoss?.let { curSl ->
+                    CossMiniStat("Current SL", formatPrice(curSl), modifier = Modifier.weight(1f))
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                recommendation.estimatedGrossPnlUsd?.let { gross ->
+                    CossMiniStat("Gross", formatSignedGuidanceUsd(gross), modifier = Modifier.weight(1f))
+                }
+                recommendation.estimatedFeesAndFundingUsd?.let { fees ->
+                    CossMiniStat("Fees", "-$${String.format(Locale.US, "%.2f", abs(fees))}", modifier = Modifier.weight(1f), valueColor = CossTradeTokens.Warning)
+                }
+                recommendation.estimatedNetPnlUsd?.let { net ->
+                    CossMiniStat(
+                        "Net PnL",
+                        formatSignedGuidanceUsd(net),
+                        modifier = Modifier.weight(1f),
+                        valueColor = if (net >= 0.0) CossTradeTokens.Positive else CossTradeTokens.Negative
+                    )
+                }
+                recommendation.expectedNetRr?.let { rr ->
+                    CossMiniStat("Net R:R", "${String.format(Locale.US, "%.2f", rr)}R", modifier = Modifier.weight(1f))
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CossPrimaryButton(
+                text = if (isExecuting) "Executing…" else "Confirm",
+                enabled = !isExecuting,
+                onClick = onConfirm,
+                leadingIcon = if (isExecuting) {
+                    {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.8.dp,
+                            color = CossTradeTokens.PrimaryFg
+                        )
+                    }
+                } else {
+                    {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = "Confirm action",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("confirm_action_button_${recommendation.confirmationId}")
+            )
+
+            CossOutlineButton(
+                text = "Reject",
+                enabled = !isExecuting,
+                onClick = onReject,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Reject recommendation",
+                        tint = CossTradeTokens.Secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                modifier = Modifier.testTag("reject_action_button_${recommendation.confirmationId}")
             )
         }
     }
@@ -1498,38 +1669,41 @@ fun ManualPositionEntryDialog(
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = BinanceGold,
-        unfocusedBorderColor = TerminalBorder,
-        focusedTextColor = TextPrimary,
-        unfocusedTextColor = TextPrimary,
-        focusedLabelColor = BinanceGold,
-        unfocusedLabelColor = TextSecondary
+        focusedBorderColor = CossTradeTokens.Foreground,
+        unfocusedBorderColor = CossTradeTokens.BorderStrong,
+        focusedTextColor = CossTradeTokens.Foreground,
+        unfocusedTextColor = CossTradeTokens.Foreground,
+        focusedLabelColor = CossTradeTokens.Foreground,
+        unfocusedLabelColor = CossTradeTokens.Muted,
+        cursorColor = CossTradeTokens.Foreground
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = TerminalSurface,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
+        containerColor = CossTradeTokens.Panel,
+        titleContentColor = CossTradeTokens.Foreground,
+        textContentColor = CossTradeTokens.Secondary,
+        shape = CossTradeTokens.FrameShape,
         modifier = Modifier.testTag("manual_position_entry_dialog"),
         title = {
             Text(
-                text = "Open Manual Position",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
+                text = "Track Manual Position",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Tracked locally against live Binance Futures prices. Zero automatic order execution.",
-                    style = MonoCaption.copy(fontSize = 10.sp),
-                    color = InfoCyan
+                    text = "Tracked locally against live Binance Futures prices. Zero automatic exchange orders.",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    color = CossTradeTokens.Muted
                 )
                 OutlinedTextField(
                     value = symbol,
                     onValueChange = { symbol = it.uppercase(Locale.US) },
                     label = { Text("Symbol (e.g. BTCUSDT)") },
                     singleLine = true,
+                    shape = CossTradeTokens.ControlShape,
                     colors = fieldColors,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1543,19 +1717,24 @@ fun ManualPositionEntryDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         availableSymbols.take(6).forEach { sym ->
+                            val isSelected = symbol == sym
                             Surface(
-                                color = if (symbol == sym) BinanceGold.copy(alpha = 0.18f) else TerminalSurfaceHigh,
-                                border = BorderStroke(1.dp, if (symbol == sym) BinanceGold else TerminalBorder),
-                                shape = PillShape,
+                                color = if (isSelected) CossTradeTokens.PrimaryBg else Color(0x0DFFFFFF),
+                                border = BorderStroke(1.dp, if (isSelected) CossTradeTokens.PrimaryBg else CossTradeTokens.Border),
+                                shape = CossTradeTokens.PillShape,
                                 modifier = Modifier
-                                    .clip(PillShape)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CossTradeTokens.PillShape)
                                     .clickable { symbol = sym }
                             ) {
                                 Text(
                                     text = sym.removeSuffix("USDT"),
-                                    style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                    color = if (symbol == sym) BinanceGold else TextSecondary,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = if (isSelected) CossTradeTokens.PrimaryFg else CossTradeTokens.Secondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
                             }
                         }
@@ -1567,21 +1746,15 @@ fun ManualPositionEntryDialog(
                 ) {
                     ProfitPositionSide.entries.forEach { option ->
                         val active = side == option
-                        val color = if (option == ProfitPositionSide.LONG) GuidanceBullGreen else GuidanceBearRed
-                        OutlinedButton(
+                        val color = if (option == ProfitPositionSide.LONG) CossTradeTokens.Positive else CossTradeTokens.Negative
+                        CossOutlineButton(
+                            text = option.label,
+                            accent = if (active) color else null,
                             onClick = { side = option },
-                            border = BorderStroke(1.2.dp, if (active) color else TerminalBorder),
                             modifier = Modifier
                                 .weight(1f)
-                                .minimumInteractiveComponentSize()
                                 .testTag("manual_pos_side_${option.name.lowercase(Locale.US)}")
-                        ) {
-                            Text(
-                                text = option.label,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (active) color else TextSecondary
-                            )
-                        }
+                        )
                     }
                 }
                 Row(
@@ -1593,6 +1766,7 @@ fun ManualPositionEntryDialog(
                         onValueChange = { entryText = it },
                         label = { Text("Entry Price") },
                         singleLine = true,
+                        shape = CossTradeTokens.ControlShape,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         colors = fieldColors,
                         modifier = Modifier
@@ -1604,6 +1778,7 @@ fun ManualPositionEntryDialog(
                         onValueChange = { qtyText = it },
                         label = { Text("Quantity") },
                         singleLine = true,
+                        shape = CossTradeTokens.ControlShape,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         colors = fieldColors,
                         modifier = Modifier
@@ -1618,8 +1793,9 @@ fun ManualPositionEntryDialog(
                     OutlinedTextField(
                         value = levText,
                         onValueChange = { levText = it },
-                        label = { Text("Leverage") },
+                        label = { Text("Lev") },
                         singleLine = true,
+                        shape = CossTradeTokens.ControlShape,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         colors = fieldColors,
                         modifier = Modifier
@@ -1631,6 +1807,7 @@ fun ManualPositionEntryDialog(
                         onValueChange = { slText = it },
                         label = { Text("SL (Opt)") },
                         singleLine = true,
+                        shape = CossTradeTokens.ControlShape,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         colors = fieldColors,
                         modifier = Modifier
@@ -1642,6 +1819,7 @@ fun ManualPositionEntryDialog(
                         onValueChange = { tpText = it },
                         label = { Text("TP (Opt)") },
                         singleLine = true,
+                        shape = CossTradeTokens.ControlShape,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         colors = fieldColors,
                         modifier = Modifier
@@ -1654,6 +1832,7 @@ fun ManualPositionEntryDialog(
                     onValueChange = { noteText = it },
                     label = { Text("Note (optional)") },
                     singleLine = true,
+                    shape = CossTradeTokens.ControlShape,
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1661,14 +1840,15 @@ fun ManualPositionEntryDialog(
                 validationError?.let { err ->
                     Text(
                         text = err,
-                        style = MonoCaption.copy(fontWeight = FontWeight.Bold),
-                        color = GuidanceBearRed
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = CossTradeTokens.Negative
                     )
                 }
             }
         },
         confirmButton = {
-            Button(
+            CossPrimaryButton(
+                text = "Save Position",
                 onClick = {
                     val cleanSym = symbol.trim().uppercase(Locale.US)
                     val entry = entryText.toDoubleOrNull()
@@ -1704,262 +1884,48 @@ fun ManualPositionEntryDialog(
                         )
                     }
                 },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = BinanceGold,
-                    contentColor = Color(0xFF0A0D12)
-                ),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("save_manual_position_button")
-            ) {
-                Text("Save Position", fontWeight = FontWeight.ExtraBold)
-            }
+                modifier = Modifier.testTag("save_manual_position_button")
+            )
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.minimumInteractiveComponentSize()
             ) {
-                Text("Cancel", color = TextSecondary)
+                Text("Cancel", color = CossTradeTokens.Secondary)
             }
         }
     )
 }
 
-@Composable
-private fun MetricMiniColumn(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-    valueColor: Color = TextPrimary
-) {
-    Column(modifier = modifier) {
-        Text(
-            text = label,
-            style = MonoCaption.copy(fontSize = 9.5.sp),
-            color = TextMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = value,
-            style = MonoMetric.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
-            color = valueColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun GuidanceBadge(text: String, color: Color) {
-    Surface(
-        color = color.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.45f)),
-        shape = BadgeShape
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 9.5.sp
-            ),
-            color = color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
-    }
-}
-
-@Composable
-private fun ConfirmationActionCard(
-    recommendation: PendingConfirmationRecommendation,
-    isExecuting: Boolean,
-    onConfirm: () -> Unit,
-    onReject: () -> Unit
-) {
-    val sideColor = if (recommendation.side == ProfitPositionSide.LONG) GuidanceBullGreen else GuidanceBearRed
-    val remainingSec = ((recommendation.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
-    val expiryLabel = if (remainingSec >= 60L) "${remainingSec / 60L}m ${remainingSec % 60L}s" else "${remainingSec}s"
-
-    Surface(
-        color = DeepNavyCanvas,
-        border = BorderStroke(1.2.dp, BinanceGold.copy(alpha = 0.7f)),
-        shape = CardShape,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("confirmation_action_card_${recommendation.confirmationId}")
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    GuidanceBadge(text = recommendation.actionType.label, color = BinanceGold)
-                    GuidanceBadge(text = "${recommendation.symbol} ${recommendation.side.label}", color = sideColor)
-                }
-                Text(
-                    text = "Expires $expiryLabel",
-                    style = MonoCaption.copy(fontSize = 10.sp),
-                    color = TextMuted
-                )
-            }
-
-            Text(
-                text = recommendation.title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                color = TextPrimary
-            )
-            Text(
-                text = recommendation.reason,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                recommendation.proposedOrderQty?.let { qty ->
-                    MetricMiniColumn("Order Qty", formatQty(qty), modifier = Modifier.weight(1f), valueColor = BinanceGold)
-                }
-                recommendation.proposedClosePct?.let { pct ->
-                    MetricMiniColumn("Close %", "${pct.toInt()}%", modifier = Modifier.weight(1f))
-                }
-                recommendation.remainingQtyAfterAction?.let { rem ->
-                    MetricMiniColumn("Remain", formatQty(rem), modifier = Modifier.weight(1f))
-                }
-                recommendation.proposedStopLoss?.let { sl ->
-                    MetricMiniColumn("Proposed SL", formatPrice(sl), modifier = Modifier.weight(1f), valueColor = InfoCyan)
-                }
-                recommendation.currentExchangeStopLoss?.let { curSl ->
-                    MetricMiniColumn("Current SL", formatPrice(curSl), modifier = Modifier.weight(1f))
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                recommendation.estimatedGrossPnlUsd?.let { gross ->
-                    MetricMiniColumn("Est. Gross", formatSignedGuidanceUsd(gross), modifier = Modifier.weight(1f))
-                }
-                recommendation.estimatedFeesAndFundingUsd?.let { fees ->
-                    MetricMiniColumn("Est. Fees", "-$${String.format(Locale.US, "%.2f", abs(fees))}", modifier = Modifier.weight(1f), valueColor = GuidanceAmberWarn)
-                }
-                recommendation.estimatedNetPnlUsd?.let { net ->
-                    MetricMiniColumn(
-                        "Est. Net PnL",
-                        formatSignedGuidanceUsd(net),
-                        modifier = Modifier.weight(1f),
-                        valueColor = if (net >= 0.0) GuidanceBullGreen else GuidanceBearRed
-                    )
-                }
-                recommendation.expectedNetRr?.let { rr ->
-                    MetricMiniColumn("Net R:R", "${String.format(Locale.US, "%.2f", rr)}R", modifier = Modifier.weight(1f))
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onConfirm,
-                    enabled = !isExecuting,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = BinanceGold,
-                        contentColor = Color(0xFF0A0D12)
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .testTag("confirm_action_button_${recommendation.confirmationId}")
-                ) {
-                    if (isExecuting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Color(0xFF0A0D12)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "Confirm action",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "CONFIRM ACTION",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = onReject,
-                    enabled = !isExecuting,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("reject_action_button_${recommendation.confirmationId}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Reject recommendation",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "REJECT",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = TextSecondary
-                    )
-                }
-            }
-        }
-    }
-}
-
 private fun resolveUnifiedActionColor(position: MonitoredPositionState): Color {
-    if (!position.exitDecision.isReliableData) return GuidanceNeutralGray
+    if (!position.exitDecision.isReliableData) return CossTradeTokens.Muted
     val prog = position.progressiveExitAssessment?.action
     if (prog == ProgressiveExitAction.RECOMMEND_CLOSE_REMAINING_POSITION) {
-        return GuidanceBearRed
+        return CossTradeTokens.Negative
     }
-    if (prog == ProgressiveExitAction.RECOMMEND_PROFIT_PROTECTION) return GuidanceAmberWarn
+    if (prog == ProgressiveExitAction.RECOMMEND_PROFIT_PROTECTION) return CossTradeTokens.Warning
     return when (position.exitDecision.primaryAction) {
         ProfitExitAction.HOLD,
         ProfitExitAction.CONSIDER_TRAILING_STOP,
         ProfitExitAction.CONSIDER_BREAK_EVEN,
         ProfitExitAction.BOOK_PARTIAL_PROFIT,
-        ProfitExitAction.PREPARE_PARTIAL_PROFIT -> GuidanceBullGreen
+        ProfitExitAction.PREPARE_PARTIAL_PROFIT -> CossTradeTokens.Positive
         ProfitExitAction.HOLD_WITH_CAUTION,
-        ProfitExitAction.PROTECT_PROFIT -> GuidanceAmberWarn
+        ProfitExitAction.PROTECT_PROFIT -> CossTradeTokens.Warning
         ProfitExitAction.REVERSAL_WARNING,
         ProfitExitAction.CONSIDER_EXIT,
-        ProfitExitAction.EXIT_RECOMMENDED -> GuidanceBearRed
-        ProfitExitAction.NO_GUIDANCE_DATA_UNAVAILABLE -> GuidanceNeutralGray
+        ProfitExitAction.EXIT_RECOMMENDED -> CossTradeTokens.Negative
+        ProfitExitAction.NO_GUIDANCE_DATA_UNAVAILABLE -> CossTradeTokens.Muted
     }
 }
 
 private fun resolvePullbackColor(tier: ReversalExitTier?): Color = when (tier) {
-    ReversalExitTier.NORMAL_PULLBACK, null -> GuidanceBullGreen
-    ReversalExitTier.MOMENTUM_WEAKENING -> GuidanceAmberWarn
-    ReversalExitTier.EARLY_REVERSAL_WARNING -> OrangeEma
+    ReversalExitTier.NORMAL_PULLBACK, null -> CossTradeTokens.Positive
+    ReversalExitTier.MOMENTUM_WEAKENING -> CossTradeTokens.Warning
+    ReversalExitTier.EARLY_REVERSAL_WARNING -> CossTradeTokens.Warning
     ReversalExitTier.REVERSAL_CONFIRMED,
-    ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED -> GuidanceBearRed
+    ReversalExitTier.ORIGINAL_TRADE_THESIS_INVALIDATED -> CossTradeTokens.Negative
 }
 
 private fun formatSignedGuidanceUsd(value: Double): String {

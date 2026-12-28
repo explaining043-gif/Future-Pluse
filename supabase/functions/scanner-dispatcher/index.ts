@@ -8,6 +8,11 @@ import {
     type WorkerDispatchSummary
 } from "../_shared/dispatcherStats.ts";
 import { createFunctionLogger, persistExecutionLog, sanitizeLogMessage } from "../_shared/logger.ts";
+import {
+    resolveActiveEngineGroups,
+    type EngineId,
+    type EngineJobDescriptor
+} from "../_shared/engineRouter.ts";
 import { expectedLatestClosedTimeMs } from "../_shared/validator.ts";
 
 const BATCH_SIZE = 24;
@@ -106,6 +111,8 @@ async function triggerWorkers(params: {
     serviceKey: string;
     workerCount: number;
     cycleId: string;
+    activeEngines?: EngineId[];
+    engineJobs?: EngineJobDescriptor[];
     logger: ReturnType<typeof createFunctionLogger>;
     supabase: ReturnType<typeof createClient>;
 }): Promise<WorkerDispatchSummary> {
@@ -125,7 +132,13 @@ async function triggerWorkers(params: {
             supabaseUrl: params.supabaseUrl,
             serviceKey: params.serviceKey,
             functionName: "scanner-worker",
-            body: { cycleId: params.cycleId, chainDepth: 0, slot: idx },
+            body: {
+                cycleId: params.cycleId,
+                chainDepth: 0,
+                slot: idx,
+                activeEngines: params.activeEngines ?? ["ATLAS"],
+                engineJobs: params.engineJobs ?? []
+            },
             logger: params.logger,
             operation: "trigger_worker",
             supabase: params.supabase,
@@ -521,30 +534,44 @@ Deno.serve(async (req) => {
             }
         }
 
-        // 4. Create cycle with full batch tracking metadata
+        // 4. Resolve active engines (Active-Engine-Driven Cloud Scanning) & create cycle
+        const engineGroups = await resolveActiveEngineGroups(supabase);
         const symbols = perps.map((p) => p.symbol);
         const totalBatches = Math.ceil(symbols.length / BATCH_SIZE);
         const expiresAtIso = new Date(nowMs + 6 * 60 * 1000).toISOString();
 
-        const { data: cycle, error: cycleErr } = await supabase
+        const baseCycleRow: Record<string, unknown> = {
+            total_symbols: perps.length,
+            universe_count: perps.length,
+            total_batches: totalBatches,
+            pending_batches: totalBatches,
+            completed_batches: 0,
+            failed_batches: 0,
+            completed_symbols: 0,
+            failed_symbols: 0,
+            heartbeat_at: nowIso,
+            expires_at: expiresAtIso,
+            trigger_source: triggerSource,
+            engine_version: engineGroups.activeEngines.length > 1
+                ? "dual-atlas-orion"
+                : engineGroups.engineJobs[0]?.engine_version ?? "v2-parity",
+            status: "PROCESSING"
+        };
+
+        let { data: cycle, error: cycleErr } = await supabase
             .from("scanner_cycles")
             .insert({
-                total_symbols: perps.length,
-                universe_count: perps.length,
-                total_batches: totalBatches,
-                pending_batches: totalBatches,
-                completed_batches: 0,
-                failed_batches: 0,
-                completed_symbols: 0,
-                failed_symbols: 0,
-                heartbeat_at: nowIso,
-                expires_at: expiresAtIso,
-                trigger_source: triggerSource,
-                engine_version: "v2-parity",
-                status: "PROCESSING"
+                ...baseCycleRow,
+                active_engines: engineGroups.activeEngines
             })
             .select()
             .single();
+
+        if (cycleErr && /column .*active_engines.* does not exist/i.test(cycleErr.message)) {
+            const retry = await supabase.from("scanner_cycles").insert(baseCycleRow).select().single();
+            cycle = retry.data;
+            cycleErr = retry.error;
+        }
 
         if (cycleErr || !cycle) {
             throw new Error(`Failed to create cycle: ${cycleErr?.message}`);
@@ -617,6 +644,8 @@ Deno.serve(async (req) => {
             serviceKey: supabaseServiceKey,
             workerCount: Math.min(maxWorkers, totalBatches),
             cycleId: cycle.cycle_id,
+            activeEngines: engineGroups.activeEngines,
+            engineJobs: engineGroups.engineJobs,
             logger,
             supabase
         });

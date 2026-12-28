@@ -2,6 +2,10 @@ package com.example.data
 
 import android.content.Context
 import com.example.analysis.HighAccuracySignalEngine
+import com.example.engine.AndroidEngineRouter
+import com.example.engine.EngineId
+import com.example.engine.VerifiedEngineSelection
+import com.example.orion.OrionDecisionUi
 import com.example.analysis.OpenInterestEngine
 import com.example.analysis.OrderFlowEngine
 import com.example.analysis.ReversalLifecycleTracker
@@ -471,7 +475,9 @@ class FuturesRepository(
         config: BotConfig,
         prefetchedTicker: TickerSnapshot? = null,
         includeMicrostructure: Boolean = false,
-        forceFuturesProbe: Boolean = false
+        forceFuturesProbe: Boolean = false,
+        engineSelection: VerifiedEngineSelection = VerifiedEngineSelection(),
+        orionCloudAnalyzer: (suspend (String) -> Result<OrionDecisionUi>)? = null
     ): ChartAnalysis {
         if (forceFuturesProbe) {
             probeFuturesRecovery()
@@ -494,9 +500,31 @@ class FuturesRepository(
             )
         }
 
+        // Route through authoritative AndroidEngineRouter (ATLAS untouched; ORION strictly independent)
+        if (engineSelection.activeEngineId == EngineId.ORION) {
+            return AndroidEngineRouter.routeAnalysis(
+                selection = engineSelection,
+                baseAnalysisProvider = { baseAnalysis },
+                atlasAnalyzer = { baseAnalysis },
+                orionCloudAnalyzer = {
+                    orionCloudAnalyzer?.invoke(cleanSymbol)
+                        ?: Result.failure(IllegalStateException("ORION Cloud analyzer not attached."))
+                }
+            ).also {
+                recordAnalysisRiskInputs(it)
+            }
+        }
+
         if (config.analysisMode != AnalysisMode.HIGH_ACCURACY) {
-            recordAnalysisRiskInputs(baseAnalysis)
-            return baseAnalysis
+            val taggedBase = baseAnalysis.copy(
+                engineId = EngineId.ATLAS.name,
+                engineVersion = engineSelection.engineVersion,
+                configurationVersion = engineSelection.configurationVersion,
+                selectionRevision = engineSelection.selectionRevision,
+                engineActivationStatus = engineSelection.activationStatus.name
+            )
+            recordAnalysisRiskInputs(taggedBase)
+            return taggedBase
         }
 
         val (mtfCandles, orderFlowInput, openInterestInput) = coroutineScope {
@@ -588,7 +616,14 @@ class FuturesRepository(
             )
             effectiveBaseAnalysis.copy(
                 highAccuracy = stableHa,
-                elliottWave = stableHa.elliottWave ?: effectiveBaseAnalysis.elliottWave
+                elliottWave = stableHa.elliottWave ?: effectiveBaseAnalysis.elliottWave,
+                engineId = EngineId.ATLAS.name,
+                engineVersion = engineSelection.engineVersion,
+                configurationVersion = engineSelection.configurationVersion,
+                selectionRevision = engineSelection.selectionRevision,
+                engineActivationStatus = engineSelection.activationStatus.name,
+                isShadowMode = false,
+                isDataPending = false
             ).also {
                 recordAnalysisRiskInputs(it)
             }
@@ -739,6 +774,8 @@ class FuturesRepository(
         symbols: List<String>,
         timeframe: Timeframe,
         config: BotConfig,
+        engineSelection: VerifiedEngineSelection = VerifiedEngineSelection(),
+        orionCloudAnalyzer: (suspend (String) -> Result<OrionDecisionUi>)? = null,
         onProgress: ((done: Int, total: Int, latestBatch: List<ChartAnalysis>) -> Unit)? = null
     ): List<ChartAnalysis> = coroutineScope {
         val cleanSymbols = symbols.map { it.trim().uppercase() }.distinct()
@@ -757,7 +794,14 @@ class FuturesRepository(
                 async {
                     semaphore.withPermit {
                         val result = runCatching {
-                            analyzeSymbol(symbol, timeframe, config, bulkSnapshots[symbol])
+                            analyzeSymbol(
+                                symbol = symbol,
+                                timeframe = timeframe,
+                                config = config,
+                                prefetchedTicker = bulkSnapshots[symbol],
+                                engineSelection = engineSelection,
+                                orionCloudAnalyzer = orionCloudAnalyzer
+                            )
                         }.getOrNull()
                         if (result != null) {
                             resultsMap[symbol] = result

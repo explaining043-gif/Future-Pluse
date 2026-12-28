@@ -102,8 +102,21 @@ class AutonomousCloudSyncTest {
         override suspend fun getScannerSymbols(apiKey: String, authorization: String?, order: String, limit: Int) =
             emptyList<CloudScannerSymbolDto>()
 
-        override suspend fun getTradingSignals(apiKey: String, authorization: String?, order: String, limit: Int) =
-            cursorPages.take(limit)
+        override suspend fun getTradingSignals(
+            apiKey: String,
+            authorization: String?,
+            engineIdFilter: String?,
+            order: String,
+            limit: Int
+        ): List<CloudTradingSignalDto> {
+            val wantedEngine = engineIdFilter?.removePrefix("eq.")
+            val filtered = if (wantedEngine.isNullOrBlank()) {
+                cursorPages
+            } else {
+                cursorPages.filter { (it.engineId ?: "ATLAS").equals(wantedEngine, ignoreCase = true) }
+            }
+            return filtered.take(limit)
+        }
 
         override suspend fun syncCloudSignalsCursor(
             apiKey: String,

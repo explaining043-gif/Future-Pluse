@@ -140,7 +140,10 @@ data class CloudTradingSignalDto(
     @Json(name = "confidence_score") val confidenceScore: Int,
     @Json(name = "signal_quality") val signalQuality: String,
     @Json(name = "regime") val regime: String? = null,
+    @Json(name = "engine_id") val engineId: String? = "ATLAS",
     @Json(name = "engine_version") val engineVersion: String? = null,
+    @Json(name = "configuration_version") val configurationVersion: String? = "atlas-cfg-1.0.0",
+    @Json(name = "selection_revision") val selectionRevision: Long? = 1L,
     @Json(name = "signal_reason") val signalReason: String? = null,
     @Json(name = "invalidation_condition") val invalidationCondition: String? = null,
     @Json(name = "score_summary") val scoreSummary: String? = null,
@@ -254,12 +257,13 @@ data class CloudTradingSignalDto(
     fun toTriggeredAlertEvent(isMissedSync: Boolean = false): TriggeredAlertEvent {
         val mappedDir = resolvedDirection()
         val dirShort = if (mappedDir == SignalDirection.LONG || mappedDir == SignalDirection.STRONG_LONG) "LONG" else "SHORT"
+        val resolvedEngineId = if (engineId.equals("ORION", ignoreCase = true)) "ORION" else "ATLAS"
         val prefix = if (isMissedSync) "[MISSED SYNC] " else ""
         return TriggeredAlertEvent(
             id = "cloud_$signalId",
             symbol = symbol,
             timeframeCode = entryTimeframe,
-            title = "$prefix$dirShort • $symbol ($entryTimeframe) • $confidenceScore/100",
+            title = "[$resolvedEngineId] $prefix$dirShort • $symbol ($entryTimeframe) • $confidenceScore/100",
             message = signalReason?.takeIf { it.isNotBlank() }
                 ?: "${signalQuality} setup • ${regime ?: "Cloud MTF Parity"}",
             directionName = mappedDir.name,
@@ -282,7 +286,11 @@ data class CloudTradingSignalDto(
             isMissedSync = isMissedSync,
             eventType = outboxEventType ?: "SIGNAL_CONFIRMED",
             eventVersion = 1,
-            exchange = "Bybit"
+            exchange = "Bybit",
+            engineId = resolvedEngineId,
+            engineVersion = engineVersion ?: if (resolvedEngineId == "ORION") "orion-1.0.0" else "v4-adaptive-persistence",
+            configurationVersion = configurationVersion ?: if (resolvedEngineId == "ORION") "orion-cfg-1.0.0" else "atlas-cfg-1.0.0",
+            selectionRevision = selectionRevision ?: 1L
         )
     }
 }
@@ -314,7 +322,8 @@ data class SyncCloudSignalsCursorRequestDto(
     @Json(name = "p_device_id") val deviceId: String?,
     @Json(name = "p_after_created_at") val afterCreatedAt: String?,
     @Json(name = "p_after_signal_id") val afterSignalId: String?,
-    @Json(name = "p_limit") val limit: Int = 150
+    @Json(name = "p_limit") val limit: Int = 150,
+    @Json(name = "p_engine_id") val engineId: String? = null
 )
 
 data class AckNotificationOutboxRequestDto(

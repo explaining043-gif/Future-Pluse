@@ -19,6 +19,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -98,6 +99,7 @@ import com.example.ai.configureAppCheck
 import com.example.model.ManualPositionDraft
 import com.example.model.Timeframe
 import com.example.notifications.SignalNotificationHelper
+import com.example.orion.ActiveEngineStatusPill
 import com.example.orion.OrionEngineScreen
 import com.example.orion.OrionEngineViewModel
 import com.example.ui.ChartUiState
@@ -364,6 +366,7 @@ fun FuturesPulseApp(
     var showAutoManagementScreen by rememberSaveable { mutableStateOf(false) }
     val orionViewModel: OrionEngineViewModel = viewModel()
     val orionState by orionViewModel.state.collectAsStateWithLifecycle()
+    val verifiedEngine by viewModel.verifiedEngineSelection.collectAsStateWithLifecycle()
     var showOrionEngineScreen by rememberSaveable { mutableStateOf(false) }
     var chartManualPositionDraft by remember { mutableStateOf<ManualPositionDraft?>(null) }
     val activeLiveTradesCount = remember(profitGuidanceSnapshot.activePositions) {
@@ -468,22 +471,6 @@ fun FuturesPulseApp(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBg)
-            .drawBehind {
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(BinanceGold.copy(alpha = 0.055f), Color.Transparent),
-                        center = Offset(size.width * 0.12f, size.height * 0.06f),
-                        radius = size.maxDimension * 0.55f
-                    )
-                )
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(InfoCyan.copy(alpha = 0.045f), Color.Transparent),
-                        center = Offset(size.width * 0.88f, size.height * 0.82f),
-                        radius = size.maxDimension * 0.58f
-                    )
-                )
-            }
     ) {
         val useNavRail = maxWidth >= 680.dp
 
@@ -496,7 +483,7 @@ fun FuturesPulseApp(
                         snackbarData = data,
                         containerColor = TerminalSurfaceHigh,
                         contentColor = TextPrimary,
-                        actionColor = BinanceGold
+                        actionColor = TextPrimary
                     )
                 }
             },
@@ -521,22 +508,22 @@ fun FuturesPulseApp(
             ) {
                 if (useNavRail) {
                     NavigationRail(
-                        containerColor = DeepNavyCanvas,
+                        containerColor = Color(0xFF0D0D0D),
                         header = {
                             Surface(
-                                color = BinanceGold.copy(alpha = 0.14f),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, BinanceGold.copy(alpha = 0.45f)),
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                color = Color(0x14FFFFFF),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x26FFFFFF)),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .padding(top = 8.dp, bottom = 12.dp)
-                                    .size(40.dp)
+                                    .size(38.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
                                         text = "FP",
                                         style = MaterialTheme.typography.titleSmall.copy(
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = BinanceGold
+                                            fontWeight = FontWeight.Bold,
+                                            color = TextPrimary
                                         )
                                     )
                                 }
@@ -562,11 +549,11 @@ fun FuturesPulseApp(
                                 },
                                 label = { Text(dest.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = BinanceGold,
+                                    selectedIconColor = TextPrimary,
                                     selectedTextColor = TextPrimary,
-                                    indicatorColor = BinanceGold.copy(alpha = 0.18f),
-                                    unselectedIconColor = TextSecondary,
-                                    unselectedTextColor = TextSecondary
+                                    indicatorColor = Color(0x1FFFFFFF),
+                                    unselectedIconColor = Color(0xFF737373),
+                                    unselectedTextColor = Color(0xFF737373)
                                 ),
                                 modifier = Modifier.testTag("nav_tab_${dest.name.lowercase()}")
                             )
@@ -580,13 +567,44 @@ fun FuturesPulseApp(
                     )
                 }
 
-                Crossfade(
-                    targetState = currentTab,
-                    animationSpec = tween(durationMillis = 180),
-                    label = "tabTransition",
-                    modifier = Modifier.weight(1f)
-                ) { tab ->
-                    when (tab) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0D0D0D))
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ActiveEngineStatusPill(
+                            engineId = verifiedEngine.activeEngineId.name,
+                            engineVersion = verifiedEngine.engineVersion,
+                            activationStatus = verifiedEngine.activationStatus,
+                            selectionRevision = verifiedEngine.selectionRevision,
+                            onClick = { currentTab = BotDestination.CONFIG }
+                        )
+                        Text(
+                            text = if (verifiedEngine.activeEngineId.name == "ORION") {
+                                "ORION Prod • Isolated"
+                            } else {
+                                "ATLAS Prod"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF737373),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    HorizontalDivider(color = TerminalBorder, thickness = 1.dp)
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        Crossfade(
+                            targetState = currentTab,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "tabTransition",
+                            modifier = Modifier.fillMaxSize()
+                        ) { tab ->
+                            when (tab) {
                         BotDestination.CHART -> ChartAnalysisScreen(
                             uiState = chartState,
                             config = config,
@@ -756,13 +774,20 @@ fun FuturesPulseApp(
                             onPlaceBybitTestOrder = viewModel::placeBybitTestOrder,
                             onClearExchangeCredentials = viewModel::clearExchangeCredentials,
                             onClearBybitTestStatus = viewModel::clearBybitTestStatus,
-                            activeEngine = orionState.preferences.activeEngine,
-                            onSwitchEngine = { target -> orionViewModel.switchActiveEngine(target, explicitUserApproval = true) },
+                            activeEngine = verifiedEngine.activeEngineId.name,
+                            engineVersion = verifiedEngine.engineVersion,
+                            selectionRevision = verifiedEngine.selectionRevision,
+                            engineActivationStatus = verifiedEngine.activationStatus,
+                            pendingTargetEngine = verifiedEngine.pendingTargetEngine?.name,
+                            engineErrorMessage = verifiedEngine.lastError,
+                            onSwitchEngine = { target -> viewModel.switchActiveEngine(target, explicitUserApproval = true) },
                             onOpenOrionEngine = {
                                 showOrionEngineScreen = true
                                 if (authState.isSignedIn) orionViewModel.refresh()
                             }
                         )
+                    }
+                        }
                     }
                 }
             }
@@ -827,6 +852,12 @@ fun FuturesPulseApp(
         )
     }
 
+    LaunchedEffect(authState.isSignedIn) {
+        if (authState.isSignedIn) {
+            viewModel.syncEngineSelectionFromCloud()
+        }
+    }
+
     LaunchedEffect(showOrionEngineScreen, authState.isSignedIn) {
         if (showOrionEngineScreen && authState.isSignedIn) {
             orionViewModel.refresh()
@@ -859,15 +890,15 @@ private fun V2BottomNavBar(
     onSelectTab: (BotDestination) -> Unit
 ) {
     Surface(
-        color = TerminalGlass,
+        color = Color(0xFF0D0D0D),
         tonalElevation = 0.dp
     ) {
         Column(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
-            HorizontalDivider(color = TerminalHighlightBorder.copy(alpha = 0.7f), thickness = 1.dp)
+            HorizontalDivider(color = TerminalBorder, thickness = 1.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
+                    .height(64.dp)
                     .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
@@ -875,55 +906,49 @@ private fun V2BottomNavBar(
                 BotDestination.entries.forEach { dest ->
                     val selected = currentTab == dest
                     val iconColor by animateColorAsState(
-                        targetValue = if (selected) BinanceGold else TextSecondary,
-                        animationSpec = tween(180),
+                        targetValue = if (selected) TextPrimary else Color(0xFF737373),
+                        animationSpec = tween(140),
                         label = "navIconColor"
                     )
                     val labelColor by animateColorAsState(
-                        targetValue = if (selected) TextPrimary else TextSecondary,
-                        animationSpec = tween(180),
+                        targetValue = if (selected) TextPrimary else Color(0xFF737373),
+                        animationSpec = tween(140),
                         label = "navLabelColor"
                     )
                     val pillColor by animateColorAsState(
-                        targetValue = if (selected) BinanceGold.copy(alpha = 0.16f) else Color.Transparent,
-                        animationSpec = tween(180),
+                        targetValue = if (selected) Color(0x18FFFFFF) else Color.Transparent,
+                        animationSpec = tween(140),
                         label = "navPillColor"
                     )
                     val pillWidth by animateDpAsState(
-                        targetValue = if (selected) 54.dp else 36.dp,
+                        targetValue = if (selected) 52.dp else 36.dp,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "navPillWidth"
                     )
-                    val topBarWidth by animateDpAsState(
-                        targetValue = if (selected) 24.dp else 0.dp,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "navTopBarWidth"
-                    )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Top,
+                        verticalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .minimumInteractiveComponentSize()
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
                             .clickable { onSelectTab(dest) }
                             .testTag("nav_tab_${dest.name.lowercase()}")
                     ) {
                         Box(
-                            modifier = Modifier
-                                .width(topBarWidth)
-                                .height(2.5.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) BinanceGold else Color.Transparent)
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                        Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(width = pillWidth, height = 30.dp)
-                                .clip(CircleShape)
+                                .size(width = pillWidth, height = 28.dp)
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                                 .background(pillColor)
+                                .then(
+                                    if (selected) Modifier.border(
+                                        1.dp,
+                                        Color(0x1FFFFFFF),
+                                        androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+                                    ) else Modifier
+                                )
                         ) {
                             DestinationIcon(
                                 dest = dest,
@@ -937,14 +962,13 @@ private fun V2BottomNavBar(
                         Text(
                             text = dest.label,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 fontSize = 10.5.sp
                             ),
                             color = labelColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }

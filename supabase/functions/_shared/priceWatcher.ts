@@ -11,6 +11,12 @@ import type { PredictiveEntryZone } from "./geminiChiefTrader.ts";
 import { sanitizeLogMessage } from "./logger.ts";
 import { evaluateCloudSymbolWithCache } from "./mtfEngine.ts";
 import { buildSetupFingerprint } from "./signalLifecycle.ts";
+import {
+    ATLAS_CONFIG_VERSION,
+    ATLAS_ENGINE_ID,
+    ATLAS_ENGINE_VERSION,
+    resolveActiveEngineGroups
+} from "./engineRouter.ts";
 
 export interface ActiveSetupRow {
     id: string;
@@ -100,6 +106,14 @@ export async function runPriceWatcherCycle(
         .in("symbol", setupSymbols)
         .in("lifecycle_status", ["ACTIVE", "WARNING", "TP1_HIT", "TP2_HIT"]);
     const activeSymbolSet = new Set<string>((activeSigRows ?? []).map((r: any) => String(r.symbol)));
+
+    // Active-Engine-Driven check: skip ATLAS zone confirmation publishing when no active user runs ATLAS
+    const engineGroups = await resolveActiveEngineGroups(supabase);
+    if (!engineGroups.hasAtlasUsers) {
+        return result;
+    }
+    const atlasJob = engineGroups.engineJobs.find((j) => j.engine_id === "ATLAS");
+    const atlasSelectionRevision = atlasJob?.selection_revision ?? 1;
 
     result.scannedCount = setups.length;
 
@@ -330,7 +344,10 @@ export async function runPriceWatcherCycle(
                 confidence_score: realScore,
                 signal_quality: realScore >= 86 ? "ELITE" : "HIGH",
                 regime: mtfAnalysis.regime || "TREND_ZONE_CONFIRMED",
-                engine_version: "v4-gemini-chief-trader",
+                engine_id: ATLAS_ENGINE_ID,
+                engine_version: ATLAS_ENGINE_VERSION,
+                configuration_version: ATLAS_CONFIG_VERSION,
+                selection_revision: atlasSelectionRevision,
                 signal_reason: `${confirmationOutcome.reason} (${mtfAnalysis.timeframeSummary})`,
                 invalidation_condition: `Close beyond ${confirmationOutcome.stopLoss}`,
                 score_summary: `4-TF + 12-Gate Zone (${confirmationOutcome.audit.passedCheckCount}/12, MTF ${realScore}/100)`,

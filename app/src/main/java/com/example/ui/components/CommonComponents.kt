@@ -260,13 +260,13 @@ fun V2Badge(
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp,
-                letterSpacing = 0.3.sp
+                fontWeight = FontWeight.Medium,
+                fontSize = 10.5.sp,
+                letterSpacing = 0.15.sp
             ),
             color = fgColor,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.5.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
 }
@@ -299,7 +299,7 @@ fun V2SegmentedControl(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = DeepNavyCanvas,
+        color = TerminalSurface,
         border = BorderStroke(1.dp, TerminalBorder),
         shape = SegControlShape,
         modifier = modifier
@@ -307,24 +307,24 @@ fun V2SegmentedControl(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             options.forEachIndexed { idx, label ->
                 val selected = idx == selectedIndex
                 val bgColor by animateColorAsState(
-                    targetValue = if (selected) TerminalSurfaceHigh else Color.Transparent,
-                    animationSpec = tween(180),
+                    targetValue = if (selected) Color(0xFF262626) else Color.Transparent,
+                    animationSpec = tween(140),
                     label = "segBg"
                 )
                 val borderColor by animateColorAsState(
-                    targetValue = if (selected) activeColor.copy(alpha = 0.55f) else Color.Transparent,
-                    animationSpec = tween(180),
+                    targetValue = if (selected) Color(0x26FFFFFF) else Color.Transparent,
+                    animationSpec = tween(140),
                     label = "segBorder"
                 )
                 val labelColor by animateColorAsState(
-                    targetValue = if (selected) activeColor else TextSecondary,
-                    animationSpec = tween(180),
+                    targetValue = if (selected) TextPrimary else TextSecondary,
+                    animationSpec = tween(140),
                     label = "segText"
                 )
                 Surface(
@@ -343,25 +343,12 @@ fun V2SegmentedControl(
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .then(
-                                if (selected) {
-                                    Modifier.background(
-                                        Brush.verticalGradient(
-                                            listOf(
-                                                activeColor.copy(alpha = 0.14f),
-                                                Color.Transparent
-                                            )
-                                        )
-                                    )
-                                } else Modifier
-                            )
-                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp)
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 fontSize = 12.sp
                             ),
                             color = labelColor,
@@ -383,21 +370,21 @@ fun V2Switch(
     contentDescription: String? = null,
     modifier: Modifier = Modifier
 ) {
-    val activeTrack = if (useGreen) BullEmerald else BinanceGold
+    val activeTrack = if (useGreen) BullEmerald else TextPrimary
     val trackColor by animateColorAsState(
-        targetValue = if (checked) activeTrack else TerminalSurfaceHigh,
+        targetValue = if (checked) activeTrack else Color(0xFF262626),
         animationSpec = tween(140),
         label = "v2SwitchTrack"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (checked) activeTrack else TextMuted,
+        targetValue = if (checked) activeTrack else Color(0x26FFFFFF),
         animationSpec = tween(140),
         label = "v2SwitchBorder"
     )
     val thumbColor by animateColorAsState(
         targetValue = when {
             checked && useGreen -> Color(0xFF04241A)
-            checked -> Color(0xFF141414)
+            checked -> Color(0xFF0A0A0A)
             else -> TextSecondary
         },
         animationSpec = tween(140),
@@ -428,7 +415,7 @@ fun V2Switch(
                 .height(28.dp)
                 .clip(PillShape)
                 .background(trackColor)
-                .border(2.dp, borderColor, PillShape)
+                .border(1.dp, borderColor, PillShape)
         ) {
             Box(
                 modifier = Modifier
@@ -463,8 +450,8 @@ fun V2GoldSlider(
             )
             Text(
                 text = valueText,
-                style = MonoMetric.copy(fontWeight = FontWeight.Bold),
-                color = BinanceGold
+                style = MonoMetric.copy(fontWeight = FontWeight.SemiBold),
+                color = TextPrimary
             )
         }
         Slider(
@@ -472,9 +459,9 @@ fun V2GoldSlider(
             onValueChange = onValueChange,
             valueRange = valueRange,
             colors = SliderDefaults.colors(
-                thumbColor = BinanceGold,
-                activeTrackColor = BinanceGold,
-                inactiveTrackColor = TerminalSurfaceHigh
+                thumbColor = TextPrimary,
+                activeTrackColor = TextPrimary,
+                inactiveTrackColor = Color(0xFF262626)
             )
         )
     }
@@ -488,37 +475,28 @@ fun V2RecessedTile(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = DeepNavyCanvas,
+        color = TerminalSurfaceHigh,
         border = BorderStroke(1.dp, TerminalBorder),
         shape = TileShape,
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            TerminalSurfaceHigh.copy(alpha = 0.42f),
-                            ObsidianBg.copy(alpha = 0.35f)
-                        )
-                    )
-                )
-                .padding(horizontal = 11.dp, vertical = 9.dp)
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp)
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.4.sp
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.25.sp
                 ),
-                color = TextSecondary,
+                color = TextMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = value,
-                style = MonoMetric.copy(fontWeight = FontWeight.Bold),
+                style = MonoMetric.copy(fontWeight = FontWeight.SemiBold),
                 color = valueColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -755,7 +733,7 @@ fun PairPickerSheet(
                 trailingExtra = if (isAddMode && onAddAllPerps != null && availableContracts.isNotEmpty()) {
                     {
                         Surface(
-                            color = BinanceGold,
+                            color = TextPrimary,
                             shape = ButtonShape,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
@@ -768,8 +746,8 @@ fun PairPickerSheet(
                         ) {
                             Text(
                                 text = "Scan All (${availableContracts.size})",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color(0xFF141100),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = ObsidianBg,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                             )
                         }
@@ -796,13 +774,13 @@ fun PairPickerSheet(
                     )
                 },
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = BinanceGold,
+                    focusedBorderColor = Color(0x40FFFFFF),
                     unfocusedBorderColor = TerminalBorder,
                     focusedContainerColor = TerminalSurfaceHigh,
                     unfocusedContainerColor = TerminalSurfaceHigh,
                     focusedTextColor = TextPrimary,
                     unfocusedTextColor = TextPrimary,
-                    cursorColor = BinanceGold
+                    cursorColor = TextPrimary
                 ),
                 shape = TileShape,
                 modifier = Modifier
@@ -978,45 +956,17 @@ fun V2LiveDot(
 @Composable
 fun V2GlassCard(
     accentColor: Color? = null,
-    borderColor: Color = accentColor?.copy(alpha = 0.45f) ?: TerminalBorder,
+    borderColor: Color = accentColor?.copy(alpha = 0.28f) ?: TerminalBorder,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     Surface(
-        color = TerminalSurface,
+        color = DeepNavyCanvas,
         border = BorderStroke(1.dp, borderColor),
         shape = CardShape,
         modifier = modifier.fillMaxWidth()
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            (accentColor ?: TextPrimary).copy(alpha = 0.085f),
-                            DeepNavyCanvas.copy(alpha = 0.38f),
-                            ObsidianBg.copy(alpha = 0.16f)
-                        )
-                    )
-                )
-        ) {
-            if (accentColor != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    Color.Transparent,
-                                    accentColor.copy(alpha = 0.72f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
-            }
+        Box(modifier = Modifier.fillMaxWidth()) {
             content()
         }
     }
@@ -1134,7 +1084,7 @@ fun V2EmptyState(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = TerminalSurface,
+        color = DeepNavyCanvas,
         border = BorderStroke(1.dp, TerminalBorder),
         shape = CardShape,
         modifier = modifier.fillMaxWidth()
@@ -1146,24 +1096,24 @@ fun V2EmptyState(
                 .padding(horizontal = 24.dp, vertical = 28.dp)
         ) {
             Surface(
-                color = accentColor.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+                color = Color(0x14FFFFFF),
+                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
                 shape = CircleShape,
-                modifier = Modifier.size(52.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(24.dp)
+                        tint = if (accentColor == BinanceGold) TextPrimary else accentColor,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
             Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = TextPrimary,
                 textAlign = TextAlign.Center
             )
@@ -1177,7 +1127,7 @@ fun V2EmptyState(
             if (!actionLabel.isNullOrBlank() && onAction != null) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Surface(
-                    color = accentColor,
+                    color = TextPrimary,
                     shape = ButtonShape,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -1187,8 +1137,8 @@ fun V2EmptyState(
                 ) {
                     Text(
                         text = actionLabel,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                        color = Color(0xFF0A0D12),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = ObsidianBg,
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
                     )
                 }

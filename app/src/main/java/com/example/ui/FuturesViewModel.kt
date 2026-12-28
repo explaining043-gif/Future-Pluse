@@ -72,6 +72,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -246,6 +247,13 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private val _cloudHealthSummary = MutableStateFlow<com.example.model.CloudScannerHealthSummaryDto?>(null)
     val cloudHealthSummary: StateFlow<com.example.model.CloudScannerHealthSummaryDto?> = _cloudHealthSummary.asStateFlow()
 
+    val savedBotConfigCredentials: StateFlow<List<com.example.model.SavedBotConfigCredential>> =
+        prefsStore.savedExchangeCredentialsFlow.stateIn(
+            scope = viewModelScope,
+            started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList()
+        )
+
     private val _selectedCloudSignalId = MutableStateFlow<String?>(null)
     val selectedCloudSignalId: StateFlow<String?> = _selectedCloudSignalId.asStateFlow()
 
@@ -325,6 +333,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                         val targetName = sel.activeEngineId.name
                         _cloudSignals.value = prefsStore.getCloudSignalsCacheSnapshot()
                             .filter { (it.engineId ?: "ATLAS").equals(targetName, ignoreCase = true) }
+                        _triggeredAlerts.value = prefsStore.triggeredAlertsFlow.first()
+                            .filter { it.engineId.equals(targetName, ignoreCase = true) }
+                        _unreadAlertCount.value = 0
                         refreshActiveChart(showLoading = true, forceFuturesProbe = false)
                         launchCloudScannerSync(force = false)
                     }
@@ -338,8 +349,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             val initialAlertPrefs = prefsStore.alertPreferencesFlow.first()
             _alertPreferences.value = initialAlertPrefs
             _alertRules.value = prefsStore.alertRulesFlow.first()
-            _triggeredAlerts.value = prefsStore.triggeredAlertsFlow.first()
             val activeEngineName = engineManager.currentSelection.activeEngineId.name
+            _triggeredAlerts.value = prefsStore.triggeredAlertsFlow.first()
+                .filter { it.engineId.equals(activeEngineName, ignoreCase = true) }
             _cloudSignals.value = prefsStore.getCloudSignalsCacheSnapshot()
                 .filter { (it.engineId ?: "ATLAS").equals(activeEngineName, ignoreCase = true) }
             _cloudHealthSummary.value = prefsStore.getCloudHealthCacheSnapshot()
@@ -391,8 +403,10 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             }
             launch {
                 prefsStore.cloudSignalsCacheFlow.collect { cached ->
-                    if (cached.isNotEmpty() && cached != _cloudSignals.value) {
-                        _cloudSignals.value = cached
+                    val targetName = engineManager.currentSelection.activeEngineId.name
+                    val filtered = cached.filter { (it.engineId ?: "ATLAS").equals(targetName, ignoreCase = true) }
+                    if (filtered != _cloudSignals.value) {
+                        _cloudSignals.value = filtered
                     }
                 }
             }
@@ -407,7 +421,10 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 prefsStore.alertRulesFlow.collect { _alertRules.value = it }
             }
             launch {
-                prefsStore.triggeredAlertsFlow.collect { _triggeredAlerts.value = it }
+                prefsStore.triggeredAlertsFlow.collect { allAlerts ->
+                    val targetName = engineManager.currentSelection.activeEngineId.name
+                    _triggeredAlerts.value = allAlerts.filter { it.engineId.equals(targetName, ignoreCase = true) }
+                }
             }
             launch {
                 prefsStore.cooldownsFlow.collect { latest ->
@@ -1105,7 +1122,13 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
                 )
-                _unreadAlertCount.update { it + result.newlySyncedSignals.size }
+                val targetName = engineManager.currentSelection.activeEngineId.name
+                val matchingNew = result.newlySyncedSignals.count {
+                    (it.engineId ?: "ATLAS").equals(targetName, ignoreCase = true)
+                }
+                if (matchingNew > 0) {
+                    _unreadAlertCount.update { it + matchingNew }
+                }
             }
             _cloudScannerError.value = result.errorMessage
             _isCloudScannerLoading.value = false
@@ -1240,7 +1263,13 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     _inAppAlertBanner.tryEmit(event)
                 }
                 prefsStore.appendTriggeredAlerts(outcome.triggered)
-                _unreadAlertCount.update { it + outcome.triggered.size }
+                val targetName = engineManager.currentSelection.activeEngineId.name
+                val matchingTriggered = outcome.triggered.count {
+                    it.engineId.equals(targetName, ignoreCase = true)
+                }
+                if (matchingTriggered > 0) {
+                    _unreadAlertCount.update { it + matchingTriggered }
+                }
             }
         }
     }
@@ -1304,7 +1333,11 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     stopLoss = 0.0,
                     takeProfit1 = 0.0,
                     confidencePct = 100,
-                    triggeredAtMillis = System.currentTimeMillis()
+                    triggeredAtMillis = System.currentTimeMillis(),
+                    engineId = engineManager.currentSelection.activeEngineId.name,
+                    engineVersion = engineManager.currentSelection.engineVersion,
+                    configurationVersion = engineManager.currentSelection.configurationVersion,
+                    selectionRevision = engineManager.currentSelection.selectionRevision
                 )
             }
 
@@ -1857,11 +1890,18 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                         createdAt = FcmTokenRepository.formatIso8601Utc(nowMs),
                         outboxEventId = cleanOutboxId,
                         outboxStatus = "ACKNOWLEDGED",
-                        outboxEventType = eventType
+                        outboxEventType = eventType,
+                        engineId = engineManager.currentSelection.activeEngineId.name,
+                        engineVersion = engineManager.currentSelection.engineVersion,
+                        configurationVersion = engineManager.currentSelection.configurationVersion,
+                        selectionRevision = engineManager.currentSelection.selectionRevision
                     )
-                    _cloudSignals.update { current ->
-                        if (current.any { it.signalId == cleanSignalId }) current
-                        else listOf(synthesized) + current
+                    val targetName = engineManager.currentSelection.activeEngineId.name
+                    if ((synthesized.engineId ?: "ATLAS").equals(targetName, ignoreCase = true)) {
+                        _cloudSignals.update { current ->
+                            if (current.any { it.signalId == cleanSignalId }) current
+                            else listOf(synthesized) + current
+                        }
                     }
                     viewModelScope.launch {
                         prefsStore.mergeAndSaveCloudSignalsCache(listOf(synthesized))

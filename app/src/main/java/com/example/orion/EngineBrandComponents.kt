@@ -107,7 +107,7 @@ fun ActiveEngineStatusPill(
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             EngineLogoBadge(
                 engineId = engineId,
@@ -126,14 +126,16 @@ fun ActiveEngineStatusPill(
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = Color(0xFFFAFAFA),
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${engineVersion.take(14)} r$selectionRevision",
+                text = "${engineVersion.take(12)} r$selectionRevision",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color(0xFF737373),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
         }
     }

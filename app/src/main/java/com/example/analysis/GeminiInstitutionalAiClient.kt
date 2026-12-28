@@ -250,12 +250,17 @@ class GeminiInstitutionalAiClient(context: Context) {
 
             return when {
                 "app check" in combinedLower || "attestation" in combinedLower -> {
-                    val detail = deepestCauseMsg.ifBlank { rawMessage }.take(180)
-                    val diag = AppCheckDiagnostics.formatSummary()
-                    if (detail.isNotBlank()) {
-                        "Firebase App Check verification failed ($diag): $detail"
+                    val status = AppCheckDiagnostics.lastStatus
+                    if (status.buildMode == "DEBUG" && !status.intentDebugTokenPresent) {
+                        "App Check debug token is not registered on this device (DEBUG build). Using Quantitative fallback until this device's debug token is added in Firebase Console or a signed release build is used."
                     } else {
-                        "Firebase App Check verification failed ($diag). Rebuild and ensure Firebase AI Logic is active for this app."
+                        val detail = deepestCauseMsg.ifBlank { rawMessage }.take(180)
+                        val diag = AppCheckDiagnostics.formatSummary()
+                        if (detail.isNotBlank()) {
+                            "Firebase App Check verification failed ($diag): $detail"
+                        } else {
+                            "Firebase App Check verification failed ($diag). Ensure Firebase AI Logic is active for this app."
+                        }
                     }
                 }
                 hasCauseOfType(e, IOException::class.java) ->

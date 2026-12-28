@@ -588,14 +588,13 @@ fun LiveGeminiAiAnalystCard(
             .testTag("live_gemini_ai_card")
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
@@ -889,21 +888,23 @@ fun LiveGeminiAiAnalystCard(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.WarningAmber,
                                     contentDescription = "Cloud AI unavailable",
                                     tint = OrangeEma,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier
+                                        .padding(top = 1.dp)
+                                        .size(16.dp)
                                 )
                                 Text(
                                     text = "Cloud Gemini AI unavailable — showing Quantitative fallback ($errMsg)",
-                                    style = MonoCaption.copy(fontSize = 10.5.sp),
+                                    style = MonoCaption.copy(fontSize = 10.5.sp, lineHeight = 14.5.sp),
                                     color = OrangeEma,
-                                    maxLines = 2,
+                                    maxLines = 5,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )

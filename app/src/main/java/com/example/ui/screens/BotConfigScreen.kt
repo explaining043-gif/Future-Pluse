@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,7 +62,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -1382,19 +1385,28 @@ fun BotConfigScreen(
                         horizontalArrangement = Arrangement.spacedBy(11.dp)
                     ) {
                         Surface(
-                            color = VioletSignal.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, VioletSignal.copy(alpha = 0.40f)),
-                            shape = RoundedCornerShape(11.dp),
+                            color = TerminalSurfaceHigh,
+                            border = BorderStroke(
+                                width = if (authState.isSignedIn) 1.5.dp else 1.dp,
+                                color = if (authState.isSignedIn) BullEmerald.copy(alpha = 0.70f) else TerminalBorder
+                            ),
+                            shape = CircleShape,
                             modifier = Modifier.size(40.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudQueue,
-                                    contentDescription = "Cloud Account Sync",
-                                    tint = VioletSignal,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            Image(
+                                painter = painterResource(
+                                    id = if (authState.isSignedIn) {
+                                        R.drawable.ic_profile_signed_in
+                                    } else {
+                                        R.drawable.ic_profile_guest
+                                    }
+                                ),
+                                contentDescription = if (authState.isSignedIn) "Account Signed In" else "Guest Account",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                            )
                         }
 
                         Column(modifier = Modifier.weight(1f)) {

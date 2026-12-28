@@ -66,6 +66,7 @@ import com.example.model.AutoExchangeId
 import com.example.model.AutoManagementDashboardState
 import com.example.model.ManagedPositionItem
 import com.example.model.ManagementAuditLogEntry
+import com.example.model.SavedBotConfigCredential
 import com.example.ui.components.V2Badge
 import com.example.ui.components.V2GlassCard
 import com.example.ui.components.V2LiveDot
@@ -116,12 +117,14 @@ fun AutoManagementScreen(
     ) -> Unit,
     onMigrateLegacyBybit: () -> Unit,
     onOpenAccountSheet: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    savedBotConfigCredentials: List<SavedBotConfigCredential> = emptyList()
 ) {
     BackHandler(onBack = onBack)
 
     var showEmergencyConfirm by remember { mutableStateOf(false) }
     var credentialDialogExchange by remember { mutableStateOf<AutoExchangeId?>(null) }
+    var preselectedCredential by remember { mutableStateOf<SavedBotConfigCredential?>(null) }
 
     Box(
         modifier = modifier
@@ -419,8 +422,84 @@ fun AutoManagementScreen(
                     }
                 }
 
-                // Safe legacy Bybit credential migration notice (non-destructive)
-                if (hasLegacyBybitCredentialsOnDevice) {
+                // Bot Config Credential Selector (reuse existing saved keys with zero re-typing)
+                if (savedBotConfigCredentials.isNotEmpty()) {
+                    item {
+                        V2GlassCard(accentColor = BinanceGold) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.Security, contentDescription = null, tint = BinanceGold, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "Use Saved Bot Config Credentials",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = BinanceGold
+                                    )
+                                }
+                                Text(
+                                    text = "Select an API key already configured in Bot Config to verify and encrypt it for Cloud Auto Management without re-entering it.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                                savedBotConfigCredentials.forEach { saved ->
+                                    Surface(
+                                        color = TerminalSurface,
+                                        shape = TileShape,
+                                        border = BorderStroke(1.dp, TerminalBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text(
+                                                    text = saved.label,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${saved.maskedKey} • ${saved.environment.label}",
+                                                    style = MonoCaption,
+                                                    color = TextSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    preselectedCredential = saved
+                                                    credentialDialogExchange = saved.exchange
+                                                },
+                                                enabled = isSignedIn && !state.isMutating,
+                                                shape = ButtonShape,
+                                                border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.65f)),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("use_bot_config_cred_${saved.exchangeType.lowercase(Locale.US)}")
+                                            ) {
+                                                Text("Select", color = BinanceGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (hasLegacyBybitCredentialsOnDevice) {
                     item {
                         V2GlassCard(accentColor = BinanceGold) {
                             Column(
@@ -617,13 +696,23 @@ fun AutoManagementScreen(
     }
 
     credentialDialogExchange?.let { ex ->
+        val matchingSaved = remember(savedBotConfigCredentials, ex) {
+            savedBotConfigCredentials.filter { it.exchange == ex }
+        }
+        val initialCred = preselectedCredential?.takeIf { it.exchange == ex }
         ServerCredentialDialog(
             exchange = ex,
-            defaultEnv = state.settings.environment,
-            onDismiss = { credentialDialogExchange = null },
-            onSubmit = { env, key, secret, tradeOnly, noWithdraw, ipAck ->
+            defaultEnv = initialCred?.environment ?: state.settings.environment,
+            savedOptions = matchingSaved,
+            initialSelected = initialCred,
+            onDismiss = {
                 credentialDialogExchange = null
-                onSaveCredentials(ex, env, key, secret, tradeOnly, noWithdraw, ipAck, false)
+                preselectedCredential = null
+            },
+            onSubmit = { env, key, secret, tradeOnly, noWithdraw, ipAck, migrated ->
+                credentialDialogExchange = null
+                preselectedCredential = null
+                onSaveCredentials(ex, env, key, secret, tradeOnly, noWithdraw, ipAck, migrated)
             }
         )
     }
@@ -816,8 +905,10 @@ private fun AuditLogRow(log: ManagementAuditLogEntry) {
 private fun ServerCredentialDialog(
     exchange: AutoExchangeId,
     defaultEnv: AutoExchangeEnvironment,
+    savedOptions: List<SavedBotConfigCredential> = emptyList(),
+    initialSelected: SavedBotConfigCredential? = null,
     onDismiss: () -> Unit,
-    onSubmit: (AutoExchangeEnvironment, String, String, Boolean, Boolean, Boolean) -> Unit
+    onSubmit: (AutoExchangeEnvironment, String, String, Boolean, Boolean, Boolean, Boolean) -> Unit
 ) {
     val availableEnvs = remember(exchange) {
         listOf(AutoExchangeEnvironment.DEMO, AutoExchangeEnvironment.TESTNET, AutoExchangeEnvironment.LIVE)
@@ -825,8 +916,9 @@ private fun ServerCredentialDialog(
     var env by remember(exchange, defaultEnv) {
         mutableStateOf(if (defaultEnv in availableEnvs) defaultEnv else availableEnvs.first())
     }
-    var apiKey by remember { mutableStateOf("") }
-    var apiSecret by remember { mutableStateOf("") }
+    var apiKey by remember(initialSelected) { mutableStateOf(initialSelected?.apiKey.orEmpty()) }
+    var apiSecret by remember(initialSelected) { mutableStateOf(initialSelected?.apiSecret.orEmpty()) }
+    var usingSavedFromConfig by remember(initialSelected) { mutableStateOf(initialSelected != null) }
     var tradeOnly by remember { mutableStateOf(false) }
     var noWithdraw by remember { mutableStateOf(false) }
     var ipAck by remember { mutableStateOf(false) }
@@ -847,10 +939,48 @@ private fun ServerCredentialDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Keys are verified read-only, encrypted server-side with AES-256-GCM, and never stored on this phone.",
+                    if (usingSavedFromConfig) {
+                        "Loaded from your saved Bot Config credentials. Confirm the safety checks below to verify & encrypt server-side."
+                    } else {
+                        "Select saved Bot Config credentials below or enter keys. Keys are verified read-only and encrypted server-side with AES-256-GCM."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
+                if (savedOptions.isNotEmpty()) {
+                    Text(
+                        text = "Saved in Bot Config",
+                        style = MonoCaption,
+                        color = BinanceGold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        savedOptions.forEach { saved ->
+                            val isChosen = usingSavedFromConfig && env == saved.environment && apiKey == saved.apiKey
+                            OutlinedButton(
+                                onClick = {
+                                    env = saved.environment
+                                    apiKey = saved.apiKey
+                                    apiSecret = saved.apiSecret
+                                    usingSavedFromConfig = true
+                                },
+                                border = BorderStroke(1.dp, if (isChosen) BullEmerald else TerminalBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (isChosen) BullEmeraldContainer else Color.Transparent
+                                ),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
+                            ) {
+                                Text(
+                                    text = "${saved.environment.label} (${saved.maskedKey})",
+                                    color = if (isChosen) BullEmerald else TextSecondary,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     availableEnvs.forEach { option ->
                         OutlinedButton(
@@ -879,14 +1009,20 @@ private fun ServerCredentialDialog(
                 )
                 OutlinedTextField(
                     value = apiKey,
-                    onValueChange = { apiKey = it },
+                    onValueChange = {
+                        apiKey = it
+                        usingSavedFromConfig = false
+                    },
                     label = { Text("API Key") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = apiSecret,
-                    onValueChange = { apiSecret = it },
+                    onValueChange = {
+                        apiSecret = it
+                        usingSavedFromConfig = false
+                    },
                     label = { Text("API Secret") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
@@ -908,7 +1044,7 @@ private fun ServerCredentialDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSubmit(env, apiKey, apiSecret, tradeOnly, noWithdraw, ipAck) },
+                onClick = { onSubmit(env, apiKey, apiSecret, tradeOnly, noWithdraw, ipAck, usingSavedFromConfig) },
                 enabled = apiKey.trim().length >= 8 && apiSecret.trim().length >= 12 && tradeOnly && noWithdraw,
                 colors = ButtonDefaults.buttonColors(containerColor = BinanceGold, contentColor = Color(0xFF0A0D12))
             ) {

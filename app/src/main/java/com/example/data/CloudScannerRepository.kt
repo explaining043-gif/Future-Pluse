@@ -112,8 +112,14 @@ class CloudScannerRepository(
             }
         )
 
+    private fun normalizedActiveEngine(): String =
+        activeEngineIdProvider().trim().uppercase().let { if (it == "ORION") "ORION" else "ATLAS" }
+
+    private fun List<CloudTradingSignalDto>.filterForEngine(targetEngine: String): List<CloudTradingSignalDto> =
+        filter { (it.engineId ?: "ATLAS").equals(targetEngine, ignoreCase = true) }
+
     suspend fun getCachedSignalsOffline(): List<CloudTradingSignalDto> =
-        prefsStore.getCloudSignalsCacheSnapshot()
+        prefsStore.getCloudSignalsCacheSnapshot().filterForEngine(normalizedActiveEngine())
 
     suspend fun getCachedHealthOffline(): CloudScannerHealthSummaryDto? =
         prefsStore.getCloudHealthCacheSnapshot()
@@ -122,8 +128,9 @@ class CloudScannerRepository(
         syncMissedSignals: Boolean = true,
         recordSyncedAlerts: Boolean = true
     ): CloudScannerFetchResult = coroutineScope {
+        val targetEngine = normalizedActiveEngine()
         val configError = currentConfigurationError()
-        val cachedSignals = prefsStore.getCloudSignalsCacheSnapshot()
+        val cachedSignals = prefsStore.getCloudSignalsCacheSnapshot().filterForEngine(targetEngine)
         val cachedHealth = prefsStore.getCloudHealthCacheSnapshot()
         if (configError != null) {
             return@coroutineScope CloudScannerFetchResult(
@@ -179,9 +186,9 @@ class CloudScannerRepository(
 
         val resolvedHealth = healthRes.getOrNull() ?: prefsStore.getCloudHealthCacheSnapshot()
         val resolvedSignals = if (syncOutcome.allCachedSignals.isNotEmpty()) {
-            syncOutcome.allCachedSignals
+            syncOutcome.allCachedSignals.filterForEngine(targetEngine)
         } else {
-            prefsStore.getCloudSignalsCacheSnapshot()
+            prefsStore.getCloudSignalsCacheSnapshot().filterForEngine(targetEngine)
         }
 
         CloudScannerFetchResult(
@@ -199,18 +206,18 @@ class CloudScannerRepository(
         recordSyncedAlerts: Boolean = true,
         ackDelivered: Boolean = true
     ): CloudSyncOutcome = syncMutex.withLock {
+        val targetEngine = normalizedActiveEngine()
         val cachedBefore = prefsStore.getCloudSignalsCacheSnapshot()
         val configError = currentConfigurationError()
         if (configError != null) {
             return@withLock CloudSyncOutcome(
-                allCachedSignals = cachedBefore,
+                allCachedSignals = cachedBefore.filterForEngine(targetEngine),
                 errorMessage = configError
             )
         }
 
         val deviceId = fcmTokenRepo.getOrCreateDeviceId()
         val effectiveAuthHeader = resolveAuthHeader()
-        val targetEngine = activeEngineIdProvider().trim().uppercase().let { if (it == "ORION") "ORION" else "ATLAS" }
 
         // 1. Flush any offline queued DELIVERED / ACKNOWLEDGED acks first
         val flushedCount = flushPendingOutboxAcksInternal(deviceId, effectiveAuthHeader)
@@ -294,7 +301,9 @@ class CloudScannerRepository(
         val nowMs = System.currentTimeMillis()
         val notifiedIds = prefsStore.getNotifiedSignalIdsSnapshot(nowMs)
         val notifiedEventKeys = prefsStore.getNotifiedEventKeysSnapshot(nowMs)
-        val newlySynced = fetchedAllNew.filter { sig ->
+        val newlySynced = fetchedAllNew
+            .filterForEngine(targetEngine)
+            .filter { sig ->
             val compositeKey = com.example.notifications.SignalNotificationHelper.computeDedupeKey(
                 entityId = sig.signalId,
                 eventType = sig.outboxEventType ?: "SIGNAL_CONFIRMED",
@@ -347,7 +356,7 @@ class CloudScannerRepository(
         }
 
         CloudSyncOutcome(
-            allCachedSignals = mergedSignals,
+            allCachedSignals = mergedSignals.filterForEngine(targetEngine),
             newlySyncedSignals = newlySynced,
             appendedAlerts = appendedAlerts,
             ackedOutboxCount = syncedAckCount,
@@ -498,11 +507,20 @@ class CloudScannerRepository(
     }
 
     suspend fun fetchTradingSignals(): List<CloudTradingSignalDto> {
-        if (currentConfigurationError() != null) return prefsStore.getCloudSignalsCacheSnapshot()
+        val targetEngine = normalizedActiveEngine()
+        if (currentConfigurationError() != null) {
+            return prefsStore.getCloudSignalsCacheSnapshot().filterForEngine(targetEngine)
+        }
         return runCatching {
-            val fetched = api.getTradingSignals(apiKey = anonKey, authorization = authHeader)
-            prefsStore.mergeAndSaveCloudSignalsCache(fetched)
-        }.getOrElse { prefsStore.getCloudSignalsCacheSnapshot() }
+            val fetched = api.getTradingSignals(
+                apiKey = anonKey,
+                authorization = authHeader,
+                engineIdFilter = "eq.$targetEngine"
+            )
+            prefsStore.mergeAndSaveCloudSignalsCache(fetched).filterForEngine(targetEngine)
+        }.getOrElse {
+            prefsStore.getCloudSignalsCacheSnapshot().filterForEngine(targetEngine)
+        }
     }
 
     suspend fun triggerCloudScan(force: Boolean = false): Boolean {

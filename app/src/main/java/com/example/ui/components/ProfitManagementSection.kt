@@ -149,7 +149,7 @@ fun ProfitManagementSection(
     }
 
     val openPositions = remember(activePositions) {
-        activePositions.filter { it.positionFilterCategory == PositionFilterCategory.OPEN_POSITIONS }
+        activePositions.filter { it.positionFilterCategory != PositionFilterCategory.COMPLETED_POSITIONS }
     }
     val partiallyClosedPositions = remember(activePositions) {
         activePositions.filter { it.positionFilterCategory == PositionFilterCategory.PARTIALLY_CLOSED }

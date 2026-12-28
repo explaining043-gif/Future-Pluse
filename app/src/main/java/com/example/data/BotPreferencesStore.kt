@@ -146,6 +146,51 @@ class BotPreferencesStore(private val context: Context) {
         parseConfig(prefs)
     }
 
+    val savedExchangeCredentialsFlow: Flow<List<com.example.model.SavedBotConfigCredential>> =
+        context.botDataStore.data.map { prefs -> parseSavedExchangeCredentials(prefs) }
+
+    suspend fun getAllSavedExchangeCredentials(): List<com.example.model.SavedBotConfigCredential> =
+        savedExchangeCredentialsFlow.first()
+
+    private fun parseSavedExchangeCredentials(prefs: Preferences): List<com.example.model.SavedBotConfigCredential> {
+        fun mask(key: String): String {
+            val clean = key.trim()
+            return if (clean.length <= 4) "****" else "••••${clean.takeLast(4)}"
+        }
+        val candidates = listOf(
+            Triple("BYBIT_DEMO", "Bybit Demo", (prefs[Keys.EXCHANGE_API_KEY_BYBIT_DEMO] ?: prefs[Keys.EXCHANGE_API_KEY].takeIf { (prefs[Keys.EXCHANGE_TYPE] ?: "BYBIT_DEMO") == "BYBIT_DEMO" }.orEmpty()) to (prefs[Keys.EXCHANGE_API_SECRET_BYBIT_DEMO] ?: prefs[Keys.EXCHANGE_API_SECRET].takeIf { (prefs[Keys.EXCHANGE_TYPE] ?: "BYBIT_DEMO") == "BYBIT_DEMO" }.orEmpty())),
+            Triple("BYBIT_TESTNET", "Bybit Testnet", (prefs[Keys.EXCHANGE_API_KEY_BYBIT_TESTNET].orEmpty()) to (prefs[Keys.EXCHANGE_API_SECRET_BYBIT_TESTNET].orEmpty())),
+            Triple("BYBIT_LIVE", "Bybit Live", (prefs[Keys.EXCHANGE_API_KEY_BYBIT_LIVE].orEmpty()) to (prefs[Keys.EXCHANGE_API_SECRET_BYBIT_LIVE].orEmpty())),
+            Triple("BINANCE_DEMO", "Binance Demo", (prefs[Keys.EXCHANGE_API_KEY_BINANCE_DEMO].orEmpty()) to (prefs[Keys.EXCHANGE_API_SECRET_BINANCE_DEMO].orEmpty())),
+            Triple("BINANCE_TESTNET", "Binance Testnet", (prefs[Keys.EXCHANGE_API_KEY_BINANCE_TESTNET].orEmpty()) to (prefs[Keys.EXCHANGE_API_SECRET_BINANCE_TESTNET].orEmpty())),
+            Triple("BINANCE_LIVE", "Binance Live", (prefs[Keys.EXCHANGE_API_KEY_BINANCE_LIVE].orEmpty()) to (prefs[Keys.EXCHANGE_API_SECRET_BINANCE_LIVE].orEmpty()))
+        )
+        return candidates.mapNotNull { (type, label, pair) ->
+            val key = pair.first.trim()
+            val secret = pair.second.trim()
+            if (key.isBlank() || secret.isBlank()) return@mapNotNull null
+            val exchange = if (type.startsWith("BINANCE")) {
+                com.example.model.AutoExchangeId.BINANCE
+            } else {
+                com.example.model.AutoExchangeId.BYBIT
+            }
+            val env = when {
+                type.endsWith("LIVE") -> com.example.model.AutoExchangeEnvironment.LIVE
+                type.endsWith("DEMO") -> com.example.model.AutoExchangeEnvironment.DEMO
+                else -> com.example.model.AutoExchangeEnvironment.TESTNET
+            }
+            com.example.model.SavedBotConfigCredential(
+                exchangeType = type,
+                exchange = exchange,
+                environment = env,
+                label = label,
+                maskedKey = mask(key),
+                apiKey = key,
+                apiSecret = secret
+            )
+        }
+    }
+
     val alertPreferencesFlow: Flow<AlertPreferences> = context.botDataStore.data.map { prefs ->
         parseAlertPrefs(prefs)
     }

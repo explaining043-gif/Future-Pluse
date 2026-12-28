@@ -49,6 +49,9 @@ class AutoManagementRepository(
         FcmTokenRepository.cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
 
     private fun formatFunctionHttpError(functionName: String, code: Int, serverError: String, fallbackAction: String): String {
+        if (serverError.contains("exchange_credentials_environment_check", ignoreCase = true)) {
+            return "Remote Supabase database does not allow DEMO yet (old constraint). Run supabase/migrations/20261230000000_fix_exchange_credentials_demo_constraint.sql in Supabase SQL Editor, then retry Bybit Demo."
+        }
         if (serverError.isNotBlank()) return serverError
         if (code == 404) {
             return "Cloud function '$functionName' is not deployed yet (HTTP 404). Push the latest GitHub Actions deploy workflow (or deploy Supabase Edge Functions) and make sure EXCHANGE_CREDENTIALS_MASTER_KEY is set."

@@ -2155,8 +2155,17 @@ class TradeGuidanceCoordinator(
                     ConfirmationActionType.TP1_PARTIAL_CLOSE,
                     ConfirmationActionType.RUNNER_PARTIAL_CLOSE -> {
                         val filled = audit.filledQty ?: 0.0
-                        val updatedSnap = outcome.verifiedPositionAfter ?: pos.snapshot.copy(
-                            size = (pos.snapshot.size - filled).coerceAtLeast(0.0),
+                        val remainingFallback = (pos.snapshot.size - filled)
+                            .coerceAtLeast(0.0)
+                            .let { if (it <= 1e-8) 0.0 else it }
+                        val updatedSnap = outcome.verifiedPositionAfter?.let { after ->
+                            if (after.size <= 1e-8 && remainingFallback > 1e-6 && filled < pos.snapshot.size * 0.95) {
+                                after.copy(size = remainingFallback, updatedTimeMillis = nowMillis)
+                            } else {
+                                after
+                            }
+                        } ?: pos.snapshot.copy(
+                            size = remainingFallback,
                             updatedTimeMillis = nowMillis
                         )
                         val isTp1 = conf.actionType == ConfirmationActionType.TP1_PARTIAL_CLOSE

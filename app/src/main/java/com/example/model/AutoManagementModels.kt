@@ -85,6 +85,20 @@ data class ExchangeCredentialMetadata(
     val migratedFromDevice: Boolean = false
 )
 
+/**
+ * Lightweight descriptor of an exchange credential already saved in Bot Config so
+ * Auto Management can offer a one-tap credential picker without forcing re-entry.
+ */
+data class SavedBotConfigCredential(
+    val exchangeType: String,
+    val exchange: AutoExchangeId,
+    val environment: AutoExchangeEnvironment,
+    val label: String,
+    val maskedKey: String,
+    val apiKey: String,
+    val apiSecret: String
+)
+
 data class ManagedPositionItem(
     val positionKey: String,
     val exchange: AutoExchangeId,

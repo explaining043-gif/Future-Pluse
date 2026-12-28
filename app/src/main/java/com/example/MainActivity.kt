@@ -363,6 +363,7 @@ fun FuturesPulseApp(
     val isProfitActionExecuting by viewModel.isProfitActionExecuting.collectAsStateWithLifecycle()
     val profitGuidanceError by viewModel.profitGuidanceError.collectAsStateWithLifecycle()
     val autoManagementState by viewModel.autoManagementState.collectAsStateWithLifecycle()
+    val savedBotConfigCredentials by viewModel.savedBotConfigCredentials.collectAsStateWithLifecycle()
     var showAutoManagementScreen by rememberSaveable { mutableStateOf(false) }
     val orionViewModel: OrionEngineViewModel = viewModel()
     val orionState by orionViewModel.state.collectAsStateWithLifecycle()
@@ -581,18 +582,21 @@ fun FuturesPulseApp(
                             engineVersion = verifiedEngine.engineVersion,
                             activationStatus = verifiedEngine.activationStatus,
                             selectionRevision = verifiedEngine.selectionRevision,
-                            onClick = { currentTab = BotDestination.CONFIG }
+                            onClick = { currentTab = BotDestination.CONFIG },
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(end = 8.dp)
                         )
                         Text(
                             text = if (verifiedEngine.activeEngineId.name == "ORION") {
-                                "ORION Prod • Isolated"
+                                "Isolated"
                             } else {
-                                "ATLAS Prod"
+                                "Prod"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF737373),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
                     }
                     HorizontalDivider(color = TerminalBorder, thickness = 1.dp)
@@ -721,6 +725,7 @@ fun FuturesPulseApp(
                         )
 
                         BotDestination.ALERTS -> AlertsScreen(
+                            activeEngine = verifiedEngine.activeEngineId.name,
                             alertPrefs = alertPrefs,
                             alertRules = alertRules,
                             triggeredAlerts = triggeredAlerts,
@@ -834,6 +839,7 @@ fun FuturesPulseApp(
             state = autoManagementState,
             isSignedIn = authState.isSignedIn,
             hasLegacyBybitCredentialsOnDevice = config.exchangeApiKey.isNotBlank() && config.exchangeApiSecret.isNotBlank(),
+            savedBotConfigCredentials = savedBotConfigCredentials,
             onBack = { showAutoManagementScreen = false },
             onRefresh = viewModel::refreshAutoManagement,
             onReconcileNow = viewModel::reconcileAutoManagementNow,

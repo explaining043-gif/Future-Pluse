@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -64,10 +65,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import androidx.compose.ui.unit.sp
 import com.example.analysis.GeminiAiUiState
 import com.example.data.SupabaseAuthState
@@ -356,30 +360,35 @@ fun ChartAnalysisScreen(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFF2A3442), TerminalSurfaceHigh)
-                                    )
-                                )
+                                .background(TerminalSurfaceHigh)
                         ) {
+                            Image(
+                                painter = painterResource(
+                                    id = if (authState.isSignedIn) {
+                                        R.drawable.ic_profile_signed_in
+                                    } else {
+                                        R.drawable.ic_profile_guest
+                                    }
+                                ),
+                                contentDescription = if (authState.isSignedIn) {
+                                    "Cloud Account Signed In"
+                                } else {
+                                    "Sign in to Cloud"
+                                },
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                            )
                             Surface(
                                 color = Color.Transparent,
                                 border = BorderStroke(
-                                    1.dp,
-                                    if (authState.isSignedIn) BullEmerald.copy(alpha = 0.6f) else TerminalBorder
+                                    width = if (authState.isSignedIn) 1.5.dp else 1.dp,
+                                    color = if (authState.isSignedIn) BullEmerald.copy(alpha = 0.75f) else TerminalBorder
                                 ),
                                 shape = CircleShape,
                                 modifier = Modifier.fillMaxSize()
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (authState.isSignedIn) Icons.Default.VerifiedUser else Icons.Default.Person,
-                                        contentDescription = if (authState.isSignedIn) "Cloud Account Signed In" else "Sign in to Cloud",
-                                        tint = if (authState.isSignedIn) BullEmerald else BinanceGold,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            }
+                            ) {}
                         }
                     }
                 }
@@ -618,7 +627,7 @@ fun ChartAnalysisScreen(
 
                         item(key = "workspace_tab_bar", contentType = "workspace_tabs") {
                             V2SegmentedControl(
-                                options = listOf("Plan & AI", "Wave & Hist", "Gates & Tech", "All"),
+                                options = listOf("Plan & AI", "Wave", "Gates", "All"),
                                 selectedIndex = chartWorkspaceTab,
                                 onSelect = { chartWorkspaceTab = it },
                                 activeColor = BinanceGold,
@@ -916,17 +925,25 @@ private fun BotVerdictCard(
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
                 Text(
                     text = "Confidence score • ${analysis.marketRegime}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
+                    color = TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp)
                 )
                 Text(
                     text = "Confluence ${if (analysis.confluenceScore >= 0) "+${analysis.confluenceScore}" else "${analysis.confluenceScore}"}",
                     style = MonoCaption,
-                    color = TextSecondary
+                    color = TextSecondary,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 

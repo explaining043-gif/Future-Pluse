@@ -162,7 +162,8 @@ fun AlertsScreen(
     onSyncFcmToken: () -> Unit = {},
     onNotificationPermissionResult: (Boolean) -> Unit = {},
     onOpenChart: (String, Timeframe) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeEngine: String = "ATLAS"
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -190,9 +191,18 @@ fun AlertsScreen(
 
     var showCreateRuleSheet by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    val liveCloudCount = remember(cloudSignals) {
+    val normalizedEngine = remember(activeEngine) {
+        if (activeEngine.equals("ORION", ignoreCase = true)) "ORION" else "ATLAS"
+    }
+    val visibleCloudSignals = remember(cloudSignals, normalizedEngine) {
+        cloudSignals.filter { (it.engineId ?: "ATLAS").equals(normalizedEngine, ignoreCase = true) }
+    }
+    val visibleTriggeredAlerts = remember(triggeredAlerts, normalizedEngine) {
+        triggeredAlerts.filter { it.engineId.equals(normalizedEngine, ignoreCase = true) }
+    }
+    val liveCloudCount = remember(visibleCloudSignals) {
         val now = System.currentTimeMillis()
-        cloudSignals.count { it.isLiveActive(now) }
+        visibleCloudSignals.count { it.isLiveActive(now) }
     }
 
     Box(
@@ -223,7 +233,7 @@ fun AlertsScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "24/7 Cloud radar push, custom triggers & risk guards",
+                            text = "Showing $normalizedEngine signals only • 24/7 Cloud radar & triggers",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -304,7 +314,7 @@ fun AlertsScreen(
                             )
                             V2RecessedTile(
                                 label = "LOGGED",
-                                value = "${triggeredAlerts.size} Today",
+                                value = "${visibleTriggeredAlerts.size} Today",
                                 valueColor = InfoCyan,
                                 modifier = Modifier.weight(1f)
                             )
@@ -385,7 +395,7 @@ fun AlertsScreen(
                     // Live Cloud Health & Confirmed Signals feed card
                     item(key = "cloud_signals_feed_card", contentType = "cloud_signals_card") {
                         CloudSignalsFeedCard(
-                            cloudSignals = cloudSignals,
+                            cloudSignals = visibleCloudSignals,
                             latestCycle = latestCloudCycle,
                             healthSummary = cloudHealthSummary,
                             isLoading = isCloudScannerLoading,
@@ -418,7 +428,7 @@ fun AlertsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        if (triggeredAlerts.isNotEmpty()) {
+                                        if (visibleTriggeredAlerts.isNotEmpty()) {
                                             Box(
                                                 contentAlignment = Alignment.Center,
                                                 modifier = Modifier
@@ -435,7 +445,7 @@ fun AlertsScreen(
                                             }
                                         }
                                         V2Badge(
-                                            text = if (triggeredAlerts.isNotEmpty()) "${triggeredAlerts.size} • TODAY" else "TODAY",
+                                            text = if (visibleTriggeredAlerts.isNotEmpty()) "${visibleTriggeredAlerts.size} • TODAY" else "TODAY",
                                             fgColor = TextSecondary,
                                             bgColor = TerminalSurfaceHigh,
                                             borderColor = TerminalBorder
@@ -444,20 +454,20 @@ fun AlertsScreen(
                                 }
 
                                 Spacer(modifier = Modifier.height(10.dp))
-                                if (triggeredAlerts.isEmpty()) {
+                                if (visibleTriggeredAlerts.isEmpty()) {
                                     V2EmptyState(
                                         icon = Icons.Default.NotificationsNone,
-                                        title = "No Triggered Signals Logged Yet",
-                                        subtitle = "Confirmed Long/Short push triggers and SL/TP1 snapshots will appear here automatically.",
+                                        title = "No $normalizedEngine Signals Logged Yet",
+                                        subtitle = "Confirmed $normalizedEngine Long/Short push triggers appear here. Signals from other engines are hidden.",
                                         accentColor = InfoCyan
                                     )
                                 } else {
-                                    triggeredAlerts.forEachIndexed { idx, event ->
+                                    visibleTriggeredAlerts.forEachIndexed { idx, event ->
                                         TriggeredAlertLogRow(
                                             event = event,
                                             onClick = { onOpenChart(event.symbol, Timeframe.fromCode(event.timeframeCode)) }
                                         )
-                                        if (idx < triggeredAlerts.lastIndex) {
+                                        if (idx < visibleTriggeredAlerts.lastIndex) {
                                             HorizontalDivider(
                                                 color = TerminalBorder.copy(alpha = 0.55f),
                                                 modifier = Modifier.padding(vertical = 9.dp)

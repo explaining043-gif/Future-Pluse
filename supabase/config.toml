@@ -29,3 +29,6 @@ verify_jwt = false
 
 [functions.exchange-credentials]
 verify_jwt = false
+
+[functions.orion-engine]
+verify_jwt = false

@@ -98,6 +98,8 @@ import com.example.ai.configureAppCheck
 import com.example.model.ManualPositionDraft
 import com.example.model.Timeframe
 import com.example.notifications.SignalNotificationHelper
+import com.example.orion.OrionEngineScreen
+import com.example.orion.OrionEngineViewModel
 import com.example.ui.ChartUiState
 import com.example.ui.FuturesViewModel
 import com.example.ui.components.AccountAuthSheet
@@ -360,6 +362,9 @@ fun FuturesPulseApp(
     val profitGuidanceError by viewModel.profitGuidanceError.collectAsStateWithLifecycle()
     val autoManagementState by viewModel.autoManagementState.collectAsStateWithLifecycle()
     var showAutoManagementScreen by rememberSaveable { mutableStateOf(false) }
+    val orionViewModel: OrionEngineViewModel = viewModel()
+    val orionState by orionViewModel.state.collectAsStateWithLifecycle()
+    var showOrionEngineScreen by rememberSaveable { mutableStateOf(false) }
     var chartManualPositionDraft by remember { mutableStateOf<ManualPositionDraft?>(null) }
     val activeLiveTradesCount = remember(profitGuidanceSnapshot.activePositions) {
         profitGuidanceSnapshot.activePositions.count {
@@ -750,7 +755,13 @@ fun FuturesPulseApp(
                             onTestBybitConnection = viewModel::testBybitConnection,
                             onPlaceBybitTestOrder = viewModel::placeBybitTestOrder,
                             onClearExchangeCredentials = viewModel::clearExchangeCredentials,
-                            onClearBybitTestStatus = viewModel::clearBybitTestStatus
+                            onClearBybitTestStatus = viewModel::clearBybitTestStatus,
+                            activeEngine = orionState.preferences.activeEngine,
+                            onSwitchEngine = { target -> orionViewModel.switchActiveEngine(target, explicitUserApproval = true) },
+                            onOpenOrionEngine = {
+                                showOrionEngineScreen = true
+                                if (authState.isSignedIn) orionViewModel.refresh()
+                            }
                         )
                     }
                 }
@@ -809,6 +820,29 @@ fun FuturesPulseApp(
             onResetEmergencyStop = viewModel::resetAutoManagementEmergencyStop,
             onSaveCredentials = viewModel::saveServerExchangeCredentials,
             onMigrateLegacyBybit = viewModel::migrateLegacyBybitCredentialsToServer,
+            onOpenAccountSheet = { showAccountSheet = true },
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        )
+    }
+
+    LaunchedEffect(showOrionEngineScreen, authState.isSignedIn) {
+        if (showOrionEngineScreen && authState.isSignedIn) {
+            orionViewModel.refresh()
+        }
+    }
+
+    if (showOrionEngineScreen) {
+        OrionEngineScreen(
+            state = orionState,
+            isSignedIn = authState.isSignedIn,
+            onBack = { showOrionEngineScreen = false },
+            onRefresh = orionViewModel::refresh,
+            onAnalyzeSymbol = orionViewModel::analyzeSymbol,
+            onRunBacktest = orionViewModel::runBacktest,
+            onToggleShadowMode = orionViewModel::toggleShadowMode,
+            onSwitchEngine = { target -> orionViewModel.switchActiveEngine(target, explicitUserApproval = true) },
             onOpenAccountSheet = { showAccountSheet = true },
             modifier = Modifier
                 .fillMaxSize()

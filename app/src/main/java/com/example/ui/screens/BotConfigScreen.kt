@@ -97,6 +97,7 @@ import com.example.ui.theme.TerminalSurfaceHigh
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.orion.DualEngineSwitcherCard
 import com.example.ui.theme.VioletSignal
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -121,6 +122,9 @@ fun BotConfigScreen(
     onPlaceBybitTestOrder: () -> Unit = {},
     onClearExchangeCredentials: () -> Unit = {},
     onClearBybitTestStatus: () -> Unit = {},
+    activeEngine: String = "ATLAS",
+    onSwitchEngine: (String) -> Unit = {},
+    onOpenOrionEngine: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAdvancedGates by rememberSaveable { mutableStateOf(false) }
@@ -158,6 +162,15 @@ fun BotConfigScreen(
                         color = TextSecondary
                     )
                 }
+            }
+
+            // Dual Engine Switcher (ATLAS <-> ORION) with uploaded logos
+            item(key = "orion_shadow_launcher", contentType = "hero") {
+                DualEngineSwitcherCard(
+                    activeEngine = activeEngine,
+                    onSwitchEngine = onSwitchEngine,
+                    onOpenOrionConsole = onOpenOrionEngine
+                )
             }
 
             // Active Profile Hero Summary Card

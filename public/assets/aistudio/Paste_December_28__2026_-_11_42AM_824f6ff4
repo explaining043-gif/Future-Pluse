@@ -1,0 +1,1147 @@
+FUTUREPLUS — ORION NEXT-GENERATION ADAPTIVE AI TRADING ENGINE
+
+COMPLETE MASTER PROMPT — CLOUD + ANDROID
+
+PROJECT IDENTITY
+
+Project: FuturePlus
+New Engine: ORION
+Engine Type: Next-Generation Adaptive AI Trading Intelligence
+Existing Engine: ATLAS
+Target Platforms: Android + Cloud
+Exchanges: Binance Futures + Bybit
+Infrastructure Budget: $0 / Free-tier solutions only.
+
+---
+
+IMPORTANT EXECUTION INSTRUCTIONS
+
+This project already contains an existing trading system called ATLAS.
+
+ORION must be developed as a separate, independent intelligence engine.
+
+DO NOT MODIFY, REPLACE, DAMAGE OR REWRITE ATLAS.
+
+The user has not yet authorized implementation.
+
+Start with a complete READ-ONLY PROJECT AUDIT.
+
+During this initial stage:
+
+- Inspect the actual Android project.
+- Inspect all existing Cloud Edge Functions.
+- Inspect Supabase database structures and RLS policies.
+- Inspect existing Adaptive Trend Intelligence modules.
+- Inspect market-data pipelines.
+- Inspect signal generation and confirmation logic.
+- Inspect existing risk management and position tracking.
+- Inspect the ATLAS / ORION selection architecture.
+- Identify reusable modules and missing functionality.
+- Prepare a complete ORION implementation plan.
+
+Do not modify source files, database structures, Cloud functions, production settings or existing configurations during this initial audit.
+
+After presenting the audit and implementation plan, STOP and wait for explicit user approval before implementation.
+
+Do not interpret this prompt itself as permission to begin implementation.
+
+---
+
+PHASE 1 — ORION ENGINE ARCHITECTURE
+
+Build ORION as an independent adaptive intelligence engine.
+
+Recommended architecture:
+
+- OrionTradingEngine
+- OrionAnalysisController
+- OrionMarketRegimeClassifier
+- OrionTrendLifecycleEngine
+- OrionAdaptiveMtfEngine
+- OrionAdaptiveStrategySelector
+- OrionDynamicWeightingEngine
+- OrionPatternRecognitionEngine
+- OrionSMCAnalysisEngine
+- OrionElliottWaveEngine
+- OrionWyckoffEngine
+- OrionPriceActionEngine
+- OrionAdaptiveConfirmationEngine
+- OrionConfidenceEngine
+- OrionSmartEntryTimingEngine
+- OrionRiskIntegrationEngine
+- OrionSignalDecisionEngine
+- OrionChartAnnotationEngine
+- OrionHistoricalIntelligenceEngine
+- OrionCloudSignalController
+
+These are architectural responsibilities, not permission to create duplicate modules unnecessarily.
+
+Reuse reliable existing infrastructure where possible, but keep ORION's strategy decisions independent from ATLAS.
+
+ORION must support both LONG and SHORT opportunities.
+
+Never force a trade when the market conditions do not justify one.
+
+---
+
+PHASE 2 — HYBRID ADAPTIVE INTELLIGENCE
+
+Implement Hybrid Adaptive Intelligence.
+
+All supported analysis methods must be available, but ORION must select only the methods relevant to the current market context.
+
+Do not combine every indicator, pattern or strategy indiscriminately.
+
+The engine must:
+
+1. Identify the current market regime.
+2. Identify the current trend lifecycle.
+3. Identify the relevant market structure.
+4. Select applicable analysis methods.
+5. Evaluate supporting and conflicting evidence.
+6. Apply adaptive confirmation requirements.
+7. Evaluate entry timing.
+8. Apply risk and invalidation checks.
+9. Produce a final decision.
+
+Supported market conditions include:
+
+- Strong bullish trend.
+- Strong bearish trend.
+- Weak bullish trend.
+- Weak bearish trend.
+- Sideways market.
+- Range expansion.
+- Volatile market.
+- Low-volatility market.
+- Accumulation.
+- Distribution.
+- Early reversal.
+- Trend exhaustion.
+
+Do not use one fixed strategy for every market regime.
+
+Preserve Adaptive Trend Intelligence principles.
+
+Do not revert to the old rigid 10-gate checklist as the primary decision authority.
+
+---
+
+PHASE 3 — MULTI-TIMEFRAME ANALYSIS
+
+Use ONLY these four timeframes for the main ORION analysis:
+
+Timeframe| Responsibility
+1D| Macro market context
+4H| Market structure
+1H| Trend confirmation
+15m| Entry and execution confirmation
+
+Do not introduce 5m as a mandatory analysis timeframe.
+
+1D — Macro Context
+
+Analyze:
+
+- Major trend direction.
+- Macro support and resistance.
+- Major liquidity areas.
+- Historical structure.
+- Important supply and demand regions.
+- Macro reversal risks.
+
+4H — Market Structure
+
+Analyze:
+
+- Higher highs and higher lows.
+- Lower highs and lower lows.
+- BOS.
+- CHOCH.
+- MSS.
+- Major order blocks.
+- FVG.
+- Liquidity pools.
+- Premium and discount regions.
+
+1H — Trend Confirmation
+
+Analyze:
+
+- Trend strength.
+- Momentum.
+- Market structure alignment.
+- Volume behaviour.
+- Trend continuation.
+- Early trend exhaustion.
+- Potential reversal.
+
+15m — Entry Confirmation
+
+Analyze:
+
+- Entry structure.
+- Candle-close confirmation.
+- Breakout and retest.
+- Liquidity sweep.
+- Rejection candles.
+- Entry timing.
+- SL placement feasibility.
+- Net reward-to-risk potential.
+
+Higher timeframes provide context, while 15m provides execution confirmation.
+
+Do not require every timeframe to show identical indicators.
+
+Use context-sensitive evidence weighting.
+
+---
+
+PHASE 4 — ADVANCED CHART PATTERN RECOGNITION
+
+Implement contextual recognition of leading classical chart patterns.
+
+Supported patterns:
+
+Reversal Patterns
+
+- Head and Shoulders.
+- Inverse Head and Shoulders.
+- Double Top.
+- Double Bottom.
+- Triple Top.
+- Triple Bottom.
+- Rounding Top.
+- Rounding Bottom.
+
+Continuation Patterns
+
+- Bull Flag.
+- Bear Flag.
+- Bull Pennant.
+- Bear Pennant.
+- Ascending Triangle.
+- Descending Triangle.
+- Symmetrical Triangle.
+- Rising Wedge.
+- Falling Wedge.
+- Bullish Channel.
+- Bearish Channel.
+- Cup and Handle.
+- Inverse Cup and Handle.
+
+Breakout Patterns
+
+- Breakout.
+- Breakdown.
+- Breakout Retest.
+- False Breakout.
+- Failed Breakdown.
+- Range Expansion.
+
+For every detected pattern, evaluate:
+
+- Pattern completeness.
+- Market context.
+- Relevant timeframe.
+- Volume confirmation.
+- Breakout confirmation.
+- Invalidation level.
+- Expected reward-to-risk.
+- Late-entry risk.
+
+Do not treat an incomplete pattern as a confirmed signal.
+
+Do not generate a signal simply because a pattern has been detected.
+
+---
+
+PHASE 5 — SMART MONEY CONCEPTS (SMC)
+
+Implement contextual SMC analysis.
+
+Supported concepts:
+
+Market Structure
+
+- BOS — Break of Structure.
+- CHOCH — Change of Character.
+- MSS — Market Structure Shift.
+- Swing Highs and Swing Lows.
+- Internal Structure.
+- External Structure.
+
+Liquidity Analysis
+
+- Buy-Side Liquidity (BSL).
+- Sell-Side Liquidity (SSL).
+- Equal Highs.
+- Equal Lows.
+- Liquidity Sweeps.
+- Stop Hunts.
+- Liquidity Inducement.
+
+Institutional Zones
+
+- Bullish Order Blocks.
+- Bearish Order Blocks.
+- Fair Value Gaps.
+- Inverse Fair Value Gaps where applicable.
+- Breaker Blocks.
+- Mitigation Blocks.
+- Supply Zones.
+- Demand Zones.
+- Premium Zones.
+- Discount Zones.
+
+Evaluate zone validity, freshness, mitigation, displacement and market context.
+
+A liquidity sweep alone must not automatically create a LONG or SHORT signal.
+
+SMC evidence must be combined with appropriate structure and confirmation.
+
+---
+
+PHASE 6 — ELLIOTT WAVE INTELLIGENCE
+
+Integrate Elliott Wave analysis as a contextual analysis method.
+
+Supported structures:
+
+- Impulse Waves 1–5.
+- Corrective Waves A–B–C.
+- Leading Diagonals.
+- Ending Diagonals.
+- Wave Extensions.
+- Wave Truncations.
+- Fibonacci Wave Relationships.
+- Wave Invalidation Levels.
+
+Requirements:
+
+1. Detect candidate wave structures.
+2. Evaluate wave-count reliability.
+3. Check Fibonacci relationships.
+4. Identify alternative wave counts when necessary.
+5. Identify likely trend continuation or correction.
+6. Avoid forcing an Elliott Wave count when structure is unclear.
+7. Use wave invalidation levels in risk analysis.
+
+Elliott Wave must not override reliable raw market data or hard risk restrictions.
+
+---
+
+PHASE 7 — WYCKOFF MARKET ANALYSIS
+
+Support contextual Wyckoff analysis.
+
+Recognize:
+
+- Accumulation.
+- Distribution.
+- Re-accumulation.
+- Re-distribution.
+- Spring.
+- Upthrust.
+- Sign of Strength (SOS).
+- Sign of Weakness (SOW).
+- Last Point of Support.
+- Last Point of Supply.
+- Selling Climax.
+- Buying Climax.
+- Automatic Rally.
+- Automatic Reaction.
+
+Evaluate volume, price behaviour and market structure.
+
+Do not classify every sideways range as accumulation or distribution.
+
+---
+
+PHASE 8 — ADVANCED PRICE ACTION
+
+Implement candle and price-action recognition.
+
+Supported patterns:
+
+- Bullish Engulfing.
+- Bearish Engulfing.
+- Hammer.
+- Inverted Hammer.
+- Shooting Star.
+- Hanging Man.
+- Pin Bar.
+- Morning Star.
+- Evening Star.
+- Inside Bar.
+- Outside Bar.
+- Doji.
+- Rejection Candle.
+- Displacement Candle.
+- Strong Momentum Candle.
+
+Evaluate:
+
+- Candle location.
+- Body-to-wick ratio.
+- Previous market structure.
+- Volume.
+- Relevant liquidity.
+- Support and resistance.
+- Trend context.
+- Candle-close confirmation.
+
+Do not use candle patterns in isolation.
+
+---
+
+PHASE 9 — ADAPTIVE WEIGHTED CONFIRMATION
+
+Use the selected confirmation architecture:
+
+Adaptive Weighted Confirmation.
+
+This combines:
+
+1. Weighted evidence.
+2. Market-regime-dependent thresholds.
+3. Setup-quality-dependent thresholds.
+4. Trend-lifecycle awareness.
+5. Entry-timing assessment.
+6. Conflicting-evidence detection.
+
+The engine should dynamically adjust evidence weights according to the current market context.
+
+Example evidence categories:
+
+- Macro direction.
+- Market structure.
+- Trend strength.
+- Liquidity.
+- SMC.
+- Chart patterns.
+- Price action.
+- Volume.
+- Momentum.
+- Elliott Wave.
+- Wyckoff.
+- Entry timing.
+
+Important evidence rules
+
+Do not double-count correlated indicators as independent evidence.
+
+For example, several moving averages confirming the same trend should not be treated as several completely independent confirmations.
+
+Hard safety conditions cannot be overridden by a high weighted score.
+
+Strong reversal warnings cannot be ignored simply because the overall confidence score is high.
+
+If important evidence conflicts, return WAIT.
+
+Do not wait unnecessarily for excessive confirmations if doing so would create a late entry.
+
+---
+
+PHASE 10 — MAXIMUM CONFIRMATION WITHOUT LATE ENTRIES
+
+The selected signal priority is:
+
+MAXIMUM CONFIRMATION.
+
+This means reliable, sufficiently supported entries, not endless confirmation.
+
+Implement:
+
+- Early trend detection.
+- Trend lifecycle classification.
+- Entry-window assessment.
+- Momentum exhaustion detection.
+- Reversal-risk assessment.
+- Breakout and retest monitoring.
+- Late-entry prevention.
+- Dynamic confirmation requirements.
+
+Identify lifecycle stages:
+
+1. Early Trend.
+2. Developing Trend.
+3. Mature Trend.
+4. Exhausting Trend.
+5. Reversal / Transition.
+
+Do not generate a LONG near the end of a bullish move simply because indicators remain bullish.
+
+Do not generate a SHORT near the end of a bearish move simply because indicators remain bearish.
+
+Evaluate whether a meaningful portion of the move has already occurred.
+
+If the entry window has passed, return WAIT or REJECTED even when directional confidence is high.
+
+The system must prioritize entry quality over artificially increasing the number of signals.
+
+---
+
+PHASE 11 — ADAPTIVE CONFIDENCE SYSTEM
+
+Display BOTH:
+
+- Confidence Level.
+- Confidence Percentage.
+- Evidence Breakdown.
+
+Confidence levels:
+
+- HIGH.
+- MEDIUM.
+- LOW.
+
+Example:
+
+BTCUSDT LONG
+
+Confidence: HIGH
+Score: 87%
+
+Evidence:
+
+- 1D Macro: Bullish.
+- 4H Structure: Confirmed.
+- 1H Trend: Strong.
+- 15m Entry: Confirmed.
+- Liquidity: Supporting.
+- Reversal Risk: Low.
+
+Adaptive Threshold
+
+Use the selected Adaptive Confidence Threshold.
+
+Thresholds must adjust according to:
+
+- Market regime.
+- Setup quality.
+- Trend lifecycle.
+- Evidence reliability.
+- Volatility.
+- Conflicting evidence.
+- Reversal risk.
+
+Do not use one universal fixed percentage for all setups.
+
+A high confidence score does not guarantee a profitable trade.
+
+Confidence must be calibrated and evaluated using historical out-of-sample results.
+
+Do not manufacture confidence percentages without an auditable calculation.
+
+---
+
+PHASE 12 — SIGNAL STATUS LIFECYCLE
+
+Implement these five distinct statuses:
+
+1. EARLY SETUP.
+2. MONITORING.
+3. CONFIRMED.
+4. WAIT.
+5. REJECTED.
+
+EARLY SETUP
+
+A potential trading opportunity has been detected.
+
+This is not an executable confirmed signal.
+
+MONITORING
+
+The engine is monitoring the setup for additional evidence.
+
+CONFIRMED
+
+The required confirmations have been completed.
+
+This is the only normal status that can produce a confirmed entry signal.
+
+WAIT
+
+The market conditions are unclear or further confirmation is needed.
+
+REJECTED
+
+The setup has failed or a hard rejection condition has been triggered.
+
+Do not convert EARLY SETUP or MONITORING into confirmed trade notifications.
+
+Provide clear status-transition reasons.
+
+Record status history and timestamps.
+
+Prevent repeated duplicate notifications.
+
+---
+
+PHASE 13 — 15M ADAPTIVE ENTRY CONFIRMATION
+
+The selected policy is BOTH.
+
+Support early detection before the 15m candle closes.
+
+However:
+
+- Before candle close: EARLY SETUP or MONITORING.
+- After candle close: evaluate the final required confirmations.
+- Only after successful confirmation: CONFIRMED.
+
+Do not treat an unfinished candle as final confirmation.
+
+If the setup fails before candle close, update its status appropriately.
+
+If the 15m candle closes without confirmation, remain in WAIT or reject the setup according to the actual invalidation rules.
+
+Use candle timestamps and closed-candle validation to prevent duplicate or premature signals.
+
+---
+
+PHASE 14 — HYBRID AI CHART VISION
+
+Use the selected architecture:
+
+RAW MARKET DATA FIRST + AI VISION WHEN NECESSARY.
+
+Raw data must remain authoritative for exact trading calculations.
+
+Raw data includes:
+
+- OHLCV.
+- Volume.
+- Indicator values.
+- Exchange market data.
+- Candle timestamps.
+- Price levels.
+
+AI Vision may be used when visual context adds meaningful information.
+
+Examples:
+
+- Complex chart patterns.
+- Visual structure recognition.
+- Unclear chart formations.
+- Complex Elliott Wave candidates.
+- Visual confirmation of relevant zones.
+
+AI Vision Rules
+
+1. Do not send every chart to AI Vision on every five-minute scan.
+2. Use Vision selectively.
+3. Avoid unnecessary API calls.
+4. Respect free-tier usage limits.
+5. Reuse cached analysis when market context has not materially changed.
+6. Validate visual observations against raw market data.
+7. Do not allow image-derived estimates to override exact exchange prices.
+8. If image evidence is unreliable, mark it uncertain.
+9. If the visual analysis conflicts materially with raw data, do not force a confirmed signal.
+
+Use existing Gemini integration if available and compatible.
+
+Do not require a new paid API or service.
+
+---
+
+PHASE 15 — ADAPTIVE CHART ANNOTATIONS
+
+Use the selected display policy:
+
+ADAPTIVE DISPLAY.
+
+Show only the most relevant chart annotations.
+
+Potential annotations:
+
+- Important Support and Resistance.
+- Relevant Order Blocks.
+- Relevant FVG Zones.
+- Liquidity Sweeps.
+- Important BSL / SSL.
+- BOS / CHOCH / MSS.
+- Relevant Fibonacci Levels.
+- Reliable Elliott Wave Labels.
+- Relevant Chart Patterns.
+- Important Trendlines.
+- Entry, SL and TP levels.
+
+Do not display every possible analysis layer simultaneously.
+
+Avoid clutter.
+
+Annotations must update when market structure changes.
+
+Remove or deactivate invalidated zones.
+
+Ensure that chart annotations correspond to the actual signal and timeframe.
+
+---
+
+PHASE 16 — MARKET DATA AND EXCHANGE SUPPORT
+
+ORION must support the existing FuturePlus exchange architecture for:
+
+- Binance USDⓈ-M USDT perpetual contracts.
+- Bybit USDT perpetual contracts.
+
+Requirements:
+
+1. Use the appropriate official exchange market-data sources already integrated into the project.
+2. Normalize exchange data into a common internal format.
+3. Respect exchange-specific precision and symbol rules.
+4. Validate candle timestamps.
+5. Detect missing or stale market data.
+6. Handle rate limits.
+7. Handle connection failures.
+8. Avoid duplicate signal generation.
+9. Keep exchange-specific execution and market-data rules separate.
+
+Do not silently substitute Spot data for Futures data.
+
+Do not generate a confirmed signal from stale or incomplete data.
+
+If required data is unavailable, use DATA_PENDING or an appropriate WAIT state.
+
+---
+
+PHASE 17 — CLOUD FIRST SIGNAL AUTHORITY
+
+The selected architecture is:
+
+CLOUD FIRST.
+
+Cloud is the canonical authority for production signal decisions.
+
+Android is responsible for:
+
+- Displaying Cloud decisions.
+- Synchronizing signal state.
+- Presenting analysis evidence.
+- Displaying chart annotations.
+- Tracking status updates.
+- Reporting local synchronization problems.
+
+If Cloud says CONFIRMED and Android's local calculation says NO TRADE:
+
+Android must not silently invalidate the Cloud decision.
+
+Android should display the authoritative Cloud result while recording the discrepancy.
+
+If Android does not yet have sufficient data:
+
+Use DATA_PENDING.
+
+Cloud Decision Record
+
+Each decision should include:
+
+- signal_id.
+- user_id.
+- exchange.
+- symbol.
+- engine_id.
+- engine_version.
+- configuration_version.
+- timeframe.
+- candle_timestamp.
+- direction.
+- status.
+- confidence_level.
+- confidence_score.
+- evidence_breakdown.
+- entry_price.
+- stop_loss.
+- take_profit_levels.
+- invalidation_reason.
+- decision_timestamp.
+
+Use appropriate versioning and idempotency.
+
+Prevent old Cloud workers from overwriting newer decisions.
+
+Ensure the selected engine identity is validated before publishing a production signal.
+
+---
+
+PHASE 18 — RISK MANAGEMENT
+
+Preserve all existing working safety systems.
+
+ORION must evaluate:
+
+- Stop Loss.
+- Take Profit.
+- ATR-based volatility.
+- Swing-based invalidation.
+- Fee-aware calculations.
+- Slippage assumptions.
+- Funding considerations.
+- Minimum net reward-to-risk.
+- Market liquidity.
+- Position sizing inputs.
+- Exchange precision.
+- Risk Firewall.
+
+Never remove hard safety restrictions to increase signal frequency.
+
+Never generate a confirmed signal without a valid risk structure.
+
+Entry, SL and TP calculations must use verified raw market prices.
+
+Position Management
+
+Preserve the existing position-tracking functionality.
+
+Do not silently enable automatic order execution.
+
+Automatic trading, exchange API trading permissions and automated order placement require separate explicit user approval.
+
+AI position recommendations must not be confused with executed exchange orders.
+
+---
+
+PHASE 19 — HISTORICAL INTELLIGENCE
+
+Use the available historical market data to improve ORION's analysis.
+
+Evaluate:
+
+- Historical market regimes.
+- Similar chart structures.
+- Previous pattern outcomes.
+- Trend lifecycle behaviour.
+- Historical liquidity reactions.
+- Historical entry quality.
+- False breakouts.
+- Reversal behaviour.
+- Signal performance by strategy.
+- Performance by exchange and timeframe.
+
+Use historical intelligence to inform evidence weighting and confidence calibration.
+
+Avoid data leakage.
+
+Do not use future candle information when evaluating past signals.
+
+Keep training, calibration and test periods appropriately separated.
+
+Do not assume historical performance guarantees future profitability.
+
+---
+
+PHASE 20 — CLOUD SCANNER
+
+Integrate ORION with the existing Cloud Scanner architecture.
+
+Requirements:
+
+- Preserve the five-minute scanning schedule.
+- Support all intended Binance USDⓈ-M USDT perpetual contracts.
+- Support the configured Bybit USDT perpetual universe.
+- Support LONG and SHORT opportunities.
+- Use 1D, 4H, 1H and 15m analysis.
+- Maintain scanner reliability.
+- Avoid duplicate work.
+- Use idempotent signal creation.
+- Preserve missed-signal synchronization.
+- Handle network interruptions.
+- Recover safely from failed jobs.
+- Maintain audit logs.
+
+Do not create a separate competing production scanner if the existing infrastructure can support isolated engine routing.
+
+The Cloud scanner must execute the selected engine for each applicable user.
+
+If engine selection changes while a job is running, the old job must not publish an incompatible result.
+
+---
+
+PHASE 21 — ATLAS AND ORION ISOLATION
+
+ATLAS and ORION must remain independent.
+
+When ORION is selected:
+
+- Cloud runs ORION.
+- Android displays ORION.
+- ORION produces new production decisions.
+- ATLAS does not publish competing production signals for that user.
+
+When ATLAS is selected:
+
+- Cloud runs ATLAS.
+- Android displays ATLAS.
+- ATLAS produces new production decisions.
+- ORION does not publish competing production signals for that user.
+
+Each signal must preserve its originating engine identity and version.
+
+Do not mix strategy results, confidence scores, status histories or analysis outputs.
+
+Engine selection and switching must follow the existing approved Dual Engine Selection architecture.
+
+Do not delete historical signals or active positions when switching engines.
+
+---
+
+PHASE 22 — PERFORMANCE AND COST OPTIMIZATION
+
+The user requires a $0 / free-tier-first solution.
+
+Prefer existing infrastructure.
+
+Requirements:
+
+- Avoid unnecessary Gemini calls.
+- Avoid unnecessary AI Vision calls.
+- Cache reusable market analysis.
+- Use efficient data queries.
+- Avoid duplicate scanning.
+- Avoid excessive database writes.
+- Avoid unnecessary storage growth.
+- Avoid unnecessary Cloud function invocations.
+- Monitor Supabase quotas.
+- Monitor exchange rate limits.
+- Use historical archives efficiently.
+
+Do not introduce a paid dependency without explicit user approval.
+
+Do not claim that a free-tier service can handle unlimited production workloads.
+
+Report any real quota or reliability limitations.
+
+---
+
+PHASE 23 — BACKTESTING
+
+Before ORION can be considered production-ready, perform historical backtesting.
+
+Test:
+
+- LONG and SHORT signals.
+- Bullish markets.
+- Bearish markets.
+- Sideways markets.
+- High-volatility markets.
+- Low-volatility markets.
+- Early trend entries.
+- Late trend entries.
+- False breakouts.
+- Reversal conditions.
+- Different market regimes.
+- Different exchanges.
+- Different symbols.
+
+Measure:
+
+- Win rate.
+- Loss rate.
+- Net profitability after fees.
+- Profit factor.
+- Maximum drawdown.
+- Average reward-to-risk.
+- Expectancy.
+- Entry timing quality.
+- Late-entry frequency.
+- Stop-loss frequency.
+- Signal frequency.
+- Confidence calibration.
+
+Use realistic fees, slippage and funding assumptions where data is available.
+
+Never report gross profitability as net profitability.
+
+Do not fabricate backtesting results.
+
+---
+
+PHASE 24 — SHADOW MODE
+
+Run ORION in Shadow Mode before production activation.
+
+Requirements:
+
+1. Observe live market conditions.
+2. Generate independent ORION decisions.
+3. Record EARLY SETUP and MONITORING transitions.
+4. Record CONFIRMED, WAIT and REJECTED decisions.
+5. Track hypothetical entry, SL and TP outcomes.
+6. Compare decisions with actual subsequent market movements.
+7. Compare relevant results against ATLAS without mixing production decisions.
+8. Identify late entries.
+9. Identify false confirmations.
+10. Identify missed valid opportunities.
+11. Measure confidence calibration.
+
+Shadow Mode must not:
+
+- Place exchange orders.
+- Publish competing production signals.
+- Modify ATLAS decisions.
+- Modify existing active positions.
+
+Do not automatically promote ORION to production.
+
+---
+
+PHASE 25 — FINAL SAFETY AUDIT
+
+Before production release, audit:
+
+- Engine isolation.
+- Cloud/Android synchronization.
+- Signal correctness.
+- Market-data reliability.
+- Candle-close validation.
+- Entry timing.
+- Late-entry protection.
+- Risk Firewall.
+- SL/TP validity.
+- Fees and slippage.
+- Funding assumptions.
+- Duplicate prevention.
+- Database RLS.
+- Authentication.
+- API key protection.
+- Cloud worker concurrency.
+- Exchange-specific precision.
+- Historical data integrity.
+- Active position preservation.
+
+Verify all critical failures are handled safely.
+
+If a required safety test fails, ORION must not be promoted to production.
+
+---
+
+PHASE 26 — RELEASE APPROVAL
+
+ORION may be considered ready only after:
+
+1. Historical Backtesting is completed.
+2. Shadow Mode is completed.
+3. Cloud and Android parity is verified.
+4. Critical safety tests pass.
+5. Engine isolation is verified.
+6. No critical data-integrity issues remain.
+7. Known limitations are documented.
+8. The user receives the complete validation report.
+
+The user must explicitly approve production activation.
+
+Do not automatically switch users from ATLAS to ORION.
+
+The user's selected engine must remain under the user's control.
+
+---
+
+PHASE 27 — TESTING AND ACCEPTANCE CRITERIA
+
+Create tests for:
+
+- Market Regime Classification.
+- Trend Lifecycle Classification.
+- Adaptive MTF Analysis.
+- Chart Pattern Recognition.
+- SMC Analysis.
+- Elliott Wave Analysis.
+- Wyckoff Analysis.
+- Price Action Recognition.
+- Adaptive Weighted Confirmation.
+- Confidence Calculation.
+- Adaptive Threshold Selection.
+- Early Entry Detection.
+- Late Entry Prevention.
+- 15m Candle-Close Confirmation.
+- Signal Status Transitions.
+- Chart Annotation Accuracy.
+- AI Vision Validation.
+- Cloud Signal Authority.
+- Cloud/Android Parity.
+- Binance Data Integration.
+- Bybit Data Integration.
+- Risk Firewall.
+- Fee and Slippage Calculations.
+- Duplicate Signal Prevention.
+- Historical Intelligence.
+- Backtesting Integrity.
+- Shadow Mode Isolation.
+- ATLAS/ORION Separation.
+
+All tests must use real project implementations where appropriate.
+
+Do not replace failing tests with weaker tests just to obtain a passing result.
+
+Do not claim tests pass without executing them.
+
+---
+
+PHASE 28 — FINAL IMPLEMENTATION REPORT
+
+After implementation is explicitly approved and completed, provide:
+
+1. ORION architecture overview.
+2. Existing modules reused.
+3. New files created.
+4. Existing files modified.
+5. Cloud functions changed.
+6. Database migrations.
+7. Android integration.
+8. Binance integration status.
+9. Bybit integration status.
+10. AI Vision integration status.
+11. Signal confirmation results.
+12. Confidence calibration results.
+13. Backtesting results.
+14. Shadow Mode results.
+15. Safety audit results.
+16. Performance and cost assessment.
+17. Known limitations.
+18. Remaining tasks.
+
+Clearly separate:
+
+- Completed.
+- Tested.
+- Partially implemented.
+- Not implemented.
+- Requires user approval.
+
+Never report planned functionality as completed functionality.
+
+---
+
+FINAL NON-NEGOTIABLE REQUIREMENTS
+
+ORION must be an independent, context-aware, adaptive AI trading intelligence engine.
+
+It must prioritize:
+
+1. Reliable market understanding.
+2. Correct trend lifecycle identification.
+3. Early but sufficiently confirmed entries.
+4. Prevention of late trend entries.
+5. Accurate LONG and SHORT analysis.
+6. Contextual chart and SMC analysis.
+7. Adaptive weighted confirmation.
+8. Reliable Cloud-first decisions.
+9. Capital protection.
+10. Consistent Cloud and Android behaviour.
+
+Do not optimize merely for the number of signals.
+
+Do not force trades.
+
+Do not sacrifice safety for frequency.
+
+Do not modify ATLAS.
+
+Do not automatically enable live trading or order execution.
+
+Do not activate ORION in production without the user's explicit approval.
+
+FIRST ACTION: READ-ONLY AUDIT AND COMPLETE IMPLEMENTATION PLAN ONLY. THEN STOP AND WAIT FOR USER APPROVAL.

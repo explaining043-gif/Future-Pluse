@@ -44,11 +44,11 @@ enum class EngineActivationStatus {
 object EngineConstants {
     const val ATLAS_ENGINE_VERSION = "v4-adaptive-persistence"
     const val ATLAS_CONFIG_VERSION = "atlas-cfg-1.0.0"
-    const val ORION_ENGINE_VERSION = "orion-1.0.0"
-    const val ORION_CONFIG_VERSION = "orion-cfg-1.0.0"
+    const val ORION_ENGINE_VERSION = "orion-1.2.0"
+    const val ORION_CONFIG_VERSION = "orion-cfg-1.2.0"
 
     val COMPATIBLE_ATLAS_VERSIONS = setOf("v4-adaptive-persistence", "v2-parity", "atlas-v4.0")
-    val COMPATIBLE_ORION_VERSIONS = setOf("orion-1.0.0")
+    val COMPATIBLE_ORION_VERSIONS = setOf("orion-1.0.0", "orion-1.2.0")
 
     fun defaultEngineVersion(engineId: EngineId): String =
         if (engineId == EngineId.ORION) ORION_ENGINE_VERSION else ATLAS_ENGINE_VERSION

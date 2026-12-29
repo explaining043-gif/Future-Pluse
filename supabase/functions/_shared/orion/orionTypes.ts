@@ -6,8 +6,8 @@
 import type { Candle } from "../indicators.ts";
 
 export const ORION_ENGINE_ID = "ORION" as const;
-export const ORION_ENGINE_VERSION = "orion-1.0.0" as const;
-export const ORION_CONFIG_VERSION = "orion-cfg-1.0.0" as const;
+export const ORION_ENGINE_VERSION = "orion-1.2.0" as const;
+export const ORION_CONFIG_VERSION = "orion-cfg-1.2.0" as const;
 
 export type OrionExchange = "BINANCE" | "BYBIT";
 export type OrionTimeframe = "1D" | "4H" | "1H" | "15m";
@@ -49,11 +49,14 @@ export type OrionMarketRegime =
     | "TREND_EXHAUSTION";
 
 export type OrionTrendLifecycleStage =
+    | "TREND_FORMATION"
     | "EARLY_TREND"
     | "DEVELOPING_TREND"
     | "MATURE_TREND"
-    | "EXHAUSTING_TREND"
-    | "REVERSAL_TRANSITION";
+    | "TREND_EXHAUSTION"
+    | "REVERSAL_TRANSITION"
+    | "CONFIRMED_REVERSAL"
+    | "EXHAUSTING_TREND"; // legacy alias kept in union for backwards-compatible deserialization
 
 export type OrionStrategyMode =
     | "TREND_CONTINUATION"
@@ -71,6 +74,26 @@ export type OrionEntryTimingState =
     | "MISSED_WINDOW"
     | "UNCONFIRMED";
 
+export type OrionRejectionCode =
+    | "LOW_TRADING_VOLUME"
+    | "INSUFFICIENT_LIQUIDITY"
+    | "EXCESSIVE_SPREAD"
+    | "ABNORMAL_VOLUME"
+    | "TREND_TOO_MATURE"
+    | "TREND_EXHAUSTION"
+    | "REVERSAL_RISK_HIGH"
+    | "OPPOSITE_STRUCTURE_CONFIRMED"
+    | "ENTRY_TOO_EXTENDED"
+    | "PULLBACK_REQUIRED"
+    | "INSUFFICIENT_REMAINING_MOVE"
+    | "INVALID_STOP_LOSS"
+    | "INSUFFICIENT_NET_RR"
+    | "MARKET_DATA_UNRELIABLE"
+    | "MTF_CONFLICT"
+    | "UNCLOSED_CANDLE"
+    | "GEMINI_VETO"
+    | "DATA_PENDING";
+
 export type OrionAiVisionStatus =
     | "NOT_NEEDED"
     | "CACHED"
@@ -78,6 +101,82 @@ export type OrionAiVisionStatus =
     | "UNCERTAIN"
     | "CONFLICT"
     | "SKIPPED_BUDGET";
+
+export interface OrionOrderBookSnapshot {
+    exchange: OrionExchange;
+    symbol: string;
+    bidDepthUsd: number;
+    askDepthUsd: number;
+    totalTopDepthUsd: number;
+    spreadBps: number | null;
+    bidAskImbalance: number; // -1..+1
+    liquidityConcentrationTop3Pct: number;
+    depthQuality: "DEEP" | "ADEQUATE" | "THIN" | "UNAVAILABLE";
+    spoofingRiskNote: string;
+}
+
+export interface OrionLiquidityVolumeReport {
+    exchange: OrionExchange;
+    symbol: string;
+    relativeVolume20: number;
+    volumeAccelerationRatio: number;
+    volumeState: "EXPANSION" | "CONTRACTION" | "NORMAL" | "ABNORMAL_SPIKE";
+    isAbnormalSpike: boolean;
+    buyingPressurePct: number;
+    sellingPressurePct: number;
+    aggressiveDeltaRatio: number; // -1..+1
+    volumeDivergence: "BULLISH" | "BEARISH" | "NONE";
+    volumeSupports:
+        | "BULLISH_CONTINUATION"
+        | "BEARISH_CONTINUATION"
+        | "ACCUMULATION"
+        | "DISTRIBUTION"
+        | "EXHAUSTION"
+        | "POTENTIAL_REVERSAL"
+        | "NEUTRAL";
+    liquidityScore: number; // 0..100
+    volumeScore: number; // 0..100
+    orderBook: OrionOrderBookSnapshot;
+    summary: string;
+}
+
+export interface OrionOiFundingReport {
+    exchange: OrionExchange;
+    symbol: string;
+    openInterestUsd: number | null;
+    oiChangePct: number | null;
+    priceChangePct: number;
+    fundingRate8h: number;
+    oiPriceRegime:
+        | "PRICE_UP_OI_UP"
+        | "PRICE_UP_OI_DOWN"
+        | "PRICE_DOWN_OI_UP"
+        | "PRICE_DOWN_OI_DOWN"
+        | "FLAT_OR_UNAVAILABLE";
+    crowdingState: "LONG_CROWDED_FLUSH_RISK" | "SHORT_CROWDED_SQUEEZE_RISK" | "BALANCED";
+    participationNote: string;
+    supportingForLong: boolean;
+    supportingForShort: boolean;
+    score: number; // 0..100
+}
+
+export interface OrionMarketOpportunityScore {
+    totalScore: number; // 0..100
+    vetoedByCriticalSafety: boolean;
+    vetoReasons: OrionRejectionCode[];
+    dimensions: {
+        liquidityQuality: number;
+        trendLifecycle: number;
+        trendStrength: number;
+        entryLocation: number;
+        remainingMoveOpportunity: number;
+        reversalSafety: number; // 100 = lowest opposing reversal risk
+        volumeStrength: number;
+        mtfAlignment: number;
+        netRiskRewardQuality: number;
+    };
+    explanation: string;
+}
 
 export interface OrionExchangeMarketSpec {
     exchange: OrionExchange;
@@ -90,6 +189,13 @@ export interface OrionExchangeMarketSpec {
     makerFeePct: number;
     takerFeePct: number;
     defaultSlippagePct: number;
+    quoteVolume24h?: number | null;
+    spreadBps?: number | null;
+    openInterestUsd?: number | null;
+    orderBookDepthUsd?: number | null;
+    relativeVolume?: number | null;
+    liquidityRank?: number | null;
+    liquidityScore?: number | null;
 }
 
 export interface OrionNormalizedCandleSet {
@@ -113,6 +219,8 @@ export interface OrionMtfBundle {
     frames: Record<OrionTimeframe, OrionNormalizedCandleSet>;
     currentPrice: number;
     dataTimestampMs: number;
+    orderBook?: OrionOrderBookSnapshot | null;
+    openInterestHistoryUsd?: number[] | null;
 }
 
 export interface OrionRegimeAssessment {
@@ -126,13 +234,34 @@ export interface OrionRegimeAssessment {
     summary: string;
 }
 
+export interface OrionExhaustionSignals {
+    longExhaustionScore: number; // 0..100 (risk that an uptrend is exhausted)
+    shortExhaustionScore: number; // 0..100 (risk that a downtrend is exhausted)
+    activeDirectionExhaustionScore: number; // 0..100 for current trend bias
+    rsiDivergence: "BULLISH" | "BEARISH" | "NONE";
+    macdHistDivergence: "BULLISH" | "BEARISH" | "NONE";
+    momentumDecelerating: boolean;
+    volumeClimaxExhaustion: boolean;
+    volumeContractingOnExtreme: boolean;
+    failedExtremeAttempt: "FAILED_BREAKOUT" | "FAILED_BREAKDOWN" | "NONE";
+    liquiditySweepAgainstTrend: boolean;
+    repeatedSrRejections: number;
+    pressureDeltaBias: "BUYING_ABSORPTION" | "SELLING_ABSORPTION" | "BALANCED";
+    oiCrowdingSignal: "LONG_FLUSH_RISK" | "SHORT_SQUEEZE_RISK" | "NEUTRAL";
+    triggerReasons: string[];
+}
+
 export interface OrionLifecycleAssessment {
     stage: OrionTrendLifecycleStage;
     extensionAtr: number;
+    extensionFromVwapAtr: number;
     moveConsumedPct: number;
+    impulseDisplacementAtr: number;
+    swingLegsCount: number;
     momentumSlope: number;
     hasExhaustionDivergence: boolean;
     hasStructuralShift: boolean;
+    exhaustion: OrionExhaustionSignals;
     reversalRisk: OrionReversalRiskLevel;
     blocksContinuation: boolean;
     summary: string;
@@ -303,6 +432,51 @@ export interface OrionChartAnnotation {
     direction: OrionDirection;
 }
 
+export interface OrionEntryLocationAssessment {
+    state: OrionEntryTimingState;
+    score: number; // 0..100
+    blocksConfirmed: boolean;
+    requiresPullback: boolean;
+    reason: string;
+    rejectionCodes: OrionRejectionCode[];
+    vwapPrice: number;
+    distanceFromVwapAtr: number;
+    distanceFromEma20Atr: number;
+    fibRetracementRatio: number | null;
+    inGoldenPullbackZone: boolean;
+    atLiquidityOrZone: boolean;
+    opposingBarrierPrice: number | null;
+    remainingMovePct: number | null;
+    remainingMoveAtr: number | null;
+    remainingMoveScore: number; // 0..100
+}
+
+export interface OrionProbabilityBreakdown {
+    continuationProbability: number; // 0..100
+    exhaustionProbability: number; // 0..100
+    reversalProbability: number; // 0..100
+    entryQualityScore: number; // 0..100
+    remainingMoveScore: number; // 0..100
+}
+
+export interface OrionCandidateDiagnostic {
+    exchange: OrionExchange;
+    symbol: string;
+    liquidityRank: number | null;
+    quoteVolume24h: number | null;
+    spreadBps: number | null;
+    trendDirection: OrionDirection;
+    lifecycleStage: OrionTrendLifecycleStage;
+    exhaustionScore: number;
+    reversalRiskLevel: OrionReversalRiskLevel;
+    entryQualityScore: number;
+    remainingMoveAtr: number | null;
+    netRiskReward: number | null;
+    passedAllGates: boolean;
+    rejectionCodes: OrionRejectionCode[];
+    summary: string;
+}
+
 export interface OrionRiskPlan {
     passed: boolean;
     entryPrice: number;
@@ -311,11 +485,16 @@ export interface OrionRiskPlan {
     grossRiskReward: number;
     netRiskReward: number;
     slDistancePct: number;
+    slAtrMultiple: number;
+    slIntegrityValid: boolean;
     estimatedRoundTripCostPct: number;
     fundingAdjustmentPct: number;
     maxLeveragePermitted: number;
     atrValue: number;
     swingInvalidationPrice: number | null;
+    opposingBarrierPrice: number | null;
+    roomToBarrierR: number | null;
+    rejectionCodes: OrionRejectionCode[];
     rejectionReasons: string[];
 }
 
@@ -326,6 +505,7 @@ export interface OrionAiVisionDecision {
     reason: string;
     confidenceAdjustment: number;
     rawConflictDetected: boolean;
+    geminiDecision?: "LONG" | "SHORT" | "WAIT" | "REJECT" | null;
 }
 
 export interface OrionDecisionRecord {
@@ -355,6 +535,12 @@ export interface OrionDecisionRecord {
         conflictingCount: number;
         antiDoubleCountApplied: boolean;
         headlineSummary: string[];
+        probabilities?: OrionProbabilityBreakdown;
+        exhaustion?: OrionExhaustionSignals;
+        liquidityVolume?: OrionLiquidityVolumeReport;
+        oiFunding?: OrionOiFundingReport;
+        opportunityScore?: OrionMarketOpportunityScore;
+        diagnostic?: OrionCandidateDiagnostic;
     };
     mtf_matrix: Record<OrionTimeframe, {
         role: string;
@@ -397,6 +583,42 @@ export interface OrionShadowEvaluation {
     was_false_confirmation: boolean;
 }
 
+export interface OrionBacktestSliceStats {
+    trades: number;
+    wins: number;
+    losses: number;
+    winRatePct: number;
+    slHitRatePct: number;
+    tp1HitRatePct: number;
+    tp2HitRatePct: number;
+    tp3HitRatePct: number;
+    netProfitPctAfterCosts: number;
+    profitFactor: number;
+    maxDrawdownPct: number;
+    expectancyR: number;
+    avgMaePct: number;
+    avgMfePct: number;
+    lateEntryCount: number;
+    lateEntryFreqPct: number;
+}
+
+export interface OrionPerformanceDiagnosticsReport {
+    totalDecisionsEvaluated: number;
+    confirmedSignalsCount: number;
+    rejectedSignalsCount: number;
+    waitSignalsCount: number;
+    byRegime: Record<string, { trades: number; wins: number; slHits: number; avgNetPnlPct: number }>;
+    byEntryTiming: Record<string, { trades: number; wins: number; slHits: number; avgNetPnlPct: number }>;
+    longVsShort: {
+        long: { trades: number; winRatePct: number; slHitRatePct: number };
+        short: { trades: number; winRatePct: number; slHitRatePct: number };
+    };
+    slAssociatedExhaustionAvg: number;
+    winAssociatedExhaustionAvg: number;
+    underperformingCoins: Array<{ exchange: OrionExchange; symbol: string; trades: number; slHits: number; netPnlPct: number }>;
+    topRejectionReasons: Array<{ code: string; count: number }>;
+}
+
 export interface OrionBacktestMetrics {
     exchange: OrionExchange;
     symbol: string;
@@ -425,4 +647,41 @@ export interface OrionBacktestMetrics {
         winRatePct: number;
     }>;
     lookaheadFreeVerified: boolean;
+    avgMaePct?: number;
+    avgMfePct?: number;
+    slHitRatePct?: number;
+    tp1HitRatePct?: number;
+    tp2HitRatePct?: number;
+    tp3HitRatePct?: number;
+    lateEntryFreqPct?: number;
+    exhaustionRejectionsCount?: number;
+    exhaustionRejectionAccuracyPct?: number;
+    reversalSignalsCount?: number;
+    reversalAccuracyPct?: number;
+    missedOpportunityRatePct?: number;
+    pullbackEntryPerformance?: OrionBacktestSliceStats;
+    performanceByRegime?: Record<string, OrionBacktestSliceStats>;
+    directionBreakdown?: {
+        long: OrionBacktestSliceStats;
+        short: OrionBacktestSliceStats;
+    };
+    splitMetrics?: {
+        train: OrionBacktestSliceStats;
+        validation: OrionBacktestSliceStats;
+        test: OrionBacktestSliceStats;
+    };
+    baselineComparison?: {
+        baselineTrades: number;
+        baselineWinRatePct: number;
+        baselineSlHitRatePct: number;
+        baselineNetProfitPct: number;
+        baselineProfitFactor: number;
+        baselineMaxDrawdownPct: number;
+        baselineLateEntryCount: number;
+        baselineLateEntryFreqPct: number;
+        winRateDeltaPct: number;
+        slHitRateReductionPct: number;
+        lateEntryReductionPct: number;
+        netProfitDeltaPct: number;
+    };
 }

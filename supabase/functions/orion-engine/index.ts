@@ -11,13 +11,19 @@ import {
     evaluateOrionDecision,
     evaluateOrionShadowOutcome,
     fetchOrionMtfBundle,
-    runOrionHistoricalBacktest
+    runOrionHistoricalBacktest,
+    summarizeOrionPerformanceDiagnostics
 } from "../_shared/orion/orionTradingEngine.ts";
 import {
     generateOrionAiBriefing,
     resolveOrionGeminiConfig,
     runOrionGeminiValidation
 } from "../_shared/orion/orionGeminiAnalyst.ts";
+import {
+    aggregateOrionExchangeUniverses,
+    fetchBinanceInstitutionalUniverse,
+    fetchBybitInstitutionalUniverse
+} from "../_shared/orion/orionMarketUniverse.ts";
 import {
     ATLAS_CONFIG_VERSION,
     ATLAS_ENGINE_VERSION,
@@ -144,6 +150,10 @@ Deno.serve(async (req) => {
                 };
 
             const geminiCfg = resolveOrionGeminiConfig();
+            const performanceDiagnostics = summarizeOrionPerformanceDiagnostics(
+                decisionsRes.data ?? [],
+                shadowRes.data ?? []
+            );
             return jsonResponse({
                 engine_id: ORION_ENGINE_ID,
                 engine_version: ORION_ENGINE_VERSION,
@@ -154,6 +164,7 @@ Deno.serve(async (req) => {
                 decisions: decisionsRes.data ?? [],
                 shadow_evaluations: shadowRes.data ?? [],
                 backtest_runs: backtestsRes.data ?? [],
+                performance_diagnostics: performanceDiagnostics,
                 atlas_isolation_note: "ATLAS remains untouched and default. ORION operates in Shadow Mode until explicit user approval."
             }, 200);
         }
@@ -319,7 +330,8 @@ Deno.serve(async (req) => {
                 ? {
                     visual_status: cachedVision.visual_status as "VERIFIED" | "UNCERTAIN" | "CONFLICT",
                     confidence_adjustment: Number(cachedVision.confidence_adjustment ?? 0),
-                    raw_conflict_detected: Boolean(cachedVision.raw_conflict_detected)
+                    raw_conflict_detected: Boolean(cachedVision.raw_conflict_detected),
+                    gemini_decision: null as "LONG" | "SHORT" | "WAIT" | "REJECT" | null
                 }
                 : null;
 
@@ -332,8 +344,13 @@ Deno.serve(async (req) => {
                 aiVisionBudgetRemaining: geminiCfg.configured && !validCached
             });
 
-            // Selective server-side Gemini check only when raw structure warrants validation & uncached
-            if (geminiCfg.configured && !validCached && decision.status !== "DATA_PENDING" && decision.direction !== "NEUTRAL") {
+            // Selective server-side Gemini check ONLY for non-rejected/non-data-pending setups
+            const passedPreFilter =
+                decision.status !== "DATA_PENDING" &&
+                decision.status !== "REJECTED" &&
+                decision.direction !== "NEUTRAL";
+
+            if (geminiCfg.configured && !validCached && passedPreFilter) {
                 const gemObs = await runOrionGeminiValidation({ decision });
                 if (gemObs.invoked && !gemObs.skippedReason) {
                     const expiresAt = new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString();
@@ -359,7 +376,8 @@ Deno.serve(async (req) => {
                         cachedVisionResult: {
                             visual_status: gemObs.visual_status,
                             confidence_adjustment: gemObs.confidence_adjustment,
-                            raw_conflict_detected: gemObs.raw_conflict_detected
+                            raw_conflict_detected: gemObs.raw_conflict_detected,
+                            gemini_decision: gemObs.gemini_decision
                         },
                         aiVisionBudgetRemaining: false
                     });
@@ -421,6 +439,34 @@ Deno.serve(async (req) => {
                         confidence_score: decision.confidence_score,
                         candle_timestamp: decision.candle_timestamp
                     }, { onConflict: "signal_id,new_status,candle_timestamp", ignoreDuplicates: true });
+
+                const diag = decision.evidence_breakdown.diagnostic;
+                if (diag) {
+                    try {
+                        await admin.from("orion_candidate_diagnostics").upsert({
+                            signal_id: decision.signal_id,
+                            exchange: diag.exchange,
+                            symbol: diag.symbol,
+                            liquidity_rank: diag.liquidityRank,
+                            quote_volume_24h: diag.quoteVolume24h,
+                            spread_bps: diag.spreadBps,
+                            trend_direction: diag.trendDirection,
+                            lifecycle_stage: diag.lifecycleStage,
+                            exhaustion_score: diag.exhaustionScore,
+                            reversal_risk_level: diag.reversalRiskLevel,
+                            entry_quality_score: diag.entryQualityScore,
+                            remaining_move_atr: diag.remainingMoveAtr,
+                            net_risk_reward: diag.netRiskReward,
+                            passed_all_gates: diag.passedAllGates,
+                            rejection_codes: diag.rejectionCodes,
+                            diagnostic_summary: diag.summary,
+                            candle_timestamp: decision.candle_timestamp,
+                            created_at: decision.decision_timestamp
+                        }, { onConflict: "signal_id", ignoreDuplicates: false });
+                    } catch {
+                        // Graceful if diagnostics table migration has not been applied remotely yet
+                    }
+                }
 
                 if (decision.is_shadow_mode && decision.status === "CONFIRMED") {
                     const shadowEval = evaluateOrionShadowOutcome(
@@ -530,7 +576,10 @@ Deno.serve(async (req) => {
             const metrics = runOrionHistoricalBacktest({
                 exchange,
                 symbol,
-                candles15m: bundle.frames["15m"].candles
+                candles15m: bundle.frames["15m"].candles,
+                candles1h: bundle.frames["1H"].candles,
+                candles4h: bundle.frames["4H"].candles,
+                candles1d: bundle.frames["1D"].candles
             });
 
             if (metrics.startCandleTs > 0) {
@@ -558,7 +607,24 @@ Deno.serve(async (req) => {
                         stopLossCount: metrics.stopLossCount,
                         signalCount: metrics.signalCount,
                         calibrationBuckets: metrics.calibrationBuckets,
-                        lookaheadFreeVerified: metrics.lookaheadFreeVerified
+                        lookaheadFreeVerified: metrics.lookaheadFreeVerified,
+                        avgMaePct: metrics.avgMaePct,
+                        avgMfePct: metrics.avgMfePct,
+                        slHitRatePct: metrics.slHitRatePct,
+                        tp1HitRatePct: metrics.tp1HitRatePct,
+                        tp2HitRatePct: metrics.tp2HitRatePct,
+                        tp3HitRatePct: metrics.tp3HitRatePct,
+                        lateEntryFreqPct: metrics.lateEntryFreqPct,
+                        exhaustionRejectionsCount: metrics.exhaustionRejectionsCount,
+                        exhaustionRejectionAccuracyPct: metrics.exhaustionRejectionAccuracyPct,
+                        reversalSignalsCount: metrics.reversalSignalsCount,
+                        reversalAccuracyPct: metrics.reversalAccuracyPct,
+                        missedOpportunityRatePct: metrics.missedOpportunityRatePct,
+                        pullbackEntryPerformance: metrics.pullbackEntryPerformance,
+                        performanceByRegime: metrics.performanceByRegime,
+                        directionBreakdown: metrics.directionBreakdown,
+                        splitMetrics: metrics.splitMetrics,
+                        baselineComparison: metrics.baselineComparison
                     }
                 });
             }
@@ -566,20 +632,67 @@ Deno.serve(async (req) => {
             return jsonResponse({ metrics }, 200);
         }
 
-        // 4. Isolated Shadow Scan batch (service_role only — zero ATLAS mutation)
+        // 3b. Exchange-isolated Top 30-50 Liquidity Universe inspection
+        if (action === "universe") {
+            const topN = typeof body.top_n === "number" ? Math.max(5, Math.min(50, Math.round(body.top_n))) : 30;
+            const exchangeParam = String(body.exchange ?? "BOTH").toUpperCase();
+            if (exchangeParam === "BINANCE") {
+                const binance = await fetchBinanceInstitutionalUniverse({ topN });
+                return jsonResponse({ exchange: "BINANCE", universe: binance }, 200);
+            }
+            if (exchangeParam === "BYBIT") {
+                const bybit = await fetchBybitInstitutionalUniverse({ topN });
+                return jsonResponse({ exchange: "BYBIT", universe: bybit }, 200);
+            }
+            const [binance, bybit] = await Promise.all([
+                fetchBinanceInstitutionalUniverse({ topN }),
+                fetchBybitInstitutionalUniverse({ topN })
+            ]);
+            return jsonResponse(aggregateOrionExchangeUniverses(binance, bybit), 200);
+        }
+
+        // 4. Isolated Shadow Scan batch (service_role only — selects Top 30-50 Liquid pairs per exchange or combined; zero ATLAS mutation)
         if (action === "shadow_scan") {
             if (!isServiceCall) {
                 return jsonResponse({ error: "Forbidden: shadow_scan requires service_role" }, 403);
             }
             const exchangeRaw = String(body.exchange ?? "BINANCE").toUpperCase();
-            const exchange: OrionExchange = exchangeRaw === "BYBIT" ? "BYBIT" : "BINANCE";
-            const symbols = Array.isArray(body.symbols)
-                ? body.symbols.map((s) => String(s).trim().toUpperCase()).filter((s) => /^[A-Z0-9]{4,24}$/.test(s) && s.endsWith("USDT")).slice(0, 8)
-                : ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
+            const customSymbols: string[] = Array.isArray(body.symbols)
+                ? body.symbols.map((s) => String(s).trim().toUpperCase()).filter((s) => /^[A-Z0-9]{4,24}$/.test(s) && s.endsWith("USDT")).slice(0, 15)
+                : [];
+
+            const scanTargets: Array<{ exchange: OrionExchange; symbol: string }> = [];
+            if (customSymbols.length > 0) {
+                const ex: OrionExchange = exchangeRaw === "BYBIT" ? "BYBIT" : "BINANCE";
+                for (const sym of customSymbols) scanTargets.push({ exchange: ex, symbol: sym });
+            } else if (exchangeRaw === "BOTH") {
+                const [binU, bybU] = await Promise.all([
+                    fetchBinanceInstitutionalUniverse({ topN: 30 }),
+                    fetchBybitInstitutionalUniverse({ topN: 30 })
+                ]);
+                const agg = aggregateOrionExchangeUniverses(binU, bybU);
+                for (const item of agg.combinedDailyUniverse.slice(0, 12)) {
+                    scanTargets.push({ exchange: item.primaryExchange, symbol: item.symbol });
+                }
+            } else {
+                const ex: OrionExchange = exchangeRaw === "BYBIT" ? "BYBIT" : "BINANCE";
+                const univ = ex === "BINANCE"
+                    ? await fetchBinanceInstitutionalUniverse({ topN: 30 })
+                    : await fetchBybitInstitutionalUniverse({ topN: 30 });
+                for (const c of univ.candidates.slice(0, 10)) {
+                    scanTargets.push({ exchange: ex, symbol: c.symbol });
+                }
+            }
+
+            if (scanTargets.length === 0) {
+                const ex: OrionExchange = exchangeRaw === "BYBIT" ? "BYBIT" : "BINANCE";
+                for (const sym of ["BTCUSDT", "ETHUSDT", "SOLUSDT"]) scanTargets.push({ exchange: ex, symbol: sym });
+            }
 
             const results = [];
-            for (const sym of symbols) {
-                const bundle = await fetchOrionMtfBundle(exchange, sym);
+            for (const target of scanTargets) {
+                const bundle = await fetchOrionMtfBundle(target.exchange, target.symbol);
+                const sym = target.symbol;
                 const decision = evaluateOrionDecision({
                     bundle,
                     userId: null,
@@ -622,9 +735,47 @@ Deno.serve(async (req) => {
                     decision_timestamp: decision.decision_timestamp,
                     idempotency_key: decision.idempotency_key
                 }, { onConflict: "idempotency_key", ignoreDuplicates: false });
-                results.push({ symbol: sym, status: decision.status, direction: decision.direction, confidence: decision.confidence_score });
+
+                const diag = decision.evidence_breakdown.diagnostic;
+                if (diag) {
+                    try {
+                        await admin.from("orion_candidate_diagnostics").upsert({
+                            signal_id: decision.signal_id,
+                            exchange: diag.exchange,
+                            symbol: diag.symbol,
+                            liquidity_rank: diag.liquidityRank,
+                            quote_volume_24h: diag.quoteVolume24h,
+                            spread_bps: diag.spreadBps,
+                            trend_direction: diag.trendDirection,
+                            lifecycle_stage: diag.lifecycleStage,
+                            exhaustion_score: diag.exhaustionScore,
+                            reversal_risk_level: diag.reversalRiskLevel,
+                            entry_quality_score: diag.entryQualityScore,
+                            remaining_move_atr: diag.remainingMoveAtr,
+                            net_risk_reward: diag.netRiskReward,
+                            passed_all_gates: diag.passedAllGates,
+                            rejection_codes: diag.rejectionCodes,
+                            diagnostic_summary: diag.summary,
+                            candle_timestamp: decision.candle_timestamp,
+                            created_at: decision.decision_timestamp
+                        }, { onConflict: "signal_id", ignoreDuplicates: false });
+                    } catch {
+                        // Graceful if diagnostics table migration has not been applied remotely yet
+                    }
+                }
+
+                results.push({
+                    exchange: target.exchange,
+                    symbol: sym,
+                    status: decision.status,
+                    direction: decision.direction,
+                    confidence: decision.confidence_score,
+                    opportunityScore: decision.evidence_breakdown.opportunityScore?.totalScore ?? null,
+                    lifecycle: decision.trend_lifecycle,
+                    rejectionCodes: diag?.rejectionCodes ?? []
+                });
             }
-            return jsonResponse({ mode: "SHADOW_ONLY", exchange, scanned: results }, 200);
+            return jsonResponse({ mode: "SHADOW_ONLY", exchange: exchangeRaw, scanned: results }, 200);
         }
 
         return jsonResponse({ error: `Unknown action: ${action}` }, 400);

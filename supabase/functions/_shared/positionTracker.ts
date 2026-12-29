@@ -61,6 +61,21 @@ export interface TrackedPositionRecord {
     breakEvenActivated: boolean;
     netBreakEvenPrice: number | null;
     trailingStopPrice: number | null;
+    peakFavorablePrice?: number | null;
+    smartPlanVersion?: number;
+    lastSmartUpdateAtMs?: number | null;
+    smartSlOrderId?: string | null;
+    smartTpOrderId?: string | null;
+    lifecycleStage?:
+        | "STAGE_A_INITIAL"
+        | "STAGE_B_EARLY_MOVEMENT"
+        | "STAGE_C_TP1_REACHED"
+        | "STAGE_D_STRONG_CONTINUATION"
+        | "STAGE_E_EXHAUSTION_WARNING"
+        | "STAGE_F_REVERSAL_DETECTED"
+        | "STAGE_G_COMPLETE";
+    smartTpSource?: string | null;
+    smartSlSource?: string | null;
     exchangeUpdatedAtMs: number;
     lastReconciledAtMs: number;
     openedAtMs: number;
@@ -218,6 +233,14 @@ export function reconcileExchangePositions(params: {
                 breakEvenActivated: false,
                 netBreakEvenPrice: null,
                 trailingStopPrice: null,
+                peakFavorablePrice: live.markPrice > 0 ? live.markPrice : live.entryPrice,
+                smartPlanVersion: 0,
+                lastSmartUpdateAtMs: null,
+                smartSlOrderId: null,
+                smartTpOrderId: null,
+                lifecycleStage: "STAGE_A_INITIAL",
+                smartTpSource: null,
+                smartSlSource: null,
                 exchangeUpdatedAtMs: live.exchangeUpdatedAtMs || params.nowMs,
                 lastReconciledAtMs: params.nowMs,
                 openedAtMs,
@@ -243,6 +266,7 @@ export function reconcileExchangePositions(params: {
         // Reconcile manual or exchange-side size changes (confirmed reduction or top-up)
         const qtyDelta = live.quantity - existing.confirmedRemainingQty;
         const reductionTol = Math.max(existing.confirmedRemainingQty * 0.005, 1e-8);
+        let manualProfitableTp1Detected = false;
         if (qtyDelta < -reductionTol) {
             manualReductionDetectedCount++;
             const reducedQty = Math.abs(qtyDelta);
@@ -250,6 +274,13 @@ export function reconcileExchangePositions(params: {
                 ? existing.originalAuthorizedQty
                 : existing.confirmedRemainingQty;
             const closedPct = normalizeClosedPercent(reducedQty, baseQty);
+            const isShort = live.side === "SHORT";
+            const profitableMark = live.entryPrice > 0 && live.markPrice > 0 && (
+                isShort ? live.markPrice < live.entryPrice * 0.997 : live.markPrice > live.entryPrice * 1.003
+            );
+            if (closedPct !== null && closedPct >= 15 && closedPct < 99.5 && profitableMark && !existing.tp1Completed) {
+                manualProfitableTp1Detected = true;
+            }
             if (closedPct !== null && closedPct < 99.5) {
                 const copy = buildAutoPositionNotificationCopy({
                     eventType: "PARTIAL_CLOSE_COMPLETED",
@@ -269,13 +300,28 @@ export function reconcileExchangePositions(params: {
                     title: copy.title,
                     body: copy.body,
                     occurredAtMs: params.nowMs,
-                    payload: { closedPct, exchange: live.exchange, side: live.side }
+                    payload: {
+                        closedPct,
+                        exchange: live.exchange,
+                        symbol: live.symbol,
+                        side: live.side,
+                        executedQty: reducedQty,
+                        remainingQty: live.quantity,
+                        avgFillPrice: live.markPrice
+                    }
                 });
             }
         }
         const nextOriginal = live.quantity > existing.originalAuthorizedQty
             ? live.quantity
             : existing.originalAuthorizedQty;
+        const prevPeak = existing.peakFavorablePrice && existing.peakFavorablePrice > 0
+            ? existing.peakFavorablePrice
+            : live.entryPrice;
+        const markRef = live.markPrice > 0 ? live.markPrice : live.entryPrice;
+        const nextPeak = live.side === "SHORT"
+            ? Math.min(prevPeak, markRef, live.entryPrice > 0 ? live.entryPrice : markRef)
+            : Math.max(prevPeak, markRef, live.entryPrice > 0 ? live.entryPrice : markRef);
 
         updatedRecords.push({
             ...existing,
@@ -290,6 +336,15 @@ export function reconcileExchangePositions(params: {
             exchangeStopLoss: live.stopLoss,
             exchangeTakeProfit: live.takeProfit,
             liquidationPrice: live.liquidationPrice,
+            tp1Completed: existing.tp1Completed || manualProfitableTp1Detected,
+            peakFavorablePrice: nextPeak,
+            smartPlanVersion: existing.smartPlanVersion ?? 0,
+            lastSmartUpdateAtMs: existing.lastSmartUpdateAtMs ?? null,
+            smartSlOrderId: existing.smartSlOrderId ?? null,
+            smartTpOrderId: existing.smartTpOrderId ?? null,
+            lifecycleStage: existing.lifecycleStage ?? "STAGE_A_INITIAL",
+            smartTpSource: existing.smartTpSource ?? null,
+            smartSlSource: existing.smartSlSource ?? null,
             exchangeUpdatedAtMs: Math.max(existing.exchangeUpdatedAtMs, live.exchangeUpdatedAtMs || 0),
             lastReconciledAtMs: params.nowMs
         });
@@ -317,6 +372,7 @@ export function reconcileExchangePositions(params: {
         updatedRecords.push({
             ...existing,
             lifecycleStatus: "CLOSED",
+            lifecycleStage: "STAGE_G_COMPLETE",
             syncStatus: "VERIFIED",
             autoManageEnabled: false,
             confirmedRemainingQty: 0,
@@ -335,7 +391,14 @@ export function reconcileExchangePositions(params: {
             title: copy.title,
             body: copy.body,
             occurredAtMs: params.nowMs,
-            payload: { exchange: existing.exchange, side: existing.side, stopLossConfirmed: isStopLossHit }
+            payload: {
+                exchange: existing.exchange,
+                symbol: existing.symbol,
+                side: existing.side,
+                remainingQty: 0,
+                avgFillPrice: existing.markPrice,
+                stopLossConfirmed: isStopLossHit
+            }
         });
     }
 

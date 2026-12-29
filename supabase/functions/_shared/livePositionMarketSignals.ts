@@ -39,6 +39,7 @@ export interface LivePositionSignalsBundle {
     signals: PositionMarketSignals;
     trendBias: "BULLISH" | "BEARISH" | "RANGE";
     dataSource: "BYBIT_PUBLIC" | "BINANCE_PUBLIC" | "FALLBACK_LOCAL";
+    isDataReliable: boolean;
     adx14: number;
     atrPct: number;
     swingHigh15m: number | null;
@@ -47,6 +48,27 @@ export interface LivePositionSignalsBundle {
     fourHourBias: string;
     oneHourBias: string;
     fifteenMinBias: string;
+    fibonacciLevels: {
+        ret382: number;
+        ret618: number;
+        ext1272: number;
+        ext1618: number;
+        ext2618: number;
+    };
+    supportResistance: {
+        nearestSupport: number | null;
+        nearestResistance: number | null;
+    };
+    volumeIntelligence: {
+        rvol: number;
+        buyingPressurePct: number;
+        isClimax: boolean;
+        isDecelerating: boolean;
+    };
+    momentumSlope: number;
+    remainingMoveScore: number;
+    exhaustionProbabilityPct: number;
+    volatilityExpanding: boolean;
 }
 
 const BYBIT_INTERVAL_MAP: Record<string, string> = {
@@ -125,8 +147,9 @@ async function fetchLiveFundingRatePct(
                 if (Number.isFinite(fr)) return Math.abs(fr * 100);
             }
         } catch {
-            // Fall through to Binance / default
+            // Strictly stay isolated to BYBIT; return safe conservative default on transient failure
         }
+        return 0.01;
     }
     try {
         const resp = await fetchFn(
@@ -139,7 +162,7 @@ async function fetchLiveFundingRatePct(
             if (Number.isFinite(fr)) return Math.abs(fr * 100);
         }
     } catch {
-        // Ignore
+        // Strictly stay isolated to BINANCE
     }
     return 0.01;
 }
@@ -326,6 +349,89 @@ export function derivePositionSignalsFromKlines(params: {
     const swingHigh15m = swingWindow.length > 0 ? Math.max(...swingWindow.map((b) => b.high)) : null;
     const swingLow15m = swingWindow.length > 0 ? Math.min(...swingWindow.map((b) => b.low)) : null;
 
+    // Volume intelligence: RVOL, buying/selling pressure, climax & deceleration
+    const volWindow = closed15m.slice(-20);
+    const avgVol = volWindow.length > 0
+        ? volWindow.reduce((sum, b) => sum + Math.max(0, b.volume), 0) / volWindow.length
+        : 0;
+    const recent3 = closed15m.slice(-3);
+    const recentVol = recent3.length > 0
+        ? recent3.reduce((sum, b) => sum + Math.max(0, b.volume), 0) / recent3.length
+        : 0;
+    const lastVol = closed15m.length > 0 ? Math.max(0, closed15m[closed15m.length - 1].volume) : 0;
+    const rvol = avgVol > 1e-9 ? Number((recentVol / avgVol).toFixed(2)) : 1.0;
+    let buyVolSum = 0;
+    let totalRecentVol = 0;
+    for (const b of closed15m.slice(-6)) {
+        const range = Math.max(b.high - b.low, 1e-12);
+        const buyFrac = Math.max(0, Math.min(1, (b.close - b.low) / range));
+        buyVolSum += Math.max(0, b.volume) * buyFrac;
+        totalRecentVol += Math.max(0, b.volume);
+    }
+    const buyingPressurePct = totalRecentVol > 1e-9 ? Math.round((buyVolSum / totalRecentVol) * 100) : 50;
+    const isClimax = avgVol > 1e-9 && lastVol >= avgVol * 2.25;
+    const prev3 = closed15m.slice(-6, -3);
+    const prev3Vol = prev3.length > 0
+        ? prev3.reduce((sum, b) => sum + Math.max(0, b.volume), 0) / prev3.length
+        : avgVol;
+    const isDecelerating = prev3Vol > 1e-9 && recentVol < prev3Vol * 0.72;
+
+    // Volatility expansion check (compare recent 6-bar true range vs ATR14)
+    const recentRanges = closed15m.slice(-6).map((b) => Math.max(b.high - b.low, 0));
+    const avgRecentRange = recentRanges.length > 0
+        ? recentRanges.reduce((a, b) => a + b, 0) / recentRanges.length
+        : atr14;
+    const volatilityExpanding = avgRecentRange >= atr14 * 1.08;
+
+    // Momentum slope (RSI 14 current vs 4 bars prior)
+    const rsiPrev = closes15m.length > 18 ? computeRsi(closes15m.slice(0, -4), 14) : rsi15m;
+    const rawRsiSlope = rsi15m - rsiPrev;
+    const momentumSlope = Number((isShort ? -rawRsiSlope : rawRsiSlope).toFixed(1));
+
+    // Pivot Support & Resistance clusters (use 15m + 1h closed bars)
+    const srBars = [...(params.bars1h.length > 4 ? params.bars1h.slice(0, -1).slice(-40) : []), ...closed15m.slice(-60)];
+    const pivotHighs: number[] = [];
+    const pivotLows: number[] = [];
+    for (let i = 2; i < srBars.length - 2; i++) {
+        const b = srBars[i];
+        if (b.high >= srBars[i - 1].high && b.high >= srBars[i + 1].high && b.high >= srBars[i - 2].high && b.high >= srBars[i + 2].high) {
+            pivotHighs.push(b.high);
+        }
+        if (b.low <= srBars[i - 1].low && b.low <= srBars[i + 1].low && b.low <= srBars[i - 2].low && b.low <= srBars[i + 2].low) {
+            pivotLows.push(b.low);
+        }
+    }
+    const aboveMark = pivotHighs.filter((p) => p > safeMark + atr14 * 0.25).sort((a, b) => a - b);
+    const belowMark = pivotLows.filter((p) => p < safeMark - atr14 * 0.25).sort((a, b) => b - a);
+    const nearestResistance = aboveMark.length > 0 ? aboveMark[0] : (swingHigh15m && swingHigh15m > safeMark ? swingHigh15m : null);
+    const nearestSupport = belowMark.length > 0 ? belowMark[0] : (swingLow15m && swingLow15m < safeMark ? swingLow15m : null);
+
+    // Fibonacci retracements & extensions anchored to recent swing structure
+    const fibSpan = swingHigh15m !== null && swingLow15m !== null && swingHigh15m > swingLow15m
+        ? (swingHigh15m - swingLow15m)
+        : Math.max(atr14 * 3, safeEntry * 0.02);
+    const fibBase = isShort ? (swingHigh15m ?? safeEntry + fibSpan * 0.5) : (swingLow15m ?? safeEntry - fibSpan * 0.5);
+    const fibonacciLevels = isShort
+        ? {
+            ret382: fibBase - fibSpan * 0.382,
+            ret618: fibBase - fibSpan * 0.618,
+            ext1272: Math.max(safeEntry * 0.05, fibBase - fibSpan * 1.272),
+            ext1618: Math.max(safeEntry * 0.05, fibBase - fibSpan * 1.618),
+            ext2618: Math.max(safeEntry * 0.05, fibBase - fibSpan * 2.618)
+        }
+        : {
+            ret382: fibBase + fibSpan * 0.382,
+            ret618: fibBase + fibSpan * 0.618,
+            ext1272: fibBase + fibSpan * 1.272,
+            ext1618: fibBase + fibSpan * 1.618,
+            ext2618: fibBase + fibSpan * 2.618
+        };
+
+    // Structural obstacle directly ahead of position?
+    const obstacleAhead = isShort
+        ? (nearestSupport !== null && safeMark - nearestSupport > 0 && safeMark - nearestSupport <= atr14 * 1.25)
+        : (nearestResistance !== null && nearestResistance - safeMark > 0 && nearestResistance - safeMark <= atr14 * 1.25);
+
     // Position-aligned directional strength & reversal risk scores (0..100)
     const diFavorable = isShort ? minusDi > plusDi : plusDi > minusDi;
     let trendStrengthScore = 40;
@@ -334,6 +440,10 @@ export function derivePositionSignalsFromKlines(params: {
     if (adx15m >= 25) trendStrengthScore += 10;
     else if (adx15m < 17) trendStrengthScore -= 10;
     if (diFavorable) trendStrengthScore += 6;
+    if (momentumSlope >= 2.5) trendStrengthScore += 5;
+    if (rvol >= 1.25 && ((isShort && buyingPressurePct <= 45) || (!isShort && buyingPressurePct >= 55))) {
+        trendStrengthScore += 4;
+    }
     trendStrengthScore -= mtfOpposingCount * 12;
     trendStrengthScore = Math.max(10, Math.min(96, Math.round(trendStrengthScore)));
 
@@ -343,9 +453,39 @@ export function derivePositionSignalsFromKlines(params: {
     if (!diFavorable && adx15m >= 20) reversalRiskScore += 14;
     if (isShort && rsi15m <= 28) reversalRiskScore += 10; // oversold bounce risk on short
     if (!isShort && rsi15m >= 72) reversalRiskScore += 10; // overbought pullback risk on long
+    if (momentumSlope <= -5) reversalRiskScore += 8;
+    if (isClimax && ((isShort && buyingPressurePct >= 58) || (!isShort && buyingPressurePct <= 42))) {
+        reversalRiskScore += 10;
+    }
     if (isShort && swingHigh15m && safeMark > swingHigh15m) reversalRiskScore += 18;
     if (!isShort && swingLow15m && safeMark < swingLow15m) reversalRiskScore += 18;
     reversalRiskScore = Math.max(5, Math.min(95, Math.round(reversalRiskScore)));
+
+    const exhaustionProbabilityPct = Math.max(
+        5,
+        Math.min(
+            98,
+            Math.round(
+                reversalRiskScore * 0.6 +
+                (isClimax ? 16 : 0) +
+                (isDecelerating ? 10 : 0) +
+                (momentumSlope <= -4 ? 12 : 0) +
+                (isShort ? (rsi15m < 26 ? 12 : 0) : (rsi15m > 74 ? 12 : 0))
+            )
+        )
+    );
+    const remainingMoveScore = Math.max(
+        5,
+        Math.min(
+            98,
+            Math.round(
+                trendStrengthScore * 0.55 +
+                (100 - exhaustionProbabilityPct) * 0.35 +
+                (volatilityExpanding ? 10 : 0) -
+                (obstacleAhead ? 12 : 0)
+            )
+        )
+    );
 
     const earlyReversalWarningAgainstPosition = reversalRiskScore >= 55 || (!emaAligned15m && mtfOpposingCount >= 2);
     const confirmedReversalAgainstPosition = reversalRiskScore >= 76 && !emaAligned15m && mtfOpposingCount >= 2 && !diFavorable;
@@ -385,7 +525,7 @@ export function derivePositionSignalsFromKlines(params: {
         recommendedInitialSl = Math.max(safeEntry * 0.5, bounded);
     }
 
-    // Dynamic Trend-Adaptive TP1, TP2, TP3 Targets
+    // Dynamic Trend-Adaptive TP1, TP2, TP3 Targets incorporating Fibonacci extensions & S/R barriers
     const existingSl = params.currentStopLoss !== null && params.currentStopLoss > 0
         ? params.currentStopLoss
         : recommendedInitialSl;
@@ -396,26 +536,55 @@ export function derivePositionSignalsFromKlines(params: {
     );
 
     const strongTrend = trendStrengthScore >= 68 && emaAligned && reversalRiskScore < 35;
-    const weakTrend = reversalRiskScore >= 48 || !emaAligned || adx15m < 18;
+    const weakTrend = reversalRiskScore >= 48 || !emaAligned || adx15m < 18 || exhaustionProbabilityPct >= 62;
     const [m1, m2, m3] = strongTrend
         ? [1.5, 2.75, 4.25]
         : (weakTrend ? [0.95, 1.65, 2.35] : [1.25, 2.25, 3.25]);
 
-    const rawTp1 = isShort ? safeEntry - baseRiskUnit * m1 : safeEntry + baseRiskUnit * m1;
-    const rawTp2 = isShort ? safeEntry - baseRiskUnit * m2 : safeEntry + baseRiskUnit * m2;
-    const rawTp3 = isShort ? safeEntry - baseRiskUnit * m3 : safeEntry + baseRiskUnit * m3;
+    let rawTp1 = isShort ? safeEntry - baseRiskUnit * m1 : safeEntry + baseRiskUnit * m1;
+    let rawTp2 = isShort ? safeEntry - baseRiskUnit * m2 : safeEntry + baseRiskUnit * m2;
+    let rawTp3 = isShort ? safeEntry - baseRiskUnit * m3 : safeEntry + baseRiskUnit * m3;
 
-    // Ensure valid positive prices
+    // Blend toward nearest strong structural S/R or Fibonacci extension if it lies reasonably ahead
+    if (isShort) {
+        if (nearestSupport !== null && nearestSupport < safeEntry - atr14 * 0.8 && nearestSupport > rawTp1) {
+            rawTp1 = (rawTp1 * 0.4) + (nearestSupport * 0.6);
+        }
+        if (fibonacciLevels.ext1618 < rawTp1 && fibonacciLevels.ext1618 > rawTp3 * 0.9) {
+            rawTp2 = strongTrend ? Math.min(rawTp2, fibonacciLevels.ext1618) : (rawTp2 * 0.5 + fibonacciLevels.ext1618 * 0.5);
+        }
+        if (strongTrend && fibonacciLevels.ext2618 < rawTp2) {
+            rawTp3 = Math.min(rawTp3, fibonacciLevels.ext2618);
+        }
+    } else {
+        if (nearestResistance !== null && nearestResistance > safeEntry + atr14 * 0.8 && nearestResistance < rawTp1) {
+            rawTp1 = (rawTp1 * 0.4) + (nearestResistance * 0.6);
+        }
+        if (fibonacciLevels.ext1618 > rawTp1 && fibonacciLevels.ext1618 < rawTp3 * 1.1) {
+            rawTp2 = strongTrend ? Math.max(rawTp2, fibonacciLevels.ext1618) : (rawTp2 * 0.5 + fibonacciLevels.ext1618 * 0.5);
+        }
+        if (strongTrend && fibonacciLevels.ext2618 > rawTp2) {
+            rawTp3 = Math.max(rawTp3, fibonacciLevels.ext2618);
+        }
+    }
+
     const tp1TargetPrice = Math.max(safeEntry * 0.05, rawTp1);
-    const tp2TargetPrice = Math.max(safeEntry * 0.05, rawTp2);
-    const tp3TargetPrice = Math.max(safeEntry * 0.05, rawTp3);
+    const tp2TargetPrice = Math.max(safeEntry * 0.05, isShort ? Math.min(tp1TargetPrice - atr14 * 0.4, rawTp2) : Math.max(tp1TargetPrice + atr14 * 0.4, rawTp2));
+    const tp3TargetPrice = Math.max(safeEntry * 0.05, isShort ? Math.min(tp2TargetPrice - atr14 * 0.5, rawTp3) : Math.max(tp2TargetPrice + atr14 * 0.5, rawTp3));
 
     // Pick the active runner/next protective TP target on the profitable side of current markPrice
     const minTpGap = Math.max(atr14 * 0.35, safeMark * 0.0025);
-    const candidates = [tp1TargetPrice, tp2TargetPrice, tp3TargetPrice, isShort ? safeEntry - baseRiskUnit * (m3 + 1.0) : safeEntry + baseRiskUnit * (m3 + 1.0)];
+    const candidates = [
+        tp1TargetPrice,
+        tp2TargetPrice,
+        tp3TargetPrice,
+        isShort ? safeEntry - baseRiskUnit * (m3 + 1.0) : safeEntry + baseRiskUnit * (m3 + 1.0)
+    ];
     const validFutureTp = candidates.find((c) =>
         isShort ? c < safeMark - minTpGap : c > safeMark + minTpGap
     ) ?? (isShort ? Math.max(safeMark * 0.1, safeMark - Math.max(minTpGap * 1.5, baseRiskUnit)) : safeMark + Math.max(minTpGap * 1.5, baseRiskUnit));
+
+    const isDataReliable = params.dataSource !== "FALLBACK_LOCAL" && params.bars15m.length >= 20;
 
     const signals: PositionMarketSignals = {
         atr14,
@@ -428,7 +597,7 @@ export function derivePositionSignalsFromKlines(params: {
         invalidationTriggeredByEngine,
         structuralInvalidationPrice,
         swingTrailingCandidate,
-        hasStrongObstacleAhead: weakTrend && mtfOpposingCount >= 2,
+        hasStrongObstacleAhead: obstacleAhead || (weakTrend && mtfOpposingCount >= 2),
         mtfAlignedCount,
         totalMtfCount: 3,
         fundingRatePer8hPct: params.fundingRatePer8hPct,
@@ -439,6 +608,11 @@ export function derivePositionSignalsFromKlines(params: {
         recommendedInitialSl,
         recommendedExchangeTp: validFutureTp,
         trendBias,
+        isDataReliable,
+        volatilityExpanding,
+        momentumSlope,
+        exhaustionProbabilityPct,
+        remainingMoveScore,
         aiDecision: null
     };
 
@@ -446,6 +620,7 @@ export function derivePositionSignalsFromKlines(params: {
         signals,
         trendBias,
         dataSource: params.dataSource,
+        isDataReliable,
         adx14: Number(adx15m.toFixed(1)),
         atrPct: Number(atrPct.toFixed(2)),
         swingHigh15m,
@@ -453,7 +628,14 @@ export function derivePositionSignalsFromKlines(params: {
         dailyBias: bias4h,
         fourHourBias: bias4h,
         oneHourBias: bias1h,
-        fifteenMinBias: bias15m
+        fifteenMinBias: bias15m,
+        fibonacciLevels,
+        supportResistance: { nearestSupport, nearestResistance },
+        volumeIntelligence: { rvol, buyingPressurePct, isClimax, isDecelerating },
+        momentumSlope,
+        remainingMoveScore,
+        exhaustionProbabilityPct,
+        volatilityExpanding
     };
 }
 
@@ -475,7 +657,6 @@ export async function computeLivePositionMarketSignals(
     };
 
     const primary: "BYBIT" | "BINANCE" = ctx.exchange === "BYBIT" ? "BYBIT" : "BINANCE";
-    const secondary: "BYBIT" | "BINANCE" = primary === "BYBIT" ? "BINANCE" : "BYBIT";
 
     let bars15m: OhlcBar[] = [];
     let bars1h: OhlcBar[] = [];
@@ -489,28 +670,21 @@ export async function computeLivePositionMarketSignals(
         bars4h = res.bars4h;
         dataSource = primary === "BYBIT" ? "BYBIT_PUBLIC" : "BINANCE_PUBLIC";
     } catch {
-        try {
-            const res = await trySource(secondary);
-            bars15m = res.bars15m;
-            bars1h = res.bars1h;
-            bars4h = res.bars4h;
-            dataSource = secondary === "BYBIT" ? "BYBIT_PUBLIC" : "BINANCE_PUBLIC";
-        } catch {
-            // Deterministic synthetic fallback strictly from live mark/entry if both public APIs fail transiently
-            const p = ctx.markPrice > 0 ? ctx.markPrice : ctx.entryPrice;
-            const syntheticBars: OhlcBar[] = Array.from({ length: 30 }, (_, idx) => ({
-                openTimeMs: ctx.nowMs - (30 - idx) * 15 * 60_000,
-                open: p,
-                high: p * 1.005,
-                low: p * 0.995,
-                close: p,
-                volume: 0
-            }));
-            bars15m = syntheticBars;
-            bars1h = syntheticBars;
-            bars4h = syntheticBars;
-            dataSource = "FALLBACK_LOCAL";
-        }
+        // Strict exchange isolation: never silently mix Binance/Bybit prices for execution decisions.
+        // Mark FALLBACK_LOCAL so isDataReliable=false prevents destructive exits while keeping existing SL intact.
+        const p = ctx.markPrice > 0 ? ctx.markPrice : ctx.entryPrice;
+        const syntheticBars: OhlcBar[] = Array.from({ length: 30 }, (_, idx) => ({
+            openTimeMs: ctx.nowMs - (30 - idx) * 15 * 60_000,
+            open: p,
+            high: p * 1.005,
+            low: p * 0.995,
+            close: p,
+            volume: 0
+        }));
+        bars15m = syntheticBars;
+        bars1h = syntheticBars;
+        bars4h = syntheticBars;
+        dataSource = "FALLBACK_LOCAL";
     }
 
     const fundingRatePer8hPct = await fetchLiveFundingRatePct(cleanSym, ctx.exchange, fetchFn);

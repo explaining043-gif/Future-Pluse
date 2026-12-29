@@ -21,6 +21,7 @@ export type AutomatedActionKind =
     | "PARTIAL_TP1"
     | "PARTIAL_TP2"
     | "PARTIAL_TP3"
+    | "REDUCE_POSITION"
     | "MOVE_BREAK_EVEN"
     | "UPDATE_TRAILING_SL"
     | "CLOSE_REMAINING";
@@ -81,6 +82,11 @@ export interface ExecutionFirewallRequest {
     marketDataTimestampMs: number;
     nowMs: number;
     hasExecutionLock: boolean;
+    /** Optional flag from livePositionMarketSignals. When explicitly false, destructive/update actions are vetoed while keeping existing SL intact. */
+    isDataReliable?: boolean;
+    /** Optional monotonic plan version guard preventing stale/initial TP/SL from overwriting newer validated Smart TP/SL. */
+    currentSmartPlanVersion?: number;
+    incomingSmartPlanVersion?: number;
 }
 
 export interface ExecutionFirewallDecision {
@@ -176,11 +182,23 @@ export function evaluateExecutionFirewall(req: ExecutionFirewallRequest): Execut
         vetoReasons.push(`Exchange sync status is ${req.managedPosition.syncStatus} — suspending automated execution`);
     }
 
-    // 7. Market data staleness protection
+    // 7. Market data staleness & exchange data reliability protection
     const ageMs = req.nowMs - req.marketDataTimestampMs;
     if (!Number.isFinite(req.marketDataTimestampMs) || req.marketDataTimestampMs <= 0 || ageMs < -10_000 || ageMs > req.settings.maxDataStalenessMs) {
         requiresPauseAutomation = true;
         vetoReasons.push(`Stale market data (age=${Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : "NaN"}s)`);
+    }
+    if (req.isDataReliable === false && req.actionKind !== "SET_INITIAL_SL") {
+        vetoReasons.push("Exchange market data unavailable or unreliable — preserving existing SL/TP without destructive changes");
+    }
+    if (
+        req.incomingSmartPlanVersion !== undefined &&
+        req.currentSmartPlanVersion !== undefined &&
+        req.incomingSmartPlanVersion < req.currentSmartPlanVersion
+    ) {
+        vetoReasons.push(
+            `Stale plan overwrite blocked (incoming v${req.incomingSmartPlanVersion} < current Smart Plan v${req.currentSmartPlanVersion})`
+        );
     }
 
     // 8. Live exchange position confirmation
@@ -270,7 +288,7 @@ export function evaluateExecutionFirewall(req: ExecutionFirewallRequest): Execut
             }
         }
     } else {
-        // Reduce-only close order validation
+        // Reduce-only close order validation (TP1, TP2, TP3, REDUCE_POSITION, CLOSE_REMAINING)
         const confirmedQty = live?.quantity ?? req.managedPosition.confirmedRemainingQty;
         const closeCheck = validateReduceOnlyCloseSafety({
             symbol: req.managedPosition.symbol,
@@ -280,6 +298,7 @@ export function evaluateExecutionFirewall(req: ExecutionFirewallRequest): Execut
             quantity: req.requestedQty ?? 0,
             confirmedRemainingQty: confirmedQty,
             orderType: "MARKET",
+            referencePrice: live?.markPrice,
             idempotencyKey: req.idempotencyKey,
             rules: req.rules
         });

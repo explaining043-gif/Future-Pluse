@@ -764,6 +764,7 @@ Deno.serve(async (req) => {
                         const c1h = htfSources["1h"]?.kind === "candles" ? htfSources["1h"].candles : [];
                         const c4h = htfSources["4h"]?.kind === "candles" ? htfSources["4h"].candles : [];
                         const c1d = htfSources["1d"]?.kind === "candles" ? htfSources["1d"].candles : [];
+                        const orionMeta = symMetaMap.get(sym);
                         const orionBundle = buildSharedOrionBundleFromBinanceCandles({
                             symbol: sym,
                             candles15m,
@@ -771,6 +772,7 @@ Deno.serve(async (req) => {
                             candles4h: c4h,
                             candles1d: c1d,
                             fundingRate: fundingMap.get(sym) ?? null,
+                            quoteVolume24h: orionMeta ? Number(orionMeta.quote_volume_24h ?? 0) || null : null,
                             nowMs,
                             closedCandlesOnly: true
                         });

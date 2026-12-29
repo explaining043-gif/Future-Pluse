@@ -21,6 +21,7 @@ import {
 import {
     validateMonotonicStopLoss,
     validateReduceOnlyCloseSafety,
+    type CancelOrdersResult,
     type ExchangeCredentials,
     type ExchangeEnvironment,
     type ExchangePermissionCheckResult,
@@ -504,6 +505,7 @@ export class BybitV5Adapter {
             ? (req.positionSide === "LONG" ? 1 : 2)
             : 0;
 
+        const tickTol = Math.max(req.rules.tickSize * 1.5, roundedSl * 1e-6);
         try {
             await this.signedRequest("POST", "/v5/position/trading-stop", {
                 category: "linear",
@@ -514,25 +516,61 @@ export class BybitV5Adapter {
                 slTriggerBy: "MarkPrice"
             }, 1);
 
-            // Re-verify applied SL on the live position
-            const positions = await this.fetchOpenPositions().catch(() => []);
+            // Strictly re-verify applied SL on the live exchange position
+            const positions = await this.fetchOpenPositions();
             const matched = positions.find((p) =>
                 p.symbol === cleanSym && p.side === req.positionSide && p.positionIdx === positionIdx
             );
-            const applied = matched?.stopLoss ?? roundedSl;
+            const liveSl = matched?.stopLoss ?? null;
+            if (liveSl === null || Math.abs(liveSl - roundedSl) > tickTol) {
+                return {
+                    success: false,
+                    exchange: "BYBIT",
+                    environment: this.creds.environment,
+                    symbol: cleanSym,
+                    positionSide: req.positionSide,
+                    appliedStopLoss: null,
+                    orderId: null,
+                    error: `Bybit SL verification mismatch (expected=${roundedSl}, live=${liveSl ?? "NONE"})`,
+                    rawCode: "VERIFY_MISMATCH",
+                    verifiedAtMs: Date.now()
+                };
+            }
             return {
                 success: true,
                 exchange: "BYBIT",
                 environment: this.creds.environment,
                 symbol: cleanSym,
                 positionSide: req.positionSide,
-                appliedStopLoss: applied,
+                appliedStopLoss: liveSl,
                 orderId: null,
                 error: null,
                 rawCode: "0",
                 verifiedAtMs: Date.now()
             };
         } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            // Bybit retCode 34040 ("not modified"): succeed idempotently ONLY if live SL already matches target
+            if (msg.includes("34040")) {
+                const positions = await this.fetchOpenPositions().catch(() => []);
+                const matched = positions.find((p) =>
+                    p.symbol === cleanSym && p.side === req.positionSide && p.positionIdx === positionIdx
+                );
+                if (matched?.stopLoss !== null && matched?.stopLoss !== undefined && Math.abs(matched.stopLoss - roundedSl) <= tickTol) {
+                    return {
+                        success: true,
+                        exchange: "BYBIT",
+                        environment: this.creds.environment,
+                        symbol: cleanSym,
+                        positionSide: req.positionSide,
+                        appliedStopLoss: matched.stopLoss,
+                        orderId: null,
+                        error: null,
+                        rawCode: "34040",
+                        verifiedAtMs: Date.now()
+                    };
+                }
+            }
             return {
                 success: false,
                 exchange: "BYBIT",
@@ -541,8 +579,8 @@ export class BybitV5Adapter {
                 positionSide: req.positionSide,
                 appliedStopLoss: null,
                 orderId: null,
-                error: err instanceof Error ? err.message : String(err),
-                rawCode: null,
+                error: msg,
+                rawCode: msg.includes("34040") ? "34040" : null,
                 verifiedAtMs: Date.now()
             };
         }
@@ -573,6 +611,7 @@ export class BybitV5Adapter {
         const positionIdx = req.positionMode === "HEDGE"
             ? (req.positionSide === "LONG" ? 1 : 2)
             : 0;
+        const tickTol = Math.max(req.rules.tickSize * 1.5, roundedTp * 1e-6);
 
         try {
             await this.signedRequest("POST", "/v5/position/trading-stop", {
@@ -584,24 +623,59 @@ export class BybitV5Adapter {
                 tpTriggerBy: "MarkPrice"
             }, 1);
 
-            const positions = await this.fetchOpenPositions().catch(() => []);
+            const positions = await this.fetchOpenPositions();
             const matched = positions.find((p) =>
                 p.symbol === cleanSym && p.side === req.positionSide && p.positionIdx === positionIdx
             );
-            const applied = matched?.takeProfit ?? roundedTp;
+            const liveTp = matched?.takeProfit ?? null;
+            if (liveTp === null || Math.abs(liveTp - roundedTp) > tickTol) {
+                return {
+                    success: false,
+                    exchange: "BYBIT",
+                    environment: this.creds.environment,
+                    symbol: cleanSym,
+                    positionSide: req.positionSide,
+                    appliedTakeProfit: null,
+                    orderId: null,
+                    error: `Bybit TP verification mismatch (expected=${roundedTp}, live=${liveTp ?? "NONE"})`,
+                    rawCode: "VERIFY_MISMATCH",
+                    verifiedAtMs: Date.now()
+                };
+            }
             return {
                 success: true,
                 exchange: "BYBIT",
                 environment: this.creds.environment,
                 symbol: cleanSym,
                 positionSide: req.positionSide,
-                appliedTakeProfit: applied,
+                appliedTakeProfit: liveTp,
                 orderId: null,
                 error: null,
                 rawCode: "0",
                 verifiedAtMs: Date.now()
             };
         } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes("34040")) {
+                const positions = await this.fetchOpenPositions().catch(() => []);
+                const matched = positions.find((p) =>
+                    p.symbol === cleanSym && p.side === req.positionSide && p.positionIdx === positionIdx
+                );
+                if (matched?.takeProfit !== null && matched?.takeProfit !== undefined && Math.abs(matched.takeProfit - roundedTp) <= tickTol) {
+                    return {
+                        success: true,
+                        exchange: "BYBIT",
+                        environment: this.creds.environment,
+                        symbol: cleanSym,
+                        positionSide: req.positionSide,
+                        appliedTakeProfit: matched.takeProfit,
+                        orderId: null,
+                        error: null,
+                        rawCode: "34040",
+                        verifiedAtMs: Date.now()
+                    };
+                }
+            }
             return {
                 success: false,
                 exchange: "BYBIT",
@@ -610,9 +684,45 @@ export class BybitV5Adapter {
                 positionSide: req.positionSide,
                 appliedTakeProfit: null,
                 orderId: null,
-                error: err instanceof Error ? err.message : String(err),
-                rawCode: null,
+                error: msg,
+                rawCode: msg.includes("34040") ? "34040" : null,
                 verifiedAtMs: Date.now()
+            };
+        }
+    }
+
+    /**
+     * Cancels obsolete conditional SL/TP orders strictly for a closed symbol.
+     */
+    async cancelObsoletePositionOrders(
+        symbol: string,
+        _positionSide: PositionSide,
+        _positionIdx: number
+    ): Promise<CancelOrdersResult> {
+        const cleanSym = symbol.trim().toUpperCase();
+        try {
+            const res = await this.signedRequest<{ list?: any[] }>("POST", "/v5/order/cancel-all", {
+                category: "linear",
+                symbol: cleanSym,
+                orderFilter: "StopOrder"
+            }, 1);
+            const list = Array.isArray(res.result?.list) ? res.result.list : [];
+            return {
+                success: true,
+                exchange: "BYBIT",
+                environment: this.creds.environment,
+                symbol: cleanSym,
+                canceledCount: list.length,
+                error: null
+            };
+        } catch (err: unknown) {
+            return {
+                success: false,
+                exchange: "BYBIT",
+                environment: this.creds.environment,
+                symbol: cleanSym,
+                canceledCount: 0,
+                error: err instanceof Error ? err.message : String(err)
             };
         }
     }

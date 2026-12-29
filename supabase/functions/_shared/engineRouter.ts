@@ -452,6 +452,9 @@ export function buildSharedOrionBundleFromBinanceCandles(params: {
     fundingRate: number | null;
     nowMs: number;
     exchange?: OrionExchange;
+    quoteVolume24h?: number | null;
+    spreadBps?: number | null;
+    liquidityRank?: number | null;
     /** When true (default for cloud scanning), drops trailing unclosed candles so ORION evaluates the latest verified closed bar. */
     closedCandlesOnly?: boolean;
 }): OrionMtfBundle | null {
@@ -493,7 +496,10 @@ export function buildSharedOrionBundleFromBinanceCandles(params: {
             fundingRate8h: params.fundingRate ?? 0.0001,
             makerFeePct: exchange === "BYBIT" ? 0.02 : 0.02,
             takerFeePct: exchange === "BYBIT" ? 0.055 : 0.05,
-            defaultSlippagePct: 0.03
+            defaultSlippagePct: 0.03,
+            quoteVolume24h: params.quoteVolume24h ?? null,
+            spreadBps: params.spreadBps ?? null,
+            liquidityRank: params.liquidityRank ?? null
         },
         frames: {
             "1D": normalizeOrionCandleSet({
@@ -572,6 +578,9 @@ export function checkOrionProductionPublishEligibility(
     if (decision.status !== "CONFIRMED") {
         return { eligible: false, reason: `Only CONFIRMED ORION decisions publish (got ${decision.status})` };
     }
+    if (decision.evidence_breakdown?.diagnostic?.passedAllGates === false) {
+        return { eligible: false, reason: `ORION diagnostic quality gates failed: ${decision.evidence_breakdown.diagnostic.rejectionCodes.join(", ")}` };
+    }
     if (decision.direction !== "LONG" && decision.direction !== "SHORT") {
         return { eligible: false, reason: `Non-directional ORION decision blocked (${decision.direction})` };
     }
@@ -645,6 +654,8 @@ export function mapOrionDecisionToTradingSignalRow(params: {
                 entryTimingState: decision.entry_timing_state,
                 reversalRiskLevel: decision.reversal_risk_level,
                 aiVisionStatus: decision.ai_vision_status,
+                probabilities: decision.evidence_breakdown?.probabilities ?? null,
+                diagnostic: decision.evidence_breakdown?.diagnostic ?? null,
                 annotations: decision.annotations_json
             }
         },

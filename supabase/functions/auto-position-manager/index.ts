@@ -24,6 +24,11 @@ import {
     type TrackedPositionRecord
 } from "../_shared/positionTracker.ts";
 import { dispatchPendingAutoPositionNotifications } from "../_shared/autoPositionNotifications.ts";
+import {
+    analyzePositionWithGemini,
+    resolveAutoTradeGeminiKey,
+    shouldTriggerSmartAiEvaluation
+} from "../_shared/smartPositionAnalyst.ts";
 
 const CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
@@ -101,6 +106,18 @@ function rowToTracked(row: any): TrackedPositionRecord {
         breakEvenActivated: row.break_even_activated === true,
         netBreakEvenPrice: row.net_break_even_price !== null ? Number(row.net_break_even_price) : null,
         trailingStopPrice: row.trailing_stop_price !== null ? Number(row.trailing_stop_price) : null,
+        peakFavorablePrice: row.peak_favorable_price !== undefined && row.peak_favorable_price !== null
+            ? Number(row.peak_favorable_price)
+            : null,
+        smartPlanVersion: Number(row.smart_plan_version ?? 0) || 0,
+        lastSmartUpdateAtMs: row.last_smart_update_at_ms !== undefined && row.last_smart_update_at_ms !== null
+            ? Number(row.last_smart_update_at_ms)
+            : null,
+        smartSlOrderId: row.smart_sl_order_id ? String(row.smart_sl_order_id) : null,
+        smartTpOrderId: row.smart_tp_order_id ? String(row.smart_tp_order_id) : null,
+        lifecycleStage: row.lifecycle_stage ? String(row.lifecycle_stage) as TrackedPositionRecord["lifecycleStage"] : "STAGE_A_INITIAL",
+        smartTpSource: row.smart_tp_source ? String(row.smart_tp_source) : null,
+        smartSlSource: row.smart_sl_source ? String(row.smart_sl_source) : null,
         exchangeUpdatedAtMs: Number(row.exchange_updated_at_ms ?? 0),
         lastReconciledAtMs: Number(row.last_reconciled_at_ms ?? 0),
         openedAtMs: Number(row.opened_at_ms ?? 0),
@@ -154,19 +171,31 @@ async function safeUpdateManagedPositionPlan(
     userId: string,
     positionKey: string,
     baseFields: Record<string, unknown>,
-    extendedPlanFields: Record<string, unknown>
+    extendedPlanFields: Record<string, unknown>,
+    smartPlanFields: Record<string, unknown> = {}
 ): Promise<void> {
+    // 1. Try full write including 20261231000002 Smart Adaptive TP/SL columns
     const { error } = await admin
         .from("managed_positions")
-        .update({ ...baseFields, ...extendedPlanFields })
+        .update({ ...baseFields, ...extendedPlanFields, ...smartPlanFields })
         .eq("user_id", userId)
         .eq("position_key", positionKey);
 
-    if (error) {
-        const msg = String(error.message ?? "");
-        const code = String(error.code ?? "");
-        if (code === "42703" || code === "PGRST204" || msg.includes("column") || msg.includes("schema cache")) {
-            // Fallback smoothly if remote DB has not yet applied 20261231000001_auto_position_manager_cron.sql
+    if (!error) return;
+    const msg = String(error.message ?? "");
+    const code = String(error.code ?? "");
+    if (code === "42703" || code === "PGRST204" || msg.includes("column") || msg.includes("schema cache")) {
+        // 2. Fallback to 20261231000001 columns
+        const { error: err2 } = await admin
+            .from("managed_positions")
+            .update({ ...baseFields, ...extendedPlanFields })
+            .eq("user_id", userId)
+            .eq("position_key", positionKey);
+        if (!err2) return;
+        const msg2 = String(err2.message ?? "");
+        const code2 = String(err2.code ?? "");
+        if (code2 === "42703" || code2 === "PGRST204" || msg2.includes("column") || msg2.includes("schema cache")) {
+            // 3. Fallback to base schema
             await admin
                 .from("managed_positions")
                 .update(baseFields)
@@ -248,10 +277,11 @@ async function reconcileForUser(params: {
 
     const { data: idemRows } = await admin
         .from("execution_idempotency")
-        .select("idempotency_key")
+        .select("idempotency_key, position_key, action_type, status, exchange_order_id, updated_at")
         .eq("user_id", userId)
         .in("status", ["VERIFIED_FILLED", "VERIFIED_PARTIAL", "SUBMITTED", "CLAIMED"]);
     const executedKeys = new Set<string>((idemRows ?? []).map((i: any) => String(i.idempotency_key)));
+    const pendingIdemRows = (idemRows ?? []).filter((i: any) => i.status === "CLAIMED" || i.status === "SUBMITTED");
 
     let syncedExchanges = 0;
     let totalDetected = 0;
@@ -341,6 +371,75 @@ async function reconcileForUser(params: {
 
         if (!reachable) continue;
 
+        // Cloud worker restart recovery: reconcile stale CLAIMED/SUBMITTED idempotency rows
+        const existingByKeyMap = new Map(existingRecords.map((r) => [r.positionKey, r]));
+        for (const pending of pendingIdemRows) {
+            const pKey = String(pending.position_key ?? "");
+            const recMatch = existingByKeyMap.get(pKey);
+            if (!recMatch || recMatch.exchange !== exchange || recMatch.environment !== environment) continue;
+            try {
+                const statusRes = await adapter.getOrderStatus(recMatch.symbol, String(pending.idempotency_key));
+                if (statusRes.status === "FILLED") {
+                    await admin.from("execution_idempotency").update({
+                        status: "VERIFIED_FILLED",
+                        exchange_order_id: statusRes.orderId,
+                        updated_at: new Date(nowMs).toISOString()
+                    }).eq("user_id", userId).eq("idempotency_key", String(pending.idempotency_key));
+                } else if (statusRes.status === "PARTIALLY_FILLED") {
+                    await admin.from("execution_idempotency").update({
+                        status: "VERIFIED_PARTIAL",
+                        exchange_order_id: statusRes.orderId,
+                        updated_at: new Date(nowMs).toISOString()
+                    }).eq("user_id", userId).eq("idempotency_key", String(pending.idempotency_key));
+                } else if (statusRes.status === "CANCELLED" || statusRes.status === "REJECTED") {
+                    await admin.from("execution_idempotency").update({
+                        status: "FAILED",
+                        updated_at: new Date(nowMs).toISOString()
+                    }).eq("user_id", userId).eq("idempotency_key", String(pending.idempotency_key));
+                    executedKeys.delete(String(pending.idempotency_key));
+                }
+            } catch {
+                // Keep lock/idempotency record conservatively until confirmed
+            }
+        }
+
+        // Cleanup obsolete SL/TP orders strictly for positions newly reconciled as CLOSED
+        for (const rec of recon.updatedRecords) {
+            const prev = existingByKeyMap.get(rec.positionKey);
+            if (prev && prev.lifecycleStatus !== "CLOSED" && rec.lifecycleStatus === "CLOSED") {
+                try {
+                    if (exchange === "BINANCE") {
+                        await (adapter as BinanceFuturesAdapter).cancelObsoletePositionOrders(
+                            rec.symbol,
+                            rec.side,
+                            rec.positionMode
+                        );
+                    } else {
+                        await (adapter as BybitV5Adapter).cancelObsoletePositionOrders(
+                            rec.symbol,
+                            rec.side,
+                            rec.positionIdx
+                        );
+                    }
+                } catch {
+                    // Best-effort cleanup after confirmed flat reconciliation
+                }
+            }
+        }
+
+        const geminiKeyInfo = resolveAutoTradeGeminiKey((k) => Deno.env.get(k));
+        const posMetaByKey = new Map<string, { lastAiAt: number | null; lastStage: string | null; lastAiAction: string | null; lastAiSummary: string | null }>();
+        for (const rawRow of (posRows ?? [])) {
+            posMetaByKey.set(String(rawRow.position_key), {
+                lastAiAt: rawRow.last_ai_evaluated_at_ms !== undefined && rawRow.last_ai_evaluated_at_ms !== null
+                    ? Number(rawRow.last_ai_evaluated_at_ms)
+                    : null,
+                lastStage: rawRow.lifecycle_stage ? String(rawRow.lifecycle_stage) : null,
+                lastAiAction: rawRow.last_ai_action ? String(rawRow.last_ai_action) : null,
+                lastAiSummary: rawRow.last_ai_summary ? String(rawRow.last_ai_summary) : null
+            });
+        }
+
         const liveByKey = new Map(livePositions.map((p) => [`${p.exchange}:${p.environment}:${p.symbol}:${p.side}:${p.positionIdx}`, p]));
         const exchangeCanExecute =
             allowExecution &&
@@ -380,7 +479,8 @@ async function reconcileForUser(params: {
             }
 
             try {
-                const evaluation: EvaluationCycleOutput = evaluatePositionManagementCycle({
+                // First deterministic evaluation (computes stage, Smart SL/TP, R-multiple)
+                let evaluation: EvaluationCycleOutput = evaluatePositionManagementCycle({
                     record: rec,
                     livePosition: livePos,
                     settings,
@@ -389,7 +489,79 @@ async function reconcileForUser(params: {
                     nowMs
                 });
 
-                const trendSummary = `${liveBundle.trendBias} • 15m ${liveBundle.fifteenMinBias} • 1h ${liveBundle.oneHourBias} • ADX ${liveBundle.adx14} • RevRisk ${liveBundle.signals.reversalRiskScore}%`;
+                // Optional event-triggered Gemini Smart Position Analyst (advisory only; never blocks deterministic protection)
+                let aiEvaluatedAtMs: number | null = null;
+                let aiActionLabel: string | null = null;
+                let aiSummaryLabel: string | null = null;
+                const prevMeta = posMetaByKey.get(rec.positionKey);
+                if (
+                    exchangeCanExecute &&
+                    rec.autoManageEnabled &&
+                    liveBundle.isDataReliable &&
+                    geminiKeyInfo.source !== "NONE" &&
+                    shouldTriggerSmartAiEvaluation({
+                        lastEvaluatedAtMs: prevMeta?.lastAiAt ?? null,
+                        lastStage: prevMeta?.lastStage ?? null,
+                        currentStage: evaluation.lifecycleStage,
+                        reversalRiskScore: liveBundle.signals.reversalRiskScore,
+                        exhaustionProbabilityPct: liveBundle.exhaustionProbabilityPct,
+                        nowMs
+                    })
+                ) {
+                    const aiRes = await analyzePositionWithGemini({
+                        apiKey: geminiKeyInfo.apiKey,
+                        input: {
+                            positionKey: rec.positionKey,
+                            exchange,
+                            symbol: livePos.symbol,
+                            side: livePos.side,
+                            entryPrice: livePos.entryPrice,
+                            markPrice: livePos.markPrice,
+                            currentStopLoss: livePos.stopLoss,
+                            currentTakeProfit: livePos.takeProfit,
+                            confirmedRemainingQty: livePos.quantity,
+                            leverage: livePos.leverage,
+                            unrealizedPnlUsd: livePos.unrealizedPnlUsd,
+                            currentRMultiple: evaluation.currentRMultiple,
+                            trendBias: evaluation.plan.trendBias,
+                            trendStrengthScore: liveBundle.signals.trendStrengthScore,
+                            reversalRiskScore: liveBundle.signals.reversalRiskScore,
+                            exhaustionProbabilityPct: liveBundle.exhaustionProbabilityPct,
+                            remainingMoveScore: liveBundle.remainingMoveScore,
+                            adx14: liveBundle.adx14,
+                            atr14: liveBundle.signals.atr14,
+                            momentumSlope: liveBundle.momentumSlope,
+                            rvol: liveBundle.volumeIntelligence.rvol,
+                            buyingPressurePct: liveBundle.volumeIntelligence.buyingPressurePct,
+                            tp1Completed: rec.tp1Completed,
+                            breakEvenActivated: rec.breakEvenActivated,
+                            lifecycleStage: evaluation.lifecycleStage,
+                            suggestedSl: evaluation.plan.slTarget,
+                            suggestedTp: evaluation.plan.exchangeTpTarget,
+                            nearestSupport: liveBundle.supportResistance.nearestSupport,
+                            nearestResistance: liveBundle.supportResistance.nearestResistance,
+                            fibExt1618: liveBundle.fibonacciLevels.ext1618,
+                            nowMs
+                        }
+                    });
+                    aiEvaluatedAtMs = aiRes.evaluatedAtMs;
+                    if (aiRes.advisory) {
+                        aiActionLabel = aiRes.advisory.decision;
+                        aiSummaryLabel = aiRes.advisory.rationale;
+                        liveBundle.signals.smartAiAdvisory = aiRes.advisory;
+                        // Re-evaluate deterministically with advisory attached (Firewall still gates everything!)
+                        evaluation = evaluatePositionManagementCycle({
+                            record: rec,
+                            livePosition: livePos,
+                            settings,
+                            rules,
+                            signals: liveBundle.signals,
+                            nowMs
+                        });
+                    }
+                }
+
+                const trendSummary = `${liveBundle.trendBias} • 15m ${liveBundle.fifteenMinBias} • 1h ${liveBundle.oneHourBias} • ADX ${liveBundle.adx14} • RevRisk ${liveBundle.signals.reversalRiskScore}% • Exh ${liveBundle.exhaustionProbabilityPct}%`;
                 const gateMessage = buildGateDiagnosticMessage(settings, rec);
 
                 await safeUpdateManagedPositionPlan(
@@ -398,7 +570,7 @@ async function reconcileForUser(params: {
                     rec.positionKey,
                     {
                         net_break_even_price: evaluation.netBreakEvenPrice,
-                        last_ai_status: getDefaultExternalAiBrainManifest().importStatus,
+                        last_ai_status: aiActionLabel ? `GEMINI_${aiActionLabel}` : getDefaultExternalAiBrainManifest().importStatus,
                         ...(gateMessage ? { last_execution_status: "WAITING", last_execution_message: gateMessage } : {}),
                         updated_at: new Date(nowMs).toISOString()
                     },
@@ -411,6 +583,15 @@ async function reconcileForUser(params: {
                         trend_strength: evaluation.plan.trendStrength,
                         reversal_risk: evaluation.plan.reversalRisk,
                         trend_summary: trendSummary
+                    },
+                    {
+                        peak_favorable_price: evaluation.plan.peakFavorablePrice,
+                        lifecycle_stage: evaluation.lifecycleStage,
+                        smart_tp_source: evaluation.plan.smartTpSource,
+                        smart_sl_source: evaluation.plan.smartSlSource,
+                        ...(aiEvaluatedAtMs !== null ? { last_ai_evaluated_at_ms: aiEvaluatedAtMs } : {}),
+                        ...(aiActionLabel !== null ? { last_ai_action: aiActionLabel } : {}),
+                        ...(aiSummaryLabel !== null ? { last_ai_summary: aiSummaryLabel } : {})
                     }
                 );
 
@@ -437,11 +618,18 @@ async function reconcileForUser(params: {
                     let workingRecord = rec;
                     let workingLivePos = { ...livePos };
                     let currentEval = evaluation;
+                    const ranActionKinds = new Set<string>();
 
-                    // Up to 2 deterministic passes so a newly enabled naked position gets BOTH Initial SL AND Trend TP immediately!
-                    for (let pass = 0; pass < 2; pass++) {
+                    // Up to 4 guarded sequential passes per cycle so:
+                    // - SET_INITIAL_SL -> UPDATE_TP
+                    // - PARTIAL_TP1 (confirmed filled!) -> MOVE_BREAK_EVEN -> UPDATE_TP for remaining qty
+                    // - MOVE_BREAK_EVEN / UPDATE_TRAILING_SL -> UPDATE_TP when Smart TP shifts
+                    // - REDUCE_POSITION -> UPDATE_TRAILING_SL / UPDATE_TP
+                    for (let pass = 0; pass < 4; pass++) {
                         if (!currentEval.proposedAction) break;
                         const action = currentEval.proposedAction;
+                        if (ranActionKinds.has(action.actionKind)) break;
+                        ranActionKinds.add(action.actionKind);
 
                         const execRes = await executeGuardedManagementAction({
                             actorUserId: userId,
@@ -454,6 +642,7 @@ async function reconcileForUser(params: {
                             alreadyExecutedKeys: executedKeys,
                             marketDataTimestampMs: liveBundle.signals.marketDataTimestampMs,
                             hasExecutionLock: true,
+                            isDataReliable: liveBundle.isDataReliable,
                             nowMs,
                             executeClose: (adjustedQty, idempotencyKey) =>
                                 adapter.executeReduceOnlyClose({
@@ -463,6 +652,7 @@ async function reconcileForUser(params: {
                                     positionMode: workingLivePos.positionMode,
                                     quantity: adjustedQty,
                                     confirmedRemainingQty: workingLivePos.quantity,
+                                    referencePrice: workingLivePos.markPrice,
                                     orderType: "MARKET",
                                     idempotencyKey,
                                     rules
@@ -475,6 +665,7 @@ async function reconcileForUser(params: {
                                     positionMode: workingLivePos.positionMode,
                                     newStopLoss: stopLoss,
                                     currentStopLoss: workingLivePos.stopLoss,
+                                    confirmedRemainingQty: workingLivePos.quantity,
                                     rules,
                                     idempotencyKey
                                 }),
@@ -486,6 +677,7 @@ async function reconcileForUser(params: {
                                     positionMode: workingLivePos.positionMode,
                                     newTakeProfit: takeProfit,
                                     currentTakeProfit: workingLivePos.takeProfit,
+                                    confirmedRemainingQty: workingLivePos.quantity,
                                     rules,
                                     idempotencyKey
                                 })
@@ -567,10 +759,56 @@ async function reconcileForUser(params: {
                             last_execution_at_ms: nowMs
                         }, { onConflict: "user_id,position_key" });
 
-                        // Only run a second immediate pass when setting initial SL so exchange TP gets placed right away too
-                        if (action.actionKind !== "SET_INITIAL_SL" || (workingLivePos.takeProfit !== null && workingLivePos.takeProfit > 0)) {
+                        await safeUpdateManagedPositionPlan(
+                            admin,
+                            userId,
+                            rec.positionKey,
+                            { updated_at: new Date(nowMs).toISOString() },
+                            {},
+                            {
+                                smart_plan_version: workingRecord.smartPlanVersion ?? 0,
+                                last_smart_update_at_ms: workingRecord.lastSmartUpdateAtMs ?? nowMs,
+                                smart_sl_order_id: workingRecord.smartSlOrderId ?? null,
+                                smart_tp_order_id: workingRecord.smartTpOrderId ?? null,
+                                lifecycle_stage: workingRecord.lifecycleStage ?? currentEval.lifecycleStage,
+                                smart_tp_source: workingRecord.smartTpSource ?? currentEval.plan.smartTpSource,
+                                smart_sl_source: workingRecord.smartSlSource ?? currentEval.plan.smartSlSource
+                            }
+                        );
+
+                        // Clean up obsolete SL/TP orders on confirmed full close
+                        if (workingRecord.lifecycleStatus === "CLOSED" || workingLivePos.quantity <= 0) {
+                            try {
+                                if (exchange === "BINANCE") {
+                                    await (adapter as BinanceFuturesAdapter).cancelObsoletePositionOrders(
+                                        workingLivePos.symbol,
+                                        workingLivePos.side,
+                                        workingLivePos.positionMode
+                                    );
+                                } else {
+                                    await (adapter as BybitV5Adapter).cancelObsoletePositionOrders(
+                                        workingLivePos.symbol,
+                                        workingLivePos.side,
+                                        workingLivePos.positionIdx
+                                    );
+                                }
+                            } catch {
+                                // Best-effort cleanup after confirmed full close
+                            }
                             break;
                         }
+
+                        // Follow-up chained passes
+                        const shouldChainNextPass =
+                            action.actionKind === "SET_INITIAL_SL" ||
+                            action.actionKind === "PARTIAL_TP1" ||
+                            action.actionKind === "PARTIAL_TP2" ||
+                            action.actionKind === "PARTIAL_TP3" ||
+                            action.actionKind === "REDUCE_POSITION" ||
+                            action.actionKind === "MOVE_BREAK_EVEN" ||
+                            action.actionKind === "UPDATE_TRAILING_SL";
+                        if (!shouldChainNextPass) break;
+
                         currentEval = evaluatePositionManagementCycle({
                             record: workingRecord,
                             livePosition: workingLivePos,

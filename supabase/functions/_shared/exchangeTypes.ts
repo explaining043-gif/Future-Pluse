@@ -56,6 +56,8 @@ export interface ReduceOnlyCloseRequest {
     confirmedRemainingQty: number;
     orderType: "MARKET" | "LIMIT";
     limitPrice?: number;
+    /** Optional reference/mark price used to enforce exchange minNotionalUsd safety when provided. */
+    referencePrice?: number;
     /** Required idempotency key mapped to newClientOrderId (Binance) or orderLinkId (Bybit). */
     idempotencyKey: string;
     rules: ExchangeSymbolRules;
@@ -68,6 +70,8 @@ export interface StopLossUpdateRequest {
     positionMode: PositionMode;
     newStopLoss: number;
     currentStopLoss: number | null;
+    /** Optional confirmed remaining qty so Binance can replace orders safely without -4130 closePosition conflicts. */
+    confirmedRemainingQty?: number;
     rules: ExchangeSymbolRules;
     idempotencyKey: string;
 }
@@ -109,6 +113,8 @@ export interface TakeProfitUpdateRequest {
     positionMode: PositionMode;
     newTakeProfit: number;
     currentTakeProfit: number | null;
+    /** Optional confirmed remaining qty so Binance can replace orders safely without -4130 closePosition conflicts. */
+    confirmedRemainingQty?: number;
     rules: ExchangeSymbolRules;
     idempotencyKey: string;
 }
@@ -124,6 +130,15 @@ export interface TakeProfitUpdateResult {
     error: string | null;
     rawCode: string | null;
     verifiedAtMs: number;
+}
+
+export interface CancelOrdersResult {
+    success: boolean;
+    exchange: ExchangeId;
+    environment: ExchangeEnvironment;
+    symbol: string;
+    canceledCount: number;
+    error: string | null;
 }
 
 export interface ExchangePermissionCheckResult {
@@ -197,6 +212,25 @@ export function validateReduceOnlyCloseSafety(req: ReduceOnlyCloseRequest): {
     }
     if (req.orderType === "LIMIT" && (!Number.isFinite(req.limitPrice) || (req.limitPrice ?? 0) <= 0)) {
         return { valid: false, adjustedQty, closingSide, error: "LIMIT close order requires a positive limitPrice" };
+    }
+    const refPrice = req.orderType === "LIMIT" ? req.limitPrice : req.referencePrice;
+    const isFullCloseIntent = adjustedQty >= req.confirmedRemainingQty - Math.max(step * 0.5, 1e-12);
+    if (
+        refPrice !== undefined &&
+        Number.isFinite(refPrice) &&
+        refPrice > 0 &&
+        req.rules.minNotionalUsd > 0 &&
+        !isFullCloseIntent
+    ) {
+        const notional = adjustedQty * refPrice;
+        if (notional + 1e-9 < req.rules.minNotionalUsd) {
+            return {
+                valid: false,
+                adjustedQty,
+                closingSide,
+                error: `Adjusted close notional ($${notional.toFixed(2)}) is below exchange minNotional ($${req.rules.minNotionalUsd})`
+            };
+        }
     }
 
     return { valid: true, adjustedQty, closingSide, error: null };

@@ -15,6 +15,7 @@
 
 import {
     buildIdempotentOrderId,
+    floorQtyToStep,
     formatExactDecimal,
     hmacSha256Hex,
     roundPriceToTick
@@ -22,6 +23,7 @@ import {
 import {
     validateMonotonicStopLoss,
     validateReduceOnlyCloseSafety,
+    type CancelOrdersResult,
     type ExchangeCredentials,
     type ExchangeEnvironment,
     type ExchangePermissionCheckResult,
@@ -87,20 +89,30 @@ export function parseBinancePositionRiskRows(
     openOrders: any[] = []
 ): ExchangePosition[] {
     const positions: ExchangePosition[] = [];
-    const slByKey = new Map<string, number>();
-    const tpByKey = new Map<string, number>();
+    const slCandidates = new Map<string, number[]>();
+    const tpCandidates = new Map<string, number[]>();
 
     for (const o of openOrders) {
         const sym = String(o?.symbol ?? "").toUpperCase();
         const type = String(o?.type ?? "").toUpperCase();
         const stopPrice = Number(o?.stopPrice ?? 0);
+        const limitPrice = Number(o?.price ?? 0);
         const posSide = String(o?.positionSide ?? "BOTH").toUpperCase();
-        if (!sym || !Number.isFinite(stopPrice) || stopPrice <= 0) continue;
+        const isReduceOnly = o?.reduceOnly === true || String(o?.reduceOnly ?? "").toLowerCase() === "true" || o?.closePosition === true || String(o?.closePosition ?? "").toLowerCase() === "true";
+        if (!sym) continue;
         const key = `${sym}:${posSide}`;
-        if (type === "STOP_MARKET" || type === "STOP") {
-            slByKey.set(key, stopPrice);
-        } else if (type === "TAKE_PROFIT_MARKET" || type === "TAKE_PROFIT") {
-            tpByKey.set(key, stopPrice);
+        if ((type === "STOP_MARKET" || type === "STOP") && Number.isFinite(stopPrice) && stopPrice > 0) {
+            const list = slCandidates.get(key) ?? [];
+            list.push(stopPrice);
+            slCandidates.set(key, list);
+        } else if ((type === "TAKE_PROFIT_MARKET" || type === "TAKE_PROFIT") && Number.isFinite(stopPrice) && stopPrice > 0) {
+            const list = tpCandidates.get(key) ?? [];
+            list.push(stopPrice);
+            tpCandidates.set(key, list);
+        } else if (type === "LIMIT" && isReduceOnly && Number.isFinite(limitPrice) && limitPrice > 0) {
+            const list = tpCandidates.get(key) ?? [];
+            list.push(limitPrice);
+            tpCandidates.set(key, list);
         }
     }
 
@@ -124,6 +136,15 @@ export function parseBinancePositionRiskRows(
         const leverage = Math.max(1, Number(row?.leverage ?? 1));
         const liqRaw = Number(row?.liquidationPrice ?? 0);
         const orderLookupKey = positionMode === "HEDGE" ? `${symbol}:${side}` : `${symbol}:BOTH`;
+        const slList = slCandidates.get(orderLookupKey) ?? [];
+        const tpList = tpCandidates.get(orderLookupKey) ?? [];
+        // Tightest protective SL (LONG: highest SL, SHORT: lowest SL) and nearest active TP (LONG: lowest TP, SHORT: highest TP)
+        const selectedSl = slList.length > 0
+            ? (side === "LONG" ? Math.max(...slList) : Math.min(...slList))
+            : null;
+        const selectedTp = tpList.length > 0
+            ? (side === "LONG" ? Math.min(...tpList) : Math.max(...tpList))
+            : null;
 
         positions.push({
             exchange: "BINANCE",
@@ -138,8 +159,8 @@ export function parseBinancePositionRiskRows(
             leverage,
             unrealizedPnlUsd: Number(row?.unRealizedProfit ?? 0) || 0,
             liquidationPrice: Number.isFinite(liqRaw) && liqRaw > 0 ? liqRaw : null,
-            stopLoss: slByKey.get(orderLookupKey) ?? null,
-            takeProfit: tpByKey.get(orderLookupKey) ?? null,
+            stopLoss: selectedSl,
+            takeProfit: selectedTp,
             exchangeUpdatedAtMs: Number(row?.updateTime ?? Date.now()) || Date.now()
         });
     }
@@ -490,17 +511,42 @@ export class BinanceFuturesAdapter {
                 })
                 .map((o) => String(o.orderId));
 
+            const hasClosePositionSl = (Array.isArray(existingOrders) ? existingOrders : []).some((o) => {
+                const type = String(o?.type ?? "").toUpperCase();
+                const pSide = String(o?.positionSide ?? "BOTH").toUpperCase();
+                const matchesSide = req.positionMode === "HEDGE" ? pSide === req.positionSide : pSide === "BOTH";
+                const isClosePos = o?.closePosition === true || String(o?.closePosition ?? "").toLowerCase() === "true";
+                return matchesSide && (type === "STOP_MARKET" || type === "STOP") && isClosePos;
+            });
+
+            // Binance returns HTTP 400 -4130 if a second closePosition=true STOP_MARKET order is placed while one is open.
+            // Use quantity-based reduceOnly (or Hedge positionSide) whenever confirmed remaining qty satisfies minQty.
+            const safeQty = req.confirmedRemainingQty && req.confirmedRemainingQty > 0
+                ? floorQtyToStep(req.confirmedRemainingQty, req.rules.qtyStep)
+                : 0;
+            const useQuantityMode = safeQty >= req.rules.minQty;
+            void hasClosePositionSl;
+
             const createParams: Record<string, string | number | boolean> = {
                 symbol: cleanSym,
                 side: closingSide,
                 type: "STOP_MARKET",
                 stopPrice: formatExactDecimal(roundedSl, req.rules.tickSize),
-                closePosition: "true",
                 workingType: "MARK_PRICE",
                 newClientOrderId: clientOrderId
             };
-            if (req.positionMode === "HEDGE") {
-                createParams.positionSide = req.positionSide;
+            if (useQuantityMode) {
+                createParams.quantity = formatExactDecimal(safeQty, req.rules.qtyStep);
+                if (req.positionMode === "HEDGE") {
+                    createParams.positionSide = req.positionSide;
+                } else {
+                    createParams.reduceOnly = "true";
+                }
+            } else {
+                createParams.closePosition = "true";
+                if (req.positionMode === "HEDGE") {
+                    createParams.positionSide = req.positionSide;
+                }
             }
 
             const placed = await this.signedRequest<any>("POST", "/fapi/v1/order", createParams, 1);
@@ -541,15 +587,15 @@ export class BinanceFuturesAdapter {
                 appliedStopLoss: null,
                 orderId: null,
                 error: err instanceof Error ? err.message : String(err),
-                rawCode: null,
+                rawCode: err instanceof Error && err.message.includes("-4130") ? "-4130" : null,
                 verifiedAtMs: Date.now()
             };
         }
     }
 
     /**
-     * Replaces protective Take-Profit monotonically/dynamically:
-     * Places the NEW TAKE_PROFIT_MARKET order FIRST, verifies it succeeded,
+     * Replaces Take-Profit dynamically without hitting Binance -4130:
+     * Places the NEW quantity-based reduceOnly TAKE_PROFIT_MARKET order FIRST, verifies orderId,
      * and ONLY THEN cancels older TAKE_PROFIT_MARKET orders for the same symbol/side.
      */
     async updateTakeProfit(req: TakeProfitUpdateRequest): Promise<TakeProfitUpdateResult> {
@@ -588,17 +634,31 @@ export class BinanceFuturesAdapter {
                 })
                 .map((o) => String(o.orderId));
 
+            const safeQty = req.confirmedRemainingQty && req.confirmedRemainingQty > 0
+                ? floorQtyToStep(req.confirmedRemainingQty, req.rules.qtyStep)
+                : 0;
+            const useQuantityMode = safeQty >= req.rules.minQty;
+
             const createParams: Record<string, string | number | boolean> = {
                 symbol: cleanSym,
                 side: closingSide,
                 type: "TAKE_PROFIT_MARKET",
                 stopPrice: formatExactDecimal(roundedTp, req.rules.tickSize),
-                closePosition: "true",
                 workingType: "MARK_PRICE",
                 newClientOrderId: clientOrderId
             };
-            if (req.positionMode === "HEDGE") {
-                createParams.positionSide = req.positionSide;
+            if (useQuantityMode) {
+                createParams.quantity = formatExactDecimal(safeQty, req.rules.qtyStep);
+                if (req.positionMode === "HEDGE") {
+                    createParams.positionSide = req.positionSide;
+                } else {
+                    createParams.reduceOnly = "true";
+                }
+            } else {
+                createParams.closePosition = "true";
+                if (req.positionMode === "HEDGE") {
+                    createParams.positionSide = req.positionSide;
+                }
             }
 
             const placed = await this.signedRequest<any>("POST", "/fapi/v1/order", createParams, 1);
@@ -637,8 +697,57 @@ export class BinanceFuturesAdapter {
                 appliedTakeProfit: null,
                 orderId: null,
                 error: err instanceof Error ? err.message : String(err),
-                rawCode: null,
+                rawCode: err instanceof Error && err.message.includes("-4130") ? "-4130" : null,
                 verifiedAtMs: Date.now()
+            };
+        }
+    }
+
+    /**
+     * Cancels obsolete conditional SL/TP orders strictly for a closed symbol/side.
+     */
+    async cancelObsoletePositionOrders(
+        symbol: string,
+        positionSide: PositionSide,
+        positionMode: PositionMode
+    ): Promise<CancelOrdersResult> {
+        const cleanSym = symbol.trim().toUpperCase();
+        try {
+            const existingOrders = await this.signedRequest<any[]>("GET", "/fapi/v1/openOrders", { symbol: cleanSym }).catch(() => []);
+            const obsoleteIds = (Array.isArray(existingOrders) ? existingOrders : [])
+                .filter((o) => {
+                    const type = String(o?.type ?? "").toUpperCase();
+                    const pSide = String(o?.positionSide ?? "BOTH").toUpperCase();
+                    const matchesSide = positionMode === "HEDGE" ? pSide === positionSide : pSide === "BOTH";
+                    const isProtective = type === "STOP_MARKET" || type === "STOP" || type === "TAKE_PROFIT_MARKET" || type === "TAKE_PROFIT" || o?.reduceOnly === true || o?.closePosition === true;
+                    return matchesSide && isProtective && Boolean(o?.orderId);
+                })
+                .map((o) => String(o.orderId));
+
+            let canceledCount = 0;
+            for (const oid of obsoleteIds) {
+                const res = await this.signedRequest("DELETE", "/fapi/v1/order", {
+                    symbol: cleanSym,
+                    orderId: oid
+                }).catch(() => null);
+                if (res !== null) canceledCount++;
+            }
+            return {
+                success: true,
+                exchange: "BINANCE",
+                environment: this.creds.environment,
+                symbol: cleanSym,
+                canceledCount,
+                error: null
+            };
+        } catch (err: unknown) {
+            return {
+                success: false,
+                exchange: "BINANCE",
+                environment: this.creds.environment,
+                symbol: cleanSym,
+                canceledCount: 0,
+                error: err instanceof Error ? err.message : String(err)
             };
         }
     }

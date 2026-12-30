@@ -232,6 +232,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         activeEngineIdProvider = { engineManager.currentSelection.activeEngineId.name }
     )
     private val autoManagementRepo = AutoManagementRepository(authRepo)
+    private val autoTargetHistoryStore = com.example.data.AutoTargetHistoryStore(application)
     private val _autoManagementState = MutableStateFlow(com.example.model.AutoManagementDashboardState())
     val autoManagementState: StateFlow<com.example.model.AutoManagementDashboardState> = _autoManagementState.asStateFlow()
     private val connectivityObserver = NetworkConnectivityObserver(application)
@@ -2053,10 +2054,17 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             val result = autoManagementRepo.fetchDashboard()
             result.onSuccess { snapshot ->
                 val prev = _autoManagementState.value
+                val userScope = authState.value.userId?.takeIf { it.isNotBlank() } ?: "default"
+                val tracking = autoTargetHistoryStore.reconcilePositions(
+                    userScope = userScope,
+                    positions = snapshot.positions,
+                    nowMs = System.currentTimeMillis()
+                )
                 _autoManagementState.value = snapshot.copy(
                     isLoading = false,
                     isReconciling = prev.isReconciling,
-                    statusMessage = prev.statusMessage
+                    statusMessage = prev.statusMessage,
+                    targetTrackingByPosition = tracking
                 )
                 if (snapshot.events.isNotEmpty()) {
                     com.example.notifications.AutoManagementNotificationHelper.dispatchConfirmedEvents(
@@ -2125,6 +2133,12 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleManagedPosition(positionKey: String, enabled: Boolean) = updateAutoManagementToggle {
         autoManagementRepo.togglePosition(positionKey, enabled)
+    }
+
+    fun acknowledgeAutoManagementTargets(positionKey: String) {
+        val userScope = authState.value.userId?.takeIf { it.isNotBlank() } ?: "default"
+        val updated = autoTargetHistoryStore.acknowledgePositionTargets(userScope, positionKey)
+        _autoManagementState.update { it.copy(targetTrackingByPosition = updated) }
     }
 
     fun triggerAutoManagementEmergencyStop() {

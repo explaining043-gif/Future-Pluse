@@ -358,7 +358,16 @@ class AutoManagementRepository(
                 tpConfirmed = o.optBoolean("tp_confirmed", o.optDouble("exchange_take_profit").let { it.isFinite() && it > 0.0 }),
                 profitLockActive = o.optBoolean("profit_lock_active", false),
                 protectionFailureReason = o.optString("protection_failure_reason").takeIf { it.isNotBlank() && it != "null" },
-                lastReconciledAtMs = o.optLong("last_reconciled_at_ms", 0L).takeIf { it > 0L }
+                lastReconciledAtMs = o.optLong("last_reconciled_at_ms", 0L).takeIf { it > 0L },
+                smartPlanVersion = o.optInt("smart_plan_version", 0),
+                lastSmartUpdateAtMs = o.optLong("last_smart_update_at_ms", 0L).takeIf { it > 0L },
+                smartTpSource = o.optString("smart_tp_source").takeIf { it.isNotBlank() && it != "null" },
+                smartSlSource = o.optString("smart_sl_source").takeIf { it.isNotBlank() && it != "null" },
+                lastAiEvaluatedAtMs = o.optLong("last_ai_evaluated_at_ms", 0L).takeIf { it > 0L },
+                lastExecutionAtMs = o.optLong("last_execution_at_ms", 0L).takeIf { it > 0L },
+                tp1ExecutedQty = o.optDouble("tp1_executed_qty", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                tp2ExecutedQty = o.optDouble("tp2_executed_qty", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                tp3ExecutedQty = o.optDouble("tp3_executed_qty", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             )
         }
     }

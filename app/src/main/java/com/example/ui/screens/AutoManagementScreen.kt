@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -40,7 +40,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -56,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -68,21 +68,20 @@ import com.example.model.AutoExchangeEnvironment
 import com.example.model.AutoExchangeId
 import com.example.model.AutoManagementDashboardState
 import com.example.model.AutoManagementSettings
-import com.example.model.ManagedPositionItem
-import com.example.model.ManagementAuditLogEntry
+import com.example.model.AutoManagementTargetMath
 import com.example.model.SavedBotConfigCredential
-import com.example.ui.components.CoinLogo
+import com.example.ui.components.AiActivityTimelineSection
+import com.example.ui.components.ClosedPositionSummaryCard
+import com.example.ui.components.ExchangeConnectionCard
+import com.example.ui.components.SmartPositionCard
 import com.example.ui.components.V2Badge
 import com.example.ui.components.V2EmptyState
 import com.example.ui.components.V2GlassCard
 import com.example.ui.components.V2LiveDot
 import com.example.ui.components.V2SectionTitle
 import com.example.ui.components.V2SegmentedControl
-import com.example.ui.components.V2StatGrid
 import com.example.ui.components.V2Switch
-import com.example.ui.components.formatPrice
-import com.example.ui.components.splitPerpSymbol
-import com.example.ui.theme.BadgeShape
+import com.example.ui.components.rememberReducedMotion
 import com.example.ui.theme.BearCrimson
 import com.example.ui.theme.BearCrimsonContainer
 import com.example.ui.theme.BinanceGold
@@ -93,7 +92,6 @@ import com.example.ui.theme.ButtonShape
 import com.example.ui.theme.DeepNavyCanvas
 import com.example.ui.theme.InfoCyan
 import com.example.ui.theme.MonoCaption
-import com.example.ui.theme.MonoMetric
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.PillShape
 import com.example.ui.theme.TerminalBorder
@@ -103,7 +101,6 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TileShape
-import java.util.Locale
 
 private val TRAILING_MODES = listOf("ATR", "SWING", "HYBRID")
 
@@ -135,643 +132,328 @@ fun AutoManagementScreen(
     onOpenAccountSheet: () -> Unit,
     modifier: Modifier = Modifier,
     savedBotConfigCredentials: List<SavedBotConfigCredential> = emptyList(),
-    onUpdateTrailingMode: (String) -> Unit = {}
+    onUpdateTrailingMode: (String) -> Unit = {},
+    onAcknowledgeTargets: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
-    var showEmergencyConfirm by remember { mutableStateOf(false) }
+    val reducedMotion = rememberReducedMotion()
     var credentialDialogExchange by remember { mutableStateOf<AutoExchangeId?>(null) }
-    var preselectedCredential by remember { mutableStateOf<SavedBotConfigCredential?>(null) }
-    var selectedSection by remember { mutableIntStateOf(0) }
+    var preselectedSavedCredential by remember { mutableStateOf<SavedBotConfigCredential?>(null) }
+    var confirmEmergencyDialog by remember { mutableStateOf(false) }
+    var activeSectionIndex by remember { mutableIntStateOf(0) }
 
-    val openPositions = remember(state.positions) { state.openPositions }
-    val closedPositions = remember(state.positions) { state.closedPositions }
+    val openPositions = state.openPositions
+    val closedPositions = state.closedPositions
+    val controlsEnabled = isSignedIn && !state.isMutating && !state.settings.emergencyStop
+    val allTargetHistory = remember(state.targetTrackingByPosition) {
+        state.targetTrackingByPosition.values.flatMap { it.history }.sortedByDescending { it.updatedAtMs }
+    }
+    val timelineCount = state.auditLogs.size + state.events.size + allTargetHistory.size
+    val totalUnackTargets = remember(state.targetTrackingByPosition) {
+        state.targetTrackingByPosition.values.sumOf { it.unacknowledgedCount }
+    }
+
+    val envColor = when (state.settings.environment) {
+        AutoExchangeEnvironment.LIVE -> BearCrimson
+        AutoExchangeEnvironment.DEMO -> BinanceGold
+        AutoExchangeEnvironment.TESTNET -> InfoCyan
+    }
+    val engineStatus = AutoManagementTargetMath.engineStatusLabel(state.settings, state.errorMessage)
+    val engineStatusColor = when (engineStatus) {
+        "ACTIVE" -> BullEmerald
+        "ARMED" -> InfoCyan
+        "ERROR" -> BearCrimson
+        else -> TextMuted
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianBg)
-            .testTag("auto_management_screen"),
-        contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 860.dp)
+                .widthIn(max = 680.dp)
+                .align(Alignment.TopCenter)
         ) {
-            // Clean coss.com/ui Top Bar
-            Surface(color = ObsidianBg) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+            // 1. Institutional Top Header
+            Surface(
+                color = TerminalSurface,
+                border = BorderStroke(1.dp, TerminalBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("auto_mgmt_back_button")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            IconButton(
-                                onClick = onBack,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("auto_mgmt_back_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = TextPrimary
-                                )
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp)
-                            ) {
-                                Text(
-                                    text = "Auto Management",
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = (-0.3).sp
-                                    ),
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Binance · Bybit Dual Execution",
-                                    style = MonoCaption,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = TextPrimary
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            val envColor = when (state.settings.environment) {
-                                AutoExchangeEnvironment.LIVE -> BearCrimson
-                                AutoExchangeEnvironment.DEMO -> InfoCyan
-                                AutoExchangeEnvironment.TESTNET -> BinanceGold
-                            }
-                            V2Badge(
-                                text = state.settings.environment.label,
-                                fgColor = envColor,
-                                shape = PillShape
+                            Text(
+                                text = "Auto Management",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            IconButton(
-                                onClick = onRefresh,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("auto_mgmt_refresh_button")
-                            ) {
-                                if (state.isLoading || state.isReconciling) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        color = TextPrimary,
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = "Refresh",
-                                        tint = TextPrimary
-                                    )
-                                }
-                            }
+                            V2LiveDot(color = engineStatusColor, size = 7.dp)
+                        }
+                        Text(
+                            text = "${state.settings.trailingMode} · ${state.hostingMode.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }}",
+                            style = MonoCaption,
+                            color = TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    V2Badge(
+                        text = state.settings.environment.label,
+                        fgColor = envColor,
+                        shape = PillShape
+                    )
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !state.isLoading && !state.isReconciling,
+                        modifier = Modifier.testTag("auto_mgmt_refresh_button")
+                    ) {
+                        if (state.isLoading || state.isReconciling) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = BinanceGold
+                            )
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = TextPrimary)
                         }
                     }
-                    HorizontalDivider(color = TerminalBorder, thickness = 1.dp)
                 }
             }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (!isSignedIn) {
-                    item {
-                        V2GlassCard(borderColor = BinanceGold.copy(alpha = 0.45f)) {
+                    item(key = "auth_gate") {
+                        V2GlassCard(borderColor = BinanceGold.copy(alpha = 0.4f)) {
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(Icons.Default.Lock, contentDescription = null, tint = BinanceGold)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            "Sign In Required",
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = TextPrimary
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            "Cloud Auto Position Management isolates open positions and encrypted API keys per account.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary
-                                        )
-                                    }
-                                }
-                                Button(
-                                    onClick = onOpenAccountSheet,
-                                    shape = ButtonShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = TextPrimary,
-                                        contentColor = ObsidianBg
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("auto_mgmt_sign_in_btn")
-                                ) {
-                                    Text("Sign In / Create Account", fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Inline status & error feedback
-                state.errorMessage?.let { err ->
-                    item {
-                        Surface(
-                            color = BearCrimsonContainer,
-                            shape = TileShape,
-                            border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = err,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = BearCrimson,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-                }
-
-                state.statusMessage?.let { msg ->
-                    item {
-                        Surface(
-                            color = BullEmeraldContainer,
-                            shape = TileShape,
-                            border = BorderStroke(1.dp, BullEmerald.copy(alpha = 0.4f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = BullEmerald,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Emergency Stop Strip (coss hairline card)
-                item {
-                    V2GlassCard(
-                        borderColor = if (state.settings.emergencyStop) BearCrimson.copy(alpha = 0.6f) else TerminalBorder
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 10.dp)
-                            ) {
-                                Surface(
-                                    color = BearCrimsonContainer,
-                                    border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.35f)),
-                                    shape = TileShape,
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = if (state.settings.emergencyStop) Icons.Default.Warning else Icons.Default.Block,
-                                            contentDescription = null,
-                                            tint = BearCrimson,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                Column {
-                                    Text(
-                                        text = if (state.settings.emergencyStop) "Emergency Stop Active" else "Emergency Stop",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (state.settings.emergencyStop) BearCrimson else TextPrimary
-                                    )
-                                    Text(
-                                        text = "Halts new automation while keeping exchange SL/TP intact.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary
-                                    )
-                                }
-                            }
-                            if (state.settings.emergencyStop) {
-                                OutlinedButton(
-                                    onClick = onResetEmergencyStop,
-                                    enabled = !state.isMutating && isSignedIn,
-                                    border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.7f)),
-                                    shape = ButtonShape,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("auto_mgmt_reset_estop")
-                                ) {
-                                    Text("Reset", color = BinanceGold, fontWeight = FontWeight.SemiBold)
-                                }
-                            } else {
-                                Button(
-                                    onClick = { showEmergencyConfirm = true },
-                                    enabled = !state.isMutating && isSignedIn,
-                                    shape = ButtonShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = BearCrimson,
-                                        contentColor = Color.White
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("auto_mgmt_estop_btn")
-                                ) {
-                                    Text("STOP", fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Engine Controls & Strategy Card
-                item {
-                    V2GlassCard(
-                        borderColor = if (state.settings.globalEnabled) BullEmerald.copy(alpha = 0.38f) else TerminalBorder
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        text = "Execution Engine",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = TextPrimary
-                                    )
-                                    Text(
-                                        text = "TP Split ${state.settings.tp1Pct.toInt()}/${state.settings.tp2Pct.toInt()}/${state.settings.tp3Pct.toInt()}/${state.settings.runnerPct.toInt()}% • Trend SL/TP Sync",
-                                        style = MonoCaption,
-                                        color = TextMuted
-                                    )
-                                }
-                                val isLiveEngine = state.settings.globalEnabled && !state.settings.emergencyStop
-                                V2Badge(
-                                    text = if (isLiveEngine) "ARMED" else "STANDBY",
-                                    fgColor = if (isLiveEngine) BullEmerald else TextSecondary,
-                                    shape = PillShape
-                                )
-                            }
-
-                            HorizontalDivider(color = TerminalBorder)
-
-                            MasterSwitchRow(
-                                title = "Global Auto Management",
-                                subtitle = "Authorizes auto SL placement, trend TP/SL shifts, break-even & trailing.",
-                                checked = state.settings.globalEnabled,
-                                enabled = isSignedIn && !state.isMutating && !state.settings.emergencyStop,
-                                onCheckedChange = onUpdateGlobal,
-                                tag = "switch_global_auto"
-                            )
-
-                            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.6f))
-
-                            MasterSwitchRow(
-                                title = "Binance USDⓈ-M",
-                                subtitle = formatExchangeSubtitle(
-                                    state.connectionStatusFor(AutoExchangeId.BINANCE),
-                                    state.maskedKeyFor(AutoExchangeId.BINANCE)
-                                ),
-                                checked = state.settings.binanceEnabled,
-                                enabled = isSignedIn && !state.isMutating && !state.settings.emergencyStop,
-                                onCheckedChange = onUpdateBinance,
-                                tag = "switch_binance_auto"
-                            )
-
-                            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.6f))
-
-                            MasterSwitchRow(
-                                title = "Bybit V5 Linear",
-                                subtitle = formatExchangeSubtitle(
-                                    state.connectionStatusFor(AutoExchangeId.BYBIT),
-                                    state.maskedKeyFor(AutoExchangeId.BYBIT)
-                                ),
-                                checked = state.settings.bybitEnabled,
-                                enabled = isSignedIn && !state.isMutating && !state.settings.emergencyStop,
-                                onCheckedChange = onUpdateBybit,
-                                tag = "switch_bybit_auto"
-                            )
-
-                            HorizontalDivider(color = TerminalBorder.copy(alpha = 0.6f))
-
-                            // Trailing Strategy Selector
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Trailing & Trend Mode",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                                        color = TextPrimary
-                                    )
-                                    Text(
-                                        text = "BE @ ${String.format(Locale.US, "%.1f", state.settings.breakEvenTriggerR)}R",
-                                        style = MonoCaption,
-                                        color = TextSecondary
-                                    )
-                                }
-                                val currentModeIdx = TRAILING_MODES.indexOfFirst {
-                                    it.equals(state.settings.trailingMode, ignoreCase = true)
-                                }.let { if (it >= 0) it else 2 }
-                                V2SegmentedControl(
-                                    options = TRAILING_MODES,
-                                    selectedIndex = currentModeIdx,
-                                    onSelect = { idx ->
-                                        if (isSignedIn && !state.isMutating) {
-                                            onUpdateTrailingMode(TRAILING_MODES[idx])
-                                        }
-                                    },
-                                    testTagPrefix = "seg_trailing_mode"
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(2.dp))
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                OutlinedButton(
-                                    onClick = { credentialDialogExchange = AutoExchangeId.BINANCE },
-                                    enabled = isSignedIn,
-                                    shape = ButtonShape,
-                                    border = BorderStroke(1.dp, TerminalBorder),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("btn_setup_binance_key")
-                                ) {
-                                    Text(
-                                        "Binance Key",
-                                        color = TextPrimary,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = { credentialDialogExchange = AutoExchangeId.BYBIT },
-                                    enabled = isSignedIn,
-                                    shape = ButtonShape,
-                                    border = BorderStroke(1.dp, TerminalBorder),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("btn_setup_bybit_key")
-                                ) {
-                                    Text(
-                                        "Bybit Key",
-                                        color = TextPrimary,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Button(
-                                    onClick = onReconcileNow,
-                                    enabled = isSignedIn && !state.isReconciling,
-                                    shape = ButtonShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = TextPrimary,
-                                        contentColor = ObsidianBg
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .weight(0.95f)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("btn_reconcile_positions")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Sync,
-                                        contentDescription = null,
-                                        tint = ObsidianBg,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        if (state.isReconciling) "Sync…" else "Sync",
-                                        color = ObsidianBg,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Saved Bot Config Credential Picker / Legacy Migration
-                if (savedBotConfigCredentials.isNotEmpty()) {
-                    item {
-                        V2GlassCard(borderColor = BinanceGold.copy(alpha = 0.35f)) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Default.Security, contentDescription = null, tint = BinanceGold, modifier = Modifier.size(17.dp))
+                                    Icon(Icons.Default.Lock, contentDescription = null, tint = BinanceGold, modifier = Modifier.size(18.dp))
                                     Text(
-                                        text = "Use Saved Bot Config Credentials",
+                                        text = "Sign in to manage cloud execution",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = TextPrimary
                                     )
                                 }
                                 Text(
-                                    text = "Select an API key already configured in Bot Config to verify and encrypt it server-side.",
+                                    text = "Encrypted API keys, live positions, and AI target history are strictly isolated per account.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary
                                 )
-                                savedBotConfigCredentials.forEach { saved ->
-                                    Surface(
-                                        color = TerminalSurface,
-                                        shape = TileShape,
-                                        border = BorderStroke(1.dp, TerminalBorder),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .padding(end = 8.dp)
-                                            ) {
-                                                Text(
-                                                    text = saved.label,
-                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                                    color = TextPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${saved.maskedKey} · ${saved.environment.label}",
-                                                    style = MonoCaption,
-                                                    color = TextSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    preselectedCredential = saved
-                                                    credentialDialogExchange = saved.exchange
-                                                },
-                                                enabled = isSignedIn && !state.isMutating,
-                                                shape = ButtonShape,
-                                                border = BorderStroke(1.dp, TerminalBorder),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                                modifier = Modifier
-                                                    .minimumInteractiveComponentSize()
-                                                    .testTag("use_bot_config_cred_${saved.exchangeType.lowercase(Locale.US)}")
-                                            ) {
-                                                Text("Select", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if (hasLegacyBybitCredentialsOnDevice) {
-                    item {
-                        V2GlassCard(borderColor = BinanceGold.copy(alpha = 0.35f)) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(Icons.Default.Security, contentDescription = null, tint = BinanceGold, modifier = Modifier.size(17.dp))
-                                    Text(
-                                        "On-Device Exchange Key Detected",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = TextPrimary
-                                    )
-                                }
-                                Text(
-                                    "Migrate your saved key to server-side encrypted storage (trade-only) for background position monitoring.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary
-                                )
-                                OutlinedButton(
-                                    onClick = onMigrateLegacyBybit,
-                                    enabled = isSignedIn && !state.isMutating,
+                                Button(
+                                    onClick = onOpenAccountSheet,
                                     shape = ButtonShape,
-                                    border = BorderStroke(1.dp, BinanceGold.copy(alpha = 0.5f)),
+                                    colors = ButtonDefaults.buttonColors(containerColor = BinanceGold, contentColor = Color(0xFF0A0D12)),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("btn_migrate_legacy_bybit")
+                                        .height(48.dp)
+                                        .testTag("auto_mgmt_sign_in_btn")
                                 ) {
-                                    Text("Migrate Key Safely to Server", color = BinanceGold, fontWeight = FontWeight.SemiBold)
+                                    Text("Sign In / Create Account", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     }
                 }
 
-                // Clean coss Section Switcher: Open | Closed | Activity
-                item {
+                // Error & Status Feedback Banners
+                state.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+                    item(key = "error_banner") {
+                        StatusBanner(text = err, isError = true)
+                    }
+                }
+                state.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                    item(key = "status_banner") {
+                        StatusBanner(text = msg, isError = false)
+                    }
+                }
+
+                // 2. Visually Separate Emergency Stop Strip (existing behavior preserved)
+                item(key = "emergency_stop") {
+                    EmergencyStopStrip(
+                        emergencyStop = state.settings.emergencyStop,
+                        enabled = isSignedIn && !state.isMutating,
+                        onTrigger = { confirmEmergencyDialog = true },
+                        onReset = onResetEmergencyStop
+                    )
+                }
+
+                // 3. Execution Engine Control Center
+                item(key = "execution_engine") {
+                    ExecutionEngineCard(
+                        state = state,
+                        engineStatus = engineStatus,
+                        engineStatusColor = engineStatusColor,
+                        controlsEnabled = controlsEnabled,
+                        onUpdateGlobal = onUpdateGlobal,
+                        onUpdateBinance = onUpdateBinance,
+                        onUpdateBybit = onUpdateBybit,
+                        onUpdateTrailingMode = onUpdateTrailingMode,
+                        onOpenCredentialDialog = { exchange ->
+                            preselectedSavedCredential = null
+                            credentialDialogExchange = exchange
+                        },
+                        onReconcileNow = onReconcileNow
+                    )
+                }
+
+                // Saved Bot Config Quick-Connect Card
+                if (isSignedIn && savedBotConfigCredentials.isNotEmpty()) {
+                    val missingOnServer = savedBotConfigCredentials.filter { saved ->
+                        state.credentials.none {
+                            it.exchange == saved.exchange &&
+                                it.environment == saved.environment &&
+                                it.connectionStatus.equals("CONNECTED", ignoreCase = true)
+                        }
+                    }
+                    if (missingOnServer.isNotEmpty()) {
+                        item(key = "saved_creds_picker") {
+                            SavedCredentialsCard(
+                                missingOnServer = missingOnServer,
+                                onSelect = { saved ->
+                                    preselectedSavedCredential = saved
+                                    credentialDialogExchange = saved.exchange
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Non-destructive legacy Bybit credential migration notice
+                val hasServerBybit = state.credentials.any { it.exchange == AutoExchangeId.BYBIT }
+                if (isSignedIn && hasLegacyBybitCredentialsOnDevice && !hasServerBybit) {
+                    item(key = "legacy_migration") {
+                        V2GlassCard(borderColor = InfoCyan.copy(alpha = 0.35f)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.Security, contentDescription = null, tint = InfoCyan, modifier = Modifier.size(18.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "On-device Bybit key detected",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Copy to encrypted cloud vault without deleting local Bot Config.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onMigrateLegacyBybit,
+                                    enabled = !state.isMutating,
+                                    border = BorderStroke(1.dp, InfoCyan.copy(alpha = 0.5f)),
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Text("Copy", color = InfoCyan, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Section Switcher: Open | Closed | Timeline
+                item(key = "section_switcher") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        V2SectionTitle(
-                            title = "Positions & Execution",
-                            subtitle = if (state.isReconciling) "Syncing live exchange state & trend targets…" else "Open positions are strictly separated from closed history"
-                        )
+                        if (totalUnackTargets > 0) {
+                            Surface(
+                                color = InfoCyan.copy(alpha = 0.12f),
+                                shape = PillShape,
+                                border = BorderStroke(1.dp, InfoCyan.copy(alpha = 0.38f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    V2LiveDot(color = InfoCyan, size = 6.dp)
+                                    Text(
+                                        text = "$totalUnackTargets new/updated AI target alert(s) across open positions",
+                                        style = MonoCaption.copy(fontWeight = FontWeight.SemiBold),
+                                        color = InfoCyan
+                                    )
+                                }
+                            }
+                        }
                         V2SegmentedControl(
                             options = listOf(
                                 "Open (${openPositions.size})",
                                 "Closed (${closedPositions.size})",
-                                "Activity (${state.auditLogs.size})"
+                                "Timeline ($timelineCount)"
                             ),
-                            selectedIndex = selectedSection,
-                            onSelect = { selectedSection = it },
-                            testTagPrefix = "seg_auto_mgmt_section"
+                            selectedIndex = activeSectionIndex,
+                            onSelect = { activeSectionIndex = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auto_mgmt_section_tabs")
                         )
                     }
                 }
 
-                when (selectedSection) {
+                when (activeSectionIndex) {
                     0 -> {
                         if (openPositions.isEmpty()) {
-                            item {
+                            item(key = "open_empty") {
                                 V2EmptyState(
                                     icon = Icons.Default.TrendingUp,
-                                    title = if (state.isReconciling) "Syncing Exchange Positions…" else "No Open Exchange Positions",
-                                    subtitle = if (closedPositions.isNotEmpty()) {
-                                        "All previous trades are closed (${closedPositions.size} in Closed tab). Open a position on Bybit/Binance and tap Sync."
-                                    } else {
-                                        "Auto Management tracks live open positions on your connected Bybit or Binance account. Tap Sync after opening a position."
-                                    },
-                                    accentColor = BullEmerald,
-                                    actionLabel = if (isSignedIn && !state.isReconciling) "Sync Exchange Positions" else null,
-                                    onAction = if (isSignedIn && !state.isReconciling) onReconcileNow else null
+                                    title = "No open positions detected",
+                                    subtitle = "Tap Sync Now after connecting Binance or Bybit to pull real open positions from the exchange."
                                 )
                             }
                         } else {
-                            items(openPositions, key = { it.positionKey }) { pos ->
-                                OpenManagedPositionCard(
-                                    item = pos,
+                            itemsIndexed(
+                                items = openPositions,
+                                key = { _, item -> item.positionKey }
+                            ) { idx, item ->
+                                SmartPositionCard(
+                                    item = item,
                                     settings = state.settings,
-                                    switchEnabled = isSignedIn && !state.isMutating && !state.settings.emergencyStop,
-                                    onToggle = { enabled -> onTogglePosition(pos.positionKey, enabled) }
+                                    tracking = state.targetTrackingFor(item.positionKey),
+                                    controlsEnabled = controlsEnabled,
+                                    initiallyExpanded = idx == 0,
+                                    reducedMotion = reducedMotion,
+                                    onToggle = { enabled -> onTogglePosition(item.positionKey, enabled) },
+                                    onAcknowledgeTargets = { onAcknowledgeTargets(item.positionKey) }
                                 )
                             }
                         }
@@ -779,71 +461,79 @@ fun AutoManagementScreen(
 
                     1 -> {
                         if (closedPositions.isEmpty()) {
-                            item {
+                            item(key = "closed_empty") {
                                 V2EmptyState(
                                     icon = Icons.Default.History,
-                                    title = "No Closed Positions Yet",
-                                    subtitle = "Completed positions closed via TP, Stop Loss, or manual exit appear here with stale PnL cleared.",
-                                    accentColor = TextSecondary
+                                    title = "No closed positions yet",
+                                    subtitle = "Closed positions confirmed by Binance or Bybit appear here with realized PnL."
                                 )
                             }
                         } else {
-                            items(closedPositions, key = { it.positionKey }) { pos ->
-                                ClosedManagedPositionCard(item = pos)
+                            items(
+                                items = closedPositions,
+                                key = { "closed_${it.positionKey}" }
+                            ) { item ->
+                                ClosedPositionSummaryCard(item = item)
                             }
                         }
                     }
 
                     else -> {
-                        item {
-                            ExternalAiStatusCard(state)
+                        item(key = "ai_brain_card") {
+                            ExternalAiStatusCard(state = state)
                         }
-                        if (state.auditLogs.isEmpty()) {
-                            item {
-                                V2EmptyState(
-                                    icon = Icons.Default.CheckCircle,
-                                    title = "No Audit Events Yet",
-                                    subtitle = "Verified SL placements, trend-adaptive TP updates, break-even moves, and partial closes are logged here.",
-                                    accentColor = InfoCyan
-                                )
-                            }
-                        } else {
-                            items(state.auditLogs.take(25), key = { it.id }) { log ->
-                                AuditLogRow(log)
-                            }
+                        item(key = "timeline_section") {
+                            V2SectionTitle(
+                                title = "AI Activity & Audit Timeline",
+                                trailing = {
+                                    Text(text = "Real records only", style = MonoCaption, color = TextMuted)
+                                }
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            AiActivityTimelineSection(
+                                auditLogs = state.auditLogs,
+                                events = state.events,
+                                targetHistory = allTargetHistory
+                            )
                         }
                     }
                 }
 
-                item { Spacer(modifier = Modifier.height(24.dp)) }
+                item(key = "bottom_spacer") {
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
             }
         }
     }
 
-    if (showEmergencyConfirm) {
+    if (confirmEmergencyDialog) {
         AlertDialog(
-            onDismissRequest = { showEmergencyConfirm = false },
+            onDismissRequest = { confirmEmergencyDialog = false },
             containerColor = TerminalSurfaceHigh,
-            title = { Text("Activate Emergency Stop?", color = BearCrimson, fontWeight = FontWeight.Bold) },
+            title = {
+                Text("Activate Emergency Stop?", color = BearCrimson, fontWeight = FontWeight.Bold)
+            },
             text = {
                 Text(
-                    "All Global, Exchange, and per-position Auto Management switches will be forced OFF immediately. Existing exchange stop-loss and take-profit orders remain protected.",
-                    color = TextSecondary
+                    "All automatic management switches will be turned OFF immediately. Existing Stop Loss and Take Profit orders already placed on Binance or Bybit will remain intact.",
+                    color = TextSecondary,
+                    style = MaterialTheme.typography.bodySmall
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        showEmergencyConfirm = false
+                        confirmEmergencyDialog = false
                         onEmergencyStop()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = BearCrimson, contentColor = Color.White)
+                    colors = ButtonDefaults.buttonColors(containerColor = BearCrimson, contentColor = Color(0xFF0A0D12)),
+                    modifier = Modifier.testTag("confirm_emergency_stop_btn")
                 ) {
-                    Text("STOP NOW", fontWeight = FontWeight.Bold)
+                    Text("Activate Stop", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showEmergencyConfirm = false }) {
+                TextButton(onClick = { confirmEmergencyDialog = false }) {
                     Text("Cancel", color = TextSecondary)
                 }
             }
@@ -851,22 +541,18 @@ fun AutoManagementScreen(
     }
 
     credentialDialogExchange?.let { ex ->
-        val matchingSaved = remember(savedBotConfigCredentials, ex) {
-            savedBotConfigCredentials.filter { it.exchange == ex }
-        }
-        val initialCred = preselectedCredential?.takeIf { it.exchange == ex }
         ServerCredentialDialog(
             exchange = ex,
-            defaultEnv = initialCred?.environment ?: state.settings.environment,
-            savedOptions = matchingSaved,
-            initialSelected = initialCred,
+            defaultEnv = state.settings.environment,
+            savedOptions = savedBotConfigCredentials.filter { it.exchange == ex },
+            initialSelected = preselectedSavedCredential?.takeIf { it.exchange == ex },
             onDismiss = {
                 credentialDialogExchange = null
-                preselectedCredential = null
+                preselectedSavedCredential = null
             },
             onSubmit = { env, key, secret, tradeOnly, noWithdraw, ipAck, migrated ->
                 credentialDialogExchange = null
-                preselectedCredential = null
+                preselectedSavedCredential = null
                 onSaveCredentials(ex, env, key, secret, tradeOnly, noWithdraw, ipAck, migrated)
             }
         )
@@ -874,563 +560,309 @@ fun AutoManagementScreen(
 }
 
 @Composable
-private fun MasterSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    tag: String
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+private fun StatusBanner(text: String, isError: Boolean) {
+    val fg = if (isError) BearCrimson else BullEmerald
+    val bg = if (isError) BearCrimsonContainer else BullEmeraldContainer
+    Surface(
+        color = bg.copy(alpha = 0.72f),
+        shape = TileShape,
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp)
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = TextPrimary
+            Icon(
+                imageVector = if (isError) Icons.Default.Warning else Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(16.dp)
             )
             Text(
-                text = subtitle,
+                text = text,
                 style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                color = if (isError) BearCrimson else TextPrimary,
+                modifier = Modifier.weight(1f)
             )
-        }
-        V2Switch(
-            checked = checked,
-            onCheckedChange = { if (enabled) onCheckedChange(it) },
-            useGreen = true,
-            contentDescription = title,
-            modifier = Modifier.testTag(tag)
-        )
-    }
-}
-
-@Composable
-private fun OpenManagedPositionCard(
-    item: ManagedPositionItem,
-    settings: AutoManagementSettings,
-    switchEnabled: Boolean,
-    onToggle: (Boolean) -> Unit
-) {
-    val isLong = item.side.equals("LONG", ignoreCase = true)
-    val sideColor = if (isLong) BullEmerald else BearCrimson
-    val pnlColor = if (item.unrealizedPnlUsd >= 0.0) BullEmerald else BearCrimson
-    val (baseCoin, quoteCoin) = remember(item.symbol) { splitPerpSymbol(item.symbol) }
-    val completedTps = listOf(item.tp1Completed, item.tp2Completed, item.tp3Completed).count { it }
-    val tpProgress = completedTps / 3f
-
-    val exchangeGateOn = if (item.exchange == AutoExchangeId.BINANCE) settings.binanceEnabled else settings.bybitEnabled
-    val fullyArmed = item.autoManageEnabled && settings.globalEnabled && exchangeGateOn && !settings.emergencyStop
-
-    V2GlassCard(
-        borderColor = if (fullyArmed) BullEmerald.copy(alpha = 0.35f) else TerminalBorder
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Card Header: CoinLogo + Pair + Side/Exchange Badges + Per-Position Switch
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp)
-                ) {
-                    CoinLogo(symbol = item.symbol, size = 30.dp)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "$baseCoin/$quoteCoin",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            V2Badge(
-                                text = "${item.side.uppercase(Locale.US)} ${item.leverage.toInt()}x",
-                                fgColor = sideColor,
-                                shape = BadgeShape
-                            )
-                            V2Badge(
-                                text = item.exchange.displayName,
-                                fgColor = BinanceGold,
-                                shape = BadgeShape
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            V2LiveDot(
-                                color = if (fullyArmed) BullEmerald else BinanceGold,
-                                active = fullyArmed,
-                                size = 6.dp
-                            )
-                            Text(
-                                text = "${item.environment.label} · ${item.positionMode.replace('_', ' ')} · ${if (fullyArmed) "AUTO ARMED" else "PASSIVE"}",
-                                style = MonoCaption,
-                                color = if (fullyArmed) BullEmerald else TextMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-                V2Switch(
-                    checked = item.autoManageEnabled,
-                    onCheckedChange = { if (switchEnabled) onToggle(it) },
-                    useGreen = true,
-                    contentDescription = "Auto manage ${item.symbol}",
-                    modifier = Modifier.testTag("switch_pos_${item.symbol}")
-                )
-            }
-
-            // Live Market Trend & Reversal Bar
-            if (!item.trendBias.isNullOrBlank()) {
-                val trendColor = when (item.trendBias.uppercase(Locale.US)) {
-                    "BULLISH" -> BullEmerald
-                    "BEARISH" -> BearCrimson
-                    else -> BinanceGold
-                }
-                Surface(
-                    color = TerminalSurface,
-                    border = BorderStroke(1.dp, TerminalBorder),
-                    shape = TileShape,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 11.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            V2Badge(
-                                text = item.trendBias.uppercase(Locale.US),
-                                fgColor = trendColor,
-                                shape = BadgeShape
-                            )
-                            Text(
-                                text = "Strength ${(item.trendStrength ?: 0.0).toInt()}%",
-                                style = MonoCaption,
-                                color = TextPrimary,
-                                maxLines = 1
-                            )
-                        }
-                        Text(
-                            text = "Rev Risk ${(item.reversalRisk ?: 0.0).toInt()}% · ${item.trailingMode}",
-                            style = MonoCaption,
-                            color = if ((item.reversalRisk ?: 0.0) >= 45.0) BinanceGold else TextSecondary,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            // Smart Adaptive State, ROI Peak / Giveback & Protection Scores Strip
-            val hasSmartTelemetry = !item.smartState.isNullOrBlank() || item.currentRoiPct != null || item.maxAchievedRoiPct != null || item.profitProtectionScore != null
-            if (hasSmartTelemetry) {
-                val stateLabel = (item.smartState ?: "NORMAL_MANAGEMENT").replace('_', ' ')
-                val isFailure = stateLabel.contains("FAILURE", ignoreCase = true) || !item.protectionFailureReason.isNullOrBlank()
-                val isWarning = stateLabel.contains("REVERSAL", ignoreCase = true) || (item.reversalRisk ?: 0.0) >= 56.0
-                val stateColor = when {
-                    isFailure -> BearCrimson
-                    isWarning -> BinanceGold
-                    item.profitLockActive || stateLabel.contains("LOCK", ignoreCase = true) -> BullEmerald
-                    else -> InfoCyan
-                }
-                Surface(
-                    color = if (isFailure) BearCrimson.copy(alpha = 0.12f) else TerminalSurface,
-                    border = BorderStroke(1.dp, if (isFailure) BearCrimson.copy(alpha = 0.5f) else TerminalBorder),
-                    shape = TileShape,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 11.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            V2Badge(text = stateLabel, fgColor = stateColor, shape = BadgeShape)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (item.profitLockActive) {
-                                    V2Badge(text = "PROFIT LOCK", fgColor = BullEmerald, shape = BadgeShape)
-                                }
-                                Text(
-                                    text = if (item.slConfirmed) "SL ✓" else "SL !",
-                                    style = MonoCaption.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (item.slConfirmed) BullEmerald else BearCrimson
-                                )
-                                Text(
-                                    text = if (item.tpConfirmed) "TP ✓" else "TP —",
-                                    style = MonoCaption.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (item.tpConfirmed) InfoCyan else TextMuted
-                                )
-                            }
-                        }
-                        val roiNow = item.currentRoiPct
-                        val roiMax = item.maxAchievedRoiPct
-                        val gbRoi = item.givebackRoiPct
-                        if (roiNow != null || roiMax != null) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "ROI ${roiNow?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "—"} · Peak ${roiMax?.let { String.format(Locale.US, "+%.1f%%", it) } ?: "—"}",
-                                    style = MonoCaption,
-                                    color = if ((roiNow ?: 0.0) >= 0.0) BullEmerald else BearCrimson
-                                )
-                                if (gbRoi != null && gbRoi > 0.5) {
-                                    Text(
-                                        text = String.format(Locale.US, "Giveback -%.1f%%", gbRoi),
-                                        style = MonoCaption,
-                                        color = if (gbRoi >= 12.0) BinanceGold else TextSecondary
-                                    )
-                                }
-                            }
-                        }
-                        if (item.profitProtectionScore != null || item.dataConfidenceScore != null) {
-                            Text(
-                                text = "Protect ${(item.profitProtectionScore ?: 0.0).toInt()} · Data ${(item.dataConfidenceScore ?: 0.0).toInt()}",
-                                style = MonoCaption,
-                                color = TextMuted
-                            )
-                        }
-                        if (!item.protectionFailureReason.isNullOrBlank()) {
-                            Text(
-                                text = "Protection alert: ${item.protectionFailureReason}",
-                                style = MonoCaption,
-                                color = BearCrimson
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Non-Truncated 2x2 Stat Grid
-            V2StatGrid(
-                items = listOf(
-                    Triple("Entry Price", formatPrice(item.entryPrice), TextPrimary),
-                    Triple("Mark Price", formatPrice(item.markPrice), TextPrimary),
-                    Triple(
-                        "Unrealized PnL",
-                        String.format(Locale.US, "%+.2f USD", item.unrealizedPnlUsd),
-                        pnlColor
-                    ),
-                    Triple(
-                        "Remaining Qty",
-                        "${fmtQty(item.confirmedRemainingQty)} / ${fmtQty(item.originalAuthorizedQty)}",
-                        TextPrimary
-                    )
-                )
-            )
-
-            // SL / BE / TP Protection Card
-            Surface(
-                color = TerminalSurfaceHigh,
-                border = BorderStroke(1.dp, TerminalBorder),
-                shape = TileShape,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Exchange Stop Loss", style = MonoCaption, color = TextMuted)
-                            Spacer(modifier = Modifier.height(2.dp))
-                            val slText = when {
-                                item.exchangeStopLoss != null -> formatPrice(item.exchangeStopLoss)
-                                item.suggestedSl != null -> "Plan ${formatPrice(item.suggestedSl)}"
-                                else -> "Pending"
-                            }
-                            val slColor = when {
-                                item.exchangeStopLoss != null -> BullEmerald
-                                item.suggestedSl != null -> BinanceGold
-                                else -> TextSecondary
-                            }
-                            Text(
-                                text = slText,
-                                style = MonoMetric.copy(fontWeight = FontWeight.SemiBold),
-                                color = slColor
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.End
-                        ) {
-                            Text("Exchange Final TP", style = MonoCaption, color = TextMuted)
-                            Spacer(modifier = Modifier.height(2.dp))
-                            val tpText = when {
-                                item.exchangeTakeProfit != null -> formatPrice(item.exchangeTakeProfit)
-                                item.suggestedTp3 != null -> "Plan ${formatPrice(item.suggestedTp3)}"
-                                item.suggestedTp1 != null -> "Plan ${formatPrice(item.suggestedTp1)}"
-                                else -> "Pending"
-                            }
-                            val tpColor = when {
-                                item.exchangeTakeProfit != null -> InfoCyan
-                                item.suggestedTp3 != null || item.suggestedTp1 != null -> BinanceGold
-                                else -> TextSecondary
-                            }
-                            Text(
-                                text = tpText,
-                                style = MonoMetric.copy(fontWeight = FontWeight.SemiBold),
-                                color = tpColor
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = TerminalBorder.copy(alpha = 0.7f))
-
-                    // 3-Stage TP Targets Strip
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TpStageChip(
-                            label = "TP1 ${settings.tp1Pct.toInt()}%",
-                            price = item.suggestedTp1,
-                            completed = item.tp1Completed,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TpStageChip(
-                            label = "TP2 ${settings.tp2Pct.toInt()}%",
-                            price = item.suggestedTp2,
-                            completed = item.tp2Completed,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TpStageChip(
-                            label = "TP3 ${settings.tp3Pct.toInt()}%",
-                            price = item.suggestedTp3,
-                            completed = item.tp3Completed,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = when {
-                                    item.profitLockActive -> "Profit Lock ACTIVE"
-                                    item.breakEvenActivated -> "Break-Even ACTIVE (${item.netBreakEvenPrice?.let(::formatPrice) ?: "Entry"})"
-                                    else -> "Break-Even @ +20% ROI / ${String.format(Locale.US, "%.1f", settings.breakEvenTriggerR)}R"
-                                },
-                                style = MonoCaption,
-                                color = if (item.breakEvenActivated || item.profitLockActive) BullEmerald else TextSecondary
-                            )
-                            Text(
-                                text = item.trailingStopPrice?.let { "Trail ${formatPrice(it)}" }
-                                    ?: "Mode ${item.trailingMode}",
-                                style = MonoCaption,
-                                color = InfoCyan
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { tpProgress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape),
-                            color = BullEmerald,
-                            trackColor = TerminalSurface
-                        )
-                    }
-                }
-            }
-
-            // Actionable gate or last execution message
-            val missingGateHint = buildList {
-                if (settings.emergencyStop) add("Emergency Stop ON")
-                if (!settings.globalEnabled) add("Global switch OFF")
-                if (!exchangeGateOn) add("${item.exchange.displayName} switch OFF")
-                if (!item.autoManageEnabled) add("Position switch OFF")
-            }
-            when {
-                missingGateHint.isNotEmpty() -> {
-                    Text(
-                        text = "Automation paused: ${missingGateHint.joinToString(" · ")}. Enable switches & tap Sync to auto-apply SL/TP.",
-                        style = MonoCaption,
-                        color = BinanceGold
-                    )
-                }
-                !item.lastExecutionMessage.isNullOrBlank() -> {
-                    Text(
-                        text = "${item.lastExecutionStatus ?: "SYNC"}: ${item.lastExecutionMessage}",
-                        style = MonoCaption,
-                        color = TextSecondary
-                    )
-                }
-                !item.trendSummary.isNullOrBlank() -> {
-                    Text(
-                        text = item.trendSummary,
-                        style = MonoCaption,
-                        color = TextSecondary
-                    )
-                }
-            }
         }
     }
 }
 
 @Composable
-private fun TpStageChip(
-    label: String,
-    price: Double?,
-    completed: Boolean,
-    modifier: Modifier = Modifier
+private fun EmergencyStopStrip(
+    emergencyStop: Boolean,
+    enabled: Boolean,
+    onTrigger: () -> Unit,
+    onReset: () -> Unit
 ) {
     Surface(
-        color = if (completed) BullEmeraldContainer else TerminalSurface,
-        border = BorderStroke(1.dp, if (completed) BullEmerald.copy(alpha = 0.5f) else TerminalBorder),
-        shape = BadgeShape,
-        modifier = modifier
+        color = if (emergencyStop) BearCrimsonContainer else DeepNavyCanvas,
+        shape = TileShape,
+        border = BorderStroke(1.dp, BearCrimson.copy(alpha = if (emergencyStop) 0.75f else 0.35f)),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(BearCrimsonContainer)
+            ) {
+                Icon(Icons.Default.Block, contentDescription = null, tint = BearCrimson, modifier = Modifier.size(18.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (emergencyStop) "EMERGENCY STOP ACTIVE" else "Emergency Stop",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = if (emergencyStop) BearCrimson else TextPrimary
+                )
+                Text(
+                    text = if (emergencyStop) "Automation halted. Exchange SL/TP kept intact." else "Halts new automation while keeping exchange SL/TP intact.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 2
+                )
+            }
+            Button(
+                onClick = if (emergencyStop) onReset else onTrigger,
+                enabled = enabled,
+                shape = ButtonShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (emergencyStop) TerminalSurfaceHigh else BearCrimson,
+                    contentColor = if (emergencyStop) TextPrimary else Color(0xFF0A0D12)
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(if (emergencyStop) "emergency_reset_btn" else "emergency_stop_btn")
             ) {
                 Text(
-                    text = label,
-                    style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (completed) BullEmerald else TextMuted,
-                    maxLines = 1
+                    text = if (emergencyStop) "RESUME" else "STOP",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
                 )
-                if (completed) {
-                    Text(
-                        text = "✓",
-                        style = MonoCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                        color = BullEmerald
-                    )
-                }
             }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = price?.let(::formatPrice) ?: "—",
-                style = MonoCaption.copy(fontWeight = FontWeight.SemiBold),
-                color = if (completed) BullEmerald else TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
 
 @Composable
-private fun ClosedManagedPositionCard(item: ManagedPositionItem) {
-    val isLong = item.side.equals("LONG", ignoreCase = true)
-    val sideColor = if (isLong) BullEmerald else BearCrimson
-    val (baseCoin, quoteCoin) = remember(item.symbol) { splitPerpSymbol(item.symbol) }
+private fun ExecutionEngineCard(
+    state: AutoManagementDashboardState,
+    engineStatus: String,
+    engineStatusColor: Color,
+    controlsEnabled: Boolean,
+    onUpdateGlobal: (Boolean) -> Unit,
+    onUpdateBinance: (Boolean) -> Unit,
+    onUpdateBybit: (Boolean) -> Unit,
+    onUpdateTrailingMode: (String) -> Unit,
+    onOpenCredentialDialog: (AutoExchangeId) -> Unit,
+    onReconcileNow: () -> Unit
+) {
+    val settings = state.settings
+    val selectedTrailIdx = TRAILING_MODES.indexOfFirst { it.equals(settings.trailingMode, ignoreCase = true) }.coerceAtLeast(0)
 
-    V2GlassCard(borderColor = TerminalBorder) {
+    V2GlassCard(borderColor = engineStatusColor.copy(alpha = 0.35f)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    CoinLogo(symbol = item.symbol, size = 26.dp)
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "$baseCoin/$quoteCoin",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = TextPrimary
-                            )
-                            V2Badge(text = "${item.side} ${item.leverage.toInt()}x", fgColor = sideColor)
-                            V2Badge(text = item.exchange.displayName, fgColor = BinanceGold)
-                        }
-                        Text(
-                            text = "${item.environment.label} · ${item.positionMode.replace('_', ' ')}",
-                            style = MonoCaption,
-                            color = TextMuted
-                        )
-                    }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Execution Engine",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "TP Split ${settings.tp1Pct.toInt()}/${settings.tp2Pct.toInt()}/${settings.tp3Pct.toInt()}/${settings.runnerPct.toInt()}% · Trend SL/TP Sync",
+                        style = MonoCaption,
+                        color = TextMuted
+                    )
                 }
-                V2Badge(text = "CLOSED", fgColor = TextSecondary, shape = PillShape)
+                V2Badge(text = engineStatus, fgColor = engineStatusColor, shape = PillShape)
             }
 
-            V2StatGrid(
-                items = listOf(
-                    Triple("Entry Price", formatPrice(item.entryPrice), TextPrimary),
-                    Triple("Close / Mark", formatPrice(item.markPrice), TextPrimary),
-                    Triple("Original Qty", fmtQty(item.originalAuthorizedQty), TextSecondary),
-                    Triple(
-                        "Realized PnL",
-                        if (item.realizedPnlUsd != 0.0) {
-                            String.format(Locale.US, "%+.2f USD", item.realizedPnlUsd)
-                        } else {
-                            "Settled"
-                        },
-                        if (item.realizedPnlUsd > 0.0) BullEmerald
-                        else if (item.realizedPnlUsd < 0.0) BearCrimson
-                        else TextSecondary
+            // Global switch row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Global Auto Management",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextPrimary
                     )
+                    Text(
+                        text = "Authorizes AI SL/TP shifts, break-even, profit lock & trailing.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                V2Switch(
+                    checked = settings.globalEnabled,
+                    onCheckedChange = { if (controlsEnabled) onUpdateGlobal(it) },
+                    useGreen = true,
+                    contentDescription = "Toggle Global Auto Management",
+                    modifier = Modifier
+                        .alpha(if (controlsEnabled) 1f else 0.45f)
+                        .testTag("auto_global_switch")
                 )
+            }
+
+            HorizontalDivider(color = TerminalBorder, thickness = 1.dp)
+
+            // Compact side-by-side Exchange Connection Cards
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ExchangeConnectionCard(
+                    exchange = AutoExchangeId.BINANCE,
+                    environment = settings.environment,
+                    connectionStatus = state.connectionStatusFor(AutoExchangeId.BINANCE),
+                    maskedKey = state.maskedKeyFor(AutoExchangeId.BINANCE),
+                    enabled = settings.binanceEnabled,
+                    controlsEnabled = controlsEnabled,
+                    onToggle = onUpdateBinance,
+                    onConfigure = { onOpenCredentialDialog(AutoExchangeId.BINANCE) },
+                    modifier = Modifier.weight(1f)
+                )
+                ExchangeConnectionCard(
+                    exchange = AutoExchangeId.BYBIT,
+                    environment = settings.environment,
+                    connectionStatus = state.connectionStatusFor(AutoExchangeId.BYBIT),
+                    maskedKey = state.maskedKeyFor(AutoExchangeId.BYBIT),
+                    enabled = settings.bybitEnabled,
+                    controlsEnabled = controlsEnabled,
+                    onToggle = onUpdateBybit,
+                    onConfigure = { onOpenCredentialDialog(AutoExchangeId.BYBIT) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Trailing Mode
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Trailing & Trend Mode",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "BE @ ${settings.breakEvenTriggerR}R",
+                        style = MonoCaption,
+                        color = TextMuted
+                    )
+                }
+                V2SegmentedControl(
+                    options = TRAILING_MODES,
+                    selectedIndex = selectedTrailIdx,
+                    onSelect = { idx -> onUpdateTrailingMode(TRAILING_MODES[idx]) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // Primary actions: Configure keys + Sync Now
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onOpenCredentialDialog(AutoExchangeId.BINANCE) },
+                    shape = ButtonShape,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Text("Binance Key", color = TextPrimary, fontSize = 12.sp, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { onOpenCredentialDialog(AutoExchangeId.BYBIT) },
+                    shape = ButtonShape,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Text("Bybit Key", color = TextPrimary, fontSize = 12.sp, maxLines = 1)
+                }
+                Button(
+                    onClick = onReconcileNow,
+                    enabled = !state.isReconciling && !state.isMutating,
+                    shape = ButtonShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = ObsidianBg),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .height(48.dp)
+                        .testTag("auto_sync_now_btn")
+                ) {
+                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Sync", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedCredentialsCard(
+    missingOnServer: List<SavedBotConfigCredential>,
+    onSelect: (SavedBotConfigCredential) -> Unit
+) {
+    V2GlassCard(borderColor = BinanceGold.copy(alpha = 0.35f)) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Saved in Bot Config · Ready to Encrypt",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = BinanceGold
             )
+            missingOnServer.forEach { saved ->
+                OutlinedButton(
+                    onClick = { onSelect(saved) },
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                ) {
+                    Text(
+                        text = "${saved.exchange.displayName} ${saved.environment.label} (${saved.maskedKey})",
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }
@@ -1483,39 +915,6 @@ private fun ExternalAiStatusCard(state: AutoManagementDashboardState) {
 }
 
 @Composable
-private fun AuditLogRow(log: ManagementAuditLogEntry) {
-    val outcomeColor = when (log.outcome) {
-        "CONFIRMED" -> BullEmerald
-        "VETOED", "PAUSED" -> BinanceGold
-        "FAILED", "EMERGENCY_STOP" -> BearCrimson
-        else -> InfoCyan
-    }
-    Surface(
-        color = DeepNavyCanvas,
-        shape = TileShape,
-        border = BorderStroke(1.dp, TerminalBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            V2Badge(text = log.outcome, fgColor = outcomeColor, shape = BadgeShape)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${log.symbol ?: "GLOBAL"} · ${log.actionType.replace('_', ' ')}",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = TextPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(text = log.reason, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-            }
-        }
-    }
-}
-
-@Composable
 private fun ServerCredentialDialog(
     exchange: AutoExchangeId,
     defaultEnv: AutoExchangeEnvironment,
@@ -1562,11 +961,7 @@ private fun ServerCredentialDialog(
                     color = TextSecondary
                 )
                 if (savedOptions.isNotEmpty()) {
-                    Text(
-                        text = "Saved in Bot Config",
-                        style = MonoCaption,
-                        color = BinanceGold
-                    )
+                    Text(text = "Saved in Bot Config", style = MonoCaption, color = BinanceGold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         savedOptions.forEach { saved ->
                             val isChosen = usingSavedFromConfig && env == saved.environment && apiKey == saved.apiKey
@@ -1620,11 +1015,7 @@ private fun ServerCredentialDialog(
                         }
                     }
                 }
-                Text(
-                    text = "Endpoint: $endpointHint",
-                    style = MonoCaption,
-                    color = BinanceGold
-                )
+                Text(text = "Endpoint: $endpointHint", style = MonoCaption, color = BinanceGold)
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = {
@@ -1674,15 +1065,3 @@ private fun ServerCredentialDialog(
         }
     )
 }
-
-private fun formatExchangeSubtitle(status: String, maskedKey: String?): String =
-    if (maskedKey.isNullOrBlank()) status else "$status · $maskedKey"
-
-private fun fmtQty(v: Double): String =
-    when {
-        v >= 1000.0 -> String.format(Locale.US, "%.1f", v)
-        v >= 10.0 -> String.format(Locale.US, "%.2f", v)
-        v >= 1.0 -> String.format(Locale.US, "%.3f", v)
-        v <= 0.0 -> "0"
-        else -> String.format(Locale.US, "%.4f", v)
-    }

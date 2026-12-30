@@ -854,6 +854,7 @@ fun FuturesPulseApp(
             onSaveCredentials = viewModel::saveServerExchangeCredentials,
             onMigrateLegacyBybit = viewModel::migrateLegacyBybitCredentialsToServer,
             onOpenAccountSheet = { showAccountSheet = true },
+            onAcknowledgeTargets = viewModel::acknowledgeAutoManagementTargets,
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)

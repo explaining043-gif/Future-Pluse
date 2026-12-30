@@ -155,11 +155,109 @@ data class ManagedPositionItem(
     val tpConfirmed: Boolean = false,
     val profitLockActive: Boolean = false,
     val protectionFailureReason: String? = null,
-    val lastReconciledAtMs: Long? = null
+    val lastReconciledAtMs: Long? = null,
+    val smartPlanVersion: Int = 0,
+    val lastSmartUpdateAtMs: Long? = null,
+    val smartTpSource: String? = null,
+    val smartSlSource: String? = null,
+    val lastAiEvaluatedAtMs: Long? = null,
+    val lastExecutionAtMs: Long? = null,
+    val tp1ExecutedQty: Double = 0.0,
+    val tp2ExecutedQty: Double = 0.0,
+    val tp3ExecutedQty: Double = 0.0
 ) {
     val isOpen: Boolean
         get() = !lifecycleStatus.equals("CLOSED", ignoreCase = true) && confirmedRemainingQty > 0.0
 }
+
+enum class AiTargetBadgeKind(val label: String) {
+    NONE(""),
+    NEW_TARGET("AI NEW TARGET"),
+    UPDATED_TARGET("AI UPDATED TARGET"),
+    UNCHANGED("ACTIVE")
+}
+
+enum class SmartSlStatus(val label: String) {
+    INITIAL_SL("INITIAL SL"),
+    BREAK_EVEN_ACTIVE("BREAK-EVEN ACTIVE"),
+    PROFIT_LOCK_ACTIVE("PROFIT LOCK ACTIVE"),
+    TRAILING_ACTIVE("TRAILING ACTIVE"),
+    SL_UPDATE_PENDING("SL UPDATE PENDING"),
+    SL_CONFIRMED("SL CONFIRMED"),
+    SL_PROTECTION_ERROR("SL PROTECTION ERROR")
+}
+
+enum class TrendStatusLabel(val label: String) {
+    STRONG("STRONG"),
+    HEALTHY("HEALTHY"),
+    WEAKENING("WEAKENING"),
+    REVERSAL_WARNING("REVERSAL WARNING")
+}
+
+enum class TimelineEntryCategory(val label: String) {
+    AI_DECISION("AI DECISION"),
+    ORDER_SUBMITTED("ORDER SUBMITTED"),
+    EXCHANGE_CONFIRMED("EXCHANGE CONFIRMED"),
+    EXECUTION_FAILED("EXECUTION FAILED")
+}
+
+data class AiTargetSnapshot(
+    val stage: String, // "TP1", "TP2", "TP3", "SL"
+    val currentPrice: Double,
+    val previousPrice: Double? = null,
+    val badgeKind: AiTargetBadgeKind = AiTargetBadgeKind.NEW_TARGET,
+    val reason: String? = null,
+    val source: String? = null,
+    val updatedAtMs: Long = 0L,
+    val acknowledged: Boolean = false
+)
+
+data class AiTargetChangeRecord(
+    val id: String,
+    val positionKey: String,
+    val symbol: String,
+    val stage: String,
+    val previousPrice: Double?,
+    val newPrice: Double,
+    val badgeKind: AiTargetBadgeKind,
+    val reason: String?,
+    val source: String?,
+    val updatedAtMs: Long,
+    val exchangeConfirmed: Boolean = false
+)
+
+data class PositionTargetTrackingState(
+    val positionKey: String,
+    val tp1: AiTargetSnapshot? = null,
+    val tp2: AiTargetSnapshot? = null,
+    val tp3: AiTargetSnapshot? = null,
+    val sl: AiTargetSnapshot? = null,
+    val lastSeenPlanVersion: Int = 0,
+    val history: List<AiTargetChangeRecord> = emptyList()
+) {
+    val unacknowledgedCount: Int
+        get() = listOfNotNull(tp1, tp2, tp3, sl).count {
+            !it.acknowledged && (it.badgeKind == AiTargetBadgeKind.NEW_TARGET || it.badgeKind == AiTargetBadgeKind.UPDATED_TARGET)
+        }
+
+    fun snapshotFor(stage: String): AiTargetSnapshot? = when (stage.uppercase()) {
+        "TP1" -> tp1
+        "TP2" -> tp2
+        "TP3" -> tp3
+        "SL" -> sl
+        else -> null
+    }
+}
+
+data class TargetProgressMetrics(
+    val isValid: Boolean,
+    val progressFraction: Float,
+    val progressPct: Double,
+    val distanceRemaining: Double,
+    val distancePct: Double,
+    val isTargetNear: Boolean,
+    val isCompleted: Boolean
+)
 
 data class ManagementAuditLogEntry(
     val id: String,
@@ -209,13 +307,17 @@ data class AutoManagementDashboardState(
     val externalAiStatus: ExternalAiBrainStatusUi = ExternalAiBrainStatusUi(),
     val hostingMode: String = "SCHEDULED_REST_RECONCILIATION_FREE_TIER",
     val statusMessage: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val targetTrackingByPosition: Map<String, PositionTargetTrackingState> = emptyMap()
 ) {
     val openPositions: List<ManagedPositionItem>
         get() = positions.filter { it.isOpen }
 
     val closedPositions: List<ManagedPositionItem>
         get() = positions.filter { !it.isOpen }
+
+    fun targetTrackingFor(positionKey: String): PositionTargetTrackingState? =
+        targetTrackingByPosition[positionKey]
 
     fun connectionStatusFor(exchange: AutoExchangeId): String {
         val exact = credentials.firstOrNull {

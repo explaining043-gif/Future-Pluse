@@ -310,8 +310,10 @@ export function derivePositionSignalsFromKlines(params: {
 
     const latestBarTs = params.bars15m.length > 0
         ? params.bars15m[params.bars15m.length - 1].openTimeMs + 15 * 60_000
-        : params.nowMs;
-    const effectiveTs = Math.min(params.nowMs, Math.max(latestBarTs, params.nowMs - 60_000));
+        : 0;
+    const effectiveTs = params.dataSource === "FALLBACK_LOCAL"
+        ? 0
+        : Math.min(params.nowMs, latestBarTs);
 
     const { atr: rawAtr15m, adx: adx15m, plusDi, minusDi } = computeAtrAndAdx(params.bars15m, 14);
     const atr14 = Math.max(rawAtr15m, safeMark * 0.0025);

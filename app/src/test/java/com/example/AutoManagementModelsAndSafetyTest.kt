@@ -207,4 +207,48 @@ class AutoManagementModelsAndSafetyTest {
         assertEquals("BEARISH", openPos.trendBias)
         assertEquals(0.989, openPos.suggestedSl ?: 0.0, 0.0001)
     }
+
+    @Test
+    fun liveEnvironmentNeverFallsBackToDemoOrTestnetCredential() {
+        val state = AutoManagementDashboardState(
+            settings = AutoManagementSettings(environment = AutoExchangeEnvironment.LIVE),
+            credentials = listOf(
+                com.example.model.ExchangeCredentialMetadata(
+                    exchange = AutoExchangeId.BYBIT,
+                    environment = AutoExchangeEnvironment.DEMO,
+                    apiKeyMasked = "demo...1234",
+                    connectionStatus = "CONNECTED"
+                )
+            )
+        )
+        assertEquals("NOT_CONNECTED", state.connectionStatusFor(AutoExchangeId.BYBIT))
+        assertNull(state.maskedKeyFor(AutoExchangeId.BYBIT))
+    }
+
+    @Test
+    fun smartAdaptiveFieldsDefaultSafelyAndPreserveTelemetry() {
+        val pos = com.example.model.ManagedPositionItem(
+            positionKey = "BYBIT:DEMO:BTCUSDT:LONG:0",
+            exchange = AutoExchangeId.BYBIT,
+            environment = AutoExchangeEnvironment.DEMO,
+            symbol = "BTCUSDT",
+            side = "LONG",
+            lifecycleStatus = "ACTIVE",
+            originalAuthorizedQty = 0.2,
+            confirmedRemainingQty = 0.2,
+            smartState = "PROFIT_LOCK",
+            currentRoiPct = 28.4,
+            maxAchievedRoiPct = 33.1,
+            givebackRoiPct = 4.7,
+            profitProtectionScore = 82.0,
+            dataConfidenceScore = 95.0,
+            slConfirmed = true,
+            tpConfirmed = true,
+            profitLockActive = true
+        )
+        assertEquals("PROFIT_LOCK", pos.smartState)
+        assertTrue(pos.slConfirmed)
+        assertTrue(pos.profitLockActive)
+        assertEquals(33.1, pos.maxAchievedRoiPct ?: 0.0, 0.001)
+    }
 }

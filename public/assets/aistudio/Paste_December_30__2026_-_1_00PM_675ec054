@@ -1,0 +1,942 @@
+FUTUREPLUS — SMART ADAPTIVE TP/SL SYSTEM
+
+FULL ARCHITECTURE IMPLEMENTATION & BUILD MASTER PROMPT
+
+You are the Lead Institutional Trading Systems Architect, Senior Kotlin/Android Engineer, Backend Engineer, Exchange API Integration Engineer, and Quantitative Risk Management Engineer responsible for upgrading the existing FuturePlus application.
+
+Your task is to BUILD and INTEGRATE a production-quality Smart Adaptive Take Profit and Stop Loss Management System for Binance Futures and Bybit Futures.
+
+This is an implementation task, NOT an audit-only task.
+
+You must inspect the existing project, understand its current architecture, preserve all working systems, implement the new modules, integrate them with the existing application, run tests, fix errors, and provide a complete implementation report.
+
+---
+
+1. ABSOLUTE PROJECT PRESERVATION RULES
+
+The following existing systems must be preserved:
+
+- Adaptive Trend Intelligence.
+- Hybrid Adaptive Intelligence.
+- Market Regime Classification.
+- Trend Lifecycle Engine.
+- Adaptive MTF Engine.
+- Adaptive Strategy Selection.
+- Dynamic Weighting Engine.
+- Elliott Wave integration.
+- Existing AI Signal Engine.
+- Existing Gemini AI analysis.
+- Existing Binance Futures integration.
+- Existing Bybit integration.
+- Existing cloud scanner.
+- Active-Engine-Driven Cloud Scanning.
+- Existing user-specific engine selection.
+- ORION Shadow Mode isolation.
+- Existing manual position tracking.
+- Existing notifications and UI.
+- Existing risk management and risk firewall.
+- Existing database, authentication, and archive architecture.
+
+DO NOT redesign, replace, disable, simplify, or remove Adaptive Trend Intelligence.
+
+DO NOT replace the existing signal-generation architecture with a new fixed indicator system.
+
+DO NOT introduce a second competing signal engine.
+
+The new Smart Adaptive TP/SL System must be an independent Position Management Layer that consumes the existing intelligence outputs.
+
+Reuse and extend existing modules where appropriate. Avoid duplicate implementations.
+
+Preserve existing user settings, active positions, historical data, database records, exchange connections, and existing functionality.
+
+Do not introduce paid services or mandatory paid APIs. Keep the implementation compatible with the existing $0/free-tier architecture wherever technically possible.
+
+---
+
+2. IMPLEMENTATION OBJECTIVE
+
+Build an intelligent system that automatically manages existing open trading positions.
+
+The system must dynamically determine:
+
+1. When to expand Take Profit distance.
+2. When to tighten Take Profit distance.
+3. When to move Stop Loss to Break-Even.
+4. When to move Stop Loss into guaranteed-profit territory.
+5. When to activate Adaptive Trailing Stop Loss.
+6. When to book partial profits.
+7. When to protect against profit giveback.
+8. When to detect weakening momentum.
+9. When to react to a possible trend reversal.
+10. When to close the remaining position after a confirmed reversal or trend exhaustion.
+
+The system must work independently for every position and support both LONG and SHORT positions.
+
+It must support:
+
+- Binance USDⓈ-M Futures.
+- Bybit V5 Linear Futures.
+- One-Way Mode.
+- Hedge Mode.
+- Multiple simultaneous positions.
+- Different symbols and different leverage settings.
+- App-closed cloud position monitoring.
+
+The system must NOT automatically open new trading positions as part of this implementation.
+
+It must manage positions that users have already opened and explicitly enabled for automatic management.
+
+---
+
+3. NEW SMART POSITION MANAGEMENT ARCHITECTURE
+
+Implement the following architecture, adapting names to existing project conventions where necessary.
+
+A. SmartPositionBrain
+
+Main decision-making coordinator.
+
+Responsibilities:
+
+- Receive current exchange position information.
+- Receive existing Adaptive Trend Intelligence outputs.
+- Receive current market information.
+- Calculate position-specific management state.
+- Evaluate ROI, Net PnL, trend strength, reversal risk, volatility, and profit giveback.
+- Coordinate TP, SL, partial exit, and full exit decisions.
+- Produce a deterministic management decision.
+- Never execute an exchange order directly without passing through the safety and execution layers.
+
+B. AdaptiveTpEngine
+
+Responsibilities:
+
+- Dynamically expand TP when the trend is strong.
+- Tighten TP when momentum weakens.
+- Tighten TP when reversal risk increases.
+- Maintain a profit runner when conditions support continued movement.
+- Recalculate targets using current market structure, ATR, support/resistance, Fibonacci, and existing AI intelligence outputs.
+- Avoid repeatedly modifying identical TP orders.
+- Preserve already-filled partial TP quantities.
+- Never move TP to an invalid or immediately triggerable price.
+
+C. AdaptiveSlEngine
+
+Responsibilities:
+
+- Calculate initial protective SL.
+- Calculate fee-aware Break-Even.
+- Calculate Profit Lock levels.
+- Implement ATR-based trailing.
+- Implement swing-structure trailing.
+- Implement hybrid trailing.
+- Tighten SL when trend weakness or reversal risk increases.
+- Never loosen an already-protective SL.
+
+For LONG:
+
+- SL can only move upward or remain unchanged.
+
+For SHORT:
+
+- SL can only move downward or remain unchanged.
+
+Use actual position direction, entry price, exchange position data, and current market price.
+
+Do not calculate SL using unreliable synthetic candles.
+
+D. RoiProtectionEngine
+
+Implement configurable ROI checkpoints.
+
+Initial proposed checkpoints:
+
+- +20% ROI: evaluate profit protection.
+- +30% ROI: evaluate Break-Even and Profit Lock.
+- +50% ROI: evaluate profit giveback protection.
+- +100% ROI: evaluate advanced profit protection and partial exit.
+- +150% and above: evaluate progressive profit management and runner protection.
+
+These checkpoints are management triggers, NOT fixed TP targets.
+
+Important:
+
+ROI calculations must correctly account for leverage, position direction, exchange-reported PnL, margin, and relevant costs.
+
+Do not assume that +30% ROI corresponds to the same price movement at every leverage.
+
+Use exchange-reported values wherever available and maintain consistent ROI calculation semantics.
+
+E. ProfitGivebackEngine
+
+Track:
+
+- Maximum achieved ROI.
+- Maximum achieved Net PnL.
+- Current ROI.
+- Current Net PnL.
+- Giveback percentage and amount.
+- Trend strength when maximum profit was achieved.
+- Current trend strength.
+- Reversal risk.
+
+Use configurable adaptive giveback thresholds.
+
+A reduction in ROI alone must not automatically close a position.
+
+Combine profit giveback with trend weakness, reversal risk, volatility, and position state.
+
+When protection is required:
+
+- Tighten SL.
+- Move SL into profit-lock territory when valid.
+- Tighten TP where appropriate.
+- Consider partial profit booking.
+- Preserve the runner if the trend remains healthy.
+
+F. ReversalProtectionEngine
+
+Use existing Adaptive Trend Intelligence outputs.
+
+Evaluate:
+
+- Trend Lifecycle changes.
+- Momentum weakening.
+- MTF trend disagreement.
+- Swing structure breaks.
+- Support/resistance rejection.
+- ATR and volatility changes.
+- Existing reversal detection outputs.
+- Elliott Wave context when available.
+
+Differentiate:
+
+1. Healthy pullback.
+2. Early weakening.
+3. Reversal warning.
+4. Confirmed reversal.
+5. Trend exhaustion.
+
+Do not close a position because of one weak indicator.
+
+However, do not delay protective actions until every reversal condition becomes true.
+
+Early warnings must be able to trigger protective SL tightening and TP tightening.
+
+Confirmed reversal must be able to trigger partial or full exit.
+
+CRITICAL:
+Remove the design dependency that prevents reversal protection before TP1 completion.
+
+TP1 completion must NOT be a mandatory prerequisite for reversal-based risk reduction.
+
+G. ProgressiveExitEngine
+
+Implement configurable progressive profit booking.
+
+Suggested default distribution:
+
+- Partial TP1: 25%.
+- Partial TP2: 25%.
+- Remaining runner: 50%.
+
+These are configurable defaults, not fixed mandatory values.
+
+Requirements:
+
+- Calculate percentages from the actual remaining position size.
+- Respect exchange minimum quantity and quantity step.
+- Handle positions too small for partial splitting.
+- Prevent duplicate partial exits.
+- Reconcile actual filled quantities.
+- Update remaining position size after each confirmed fill.
+- Allow reversal-based partial exit even when TP1 has not completed.
+- Close the remaining runner when confirmed trend exhaustion or reversal requires full exit.
+
+If partial quantity is below exchange minimum quantity, use a safer alternative such as tightening SL or full exit when required.
+
+Never report a partial close as completed until the exchange confirms the actual execution.
+
+---
+
+4. HYBRID ADAPTIVE DECISION LOGIC
+
+The system must combine:
+
+- Existing Adaptive Trend Intelligence.
+- ROI and Net Profit.
+- Profit giveback.
+- Market structure.
+- Trend strength.
+- Reversal risk.
+- Volatility.
+- Data confidence.
+
+Implement separate scores:
+
+- TrendStrengthScore: 0–100.
+- ReversalRiskScore: 0–100.
+- ProfitProtectionScore: 0–100.
+- DataConfidenceScore: 0–100.
+
+Scores must be normalized, explainable, and testable.
+
+Do not use arbitrary AI-generated values as exchange execution instructions.
+
+AI analysis can contribute to interpretation, but all execution decisions must pass deterministic risk validation.
+
+Suggested behaviour:
+
+STRONG TREND
+
+- Maintain or expand TP.
+- Keep the runner active.
+- Use adaptive trailing SL.
+- Avoid premature full exit.
+
+HEALTHY PULLBACK
+
+- Do not mistake a normal pullback for a reversal.
+- Preserve existing TP where appropriate.
+- Maintain or tighten protective SL only when justified.
+
+WEAKENING TREND
+
+- Tighten TP.
+- Increase profit protection.
+- Evaluate partial booking.
+- Tighten SL.
+
+REVERSAL WARNING
+
+- Prioritize protecting existing profit.
+- Move SL toward Break-Even or profit-lock level where valid.
+- Tighten TP.
+- Evaluate partial exit.
+
+CONFIRMED REVERSAL
+
+- Execute configured progressive exit or full exit.
+- Do not depend on TP1 completion.
+- Reconcile remaining position and exchange orders.
+
+---
+
+5. BREAK-EVEN AND PROFIT LOCK CALCULATIONS
+
+Implement fee-aware Break-Even.
+
+Break-Even must account for:
+
+- Entry fee.
+- Estimated exit fee.
+- Funding costs where applicable.
+- Position direction.
+- Contract quantity.
+- Exchange-specific fee calculation.
+- Relevant precision and tick size.
+
+Do not blindly set SL equal to the raw entry price and claim that it guarantees a net break-even result.
+
+Profit Lock must calculate a valid protective price that preserves a configurable portion of achieved profit.
+
+The system must consider exchange trigger-price rules and order precision.
+
+Never move an SL into a position that is invalid for the exchange or already immediately triggered.
+
+---
+
+6. SMART TRAILING STOP LOSS
+
+Implement three compatible trailing methods:
+
+1. ATR-based trailing.
+2. Swing-structure trailing.
+3. Hybrid trailing.
+
+Hybrid trailing should select or combine the methods according to:
+
+- Market regime.
+- Trend strength.
+- Volatility.
+- Recent swing structure.
+- Reversal risk.
+- Data confidence.
+
+The trailing system must be monotonic:
+
+LONG SL must never move down.
+
+SHORT SL must never move up.
+
+Use hysteresis or minimum-change thresholds to prevent unnecessary exchange order modifications.
+
+Avoid repeated update requests when the new calculated SL is effectively identical to the existing SL.
+
+---
+
+7. POSITION STATE MACHINE
+
+Implement a persistent state machine with at least:
+
+- POSITION_DETECTED.
+- INITIAL_PROTECTION.
+- NORMAL_MANAGEMENT.
+- PROFIT_PROTECTION.
+- BREAK_EVEN.
+- PROFIT_LOCK.
+- ADAPTIVE_TRAILING.
+- REVERSAL_WARNING.
+- PARTIAL_EXIT.
+- FULL_EXIT.
+- PROTECTION_FAILURE.
+- RECOVERY.
+- RECONCILIATION.
+- CLOSED.
+
+Requirements:
+
+- State transitions must be deterministic.
+- State changes must be persisted.
+- Restarting a worker must not reset protection history.
+- App restart must not lose position management state.
+- Cloud and Android must not create conflicting states.
+- Exchange data is the source of truth for actual positions and executions.
+
+Each position must maintain an independent state.
+
+Use a stable position identity incorporating:
+
+- Exchange.
+- Account identity.
+- Symbol.
+- Position side.
+- Position index or equivalent exchange identifier.
+
+Do not use symbol-only identity.
+
+---
+
+8. BINANCE FUTURES ADAPTER
+
+Integrate with the existing Binance Futures adapter.
+
+Requirements:
+
+- Read actual open positions.
+- Read actual position side and quantity.
+- Read active TP/SL orders.
+- Support current Binance Conditional/Algo Order API requirements.
+- Support One-Way and Hedge Mode.
+- Verify actual order status.
+- Verify actual fills.
+- Reconcile position quantity after partial exits.
+- Handle API errors and rate limits.
+- Respect tick size and quantity step.
+- Preserve unrelated orders.
+- Never cancel every Stop Order for a symbol without identifying the exact target position and order ownership.
+
+Use official Binance API documentation and the existing project's compatible implementation.
+
+Do not assume an old standard openOrders endpoint provides all conditional order information.
+
+---
+
+9. BYBIT V5 ADAPTER
+
+Integrate with the existing Bybit V5 Linear Futures adapter.
+
+Requirements:
+
+- Read actual position information.
+- Read actual position size.
+- Read actual average entry price.
+- Read actual leverage.
+- Read actual position index.
+- Read active TP/SL configuration.
+- Use the appropriate Bybit trading-stop functionality.
+- Support Full and Partial TP/SL modes.
+- Respect Hedge Mode positionIdx.
+- Verify actual execution using order and execution history.
+- Reconcile actual closed quantities.
+- Handle API errors and rate limits.
+- Handle minimum order quantity and quantity steps.
+- Correctly handle Bybit response codes such as 34040.
+
+CRITICAL:
+A successful request or a Bybit response code must not automatically mean that the requested SL or TP is confirmed.
+
+If slConfirmed is false or the exchange response is ambiguous, do not mark the position as protected.
+
+Use exchange queries to verify the resulting state.
+
+Do not cancel unrelated conditional orders.
+
+Do not assume all StopOrders returned for a symbol belong to the same position.
+
+---
+
+10. EXECUTION SAFETY AND IDEMPOTENCY
+
+Create a centralized PositionOrderPlanner and ExchangeOrderVerifier.
+
+All exchange-changing actions must pass through:
+
+1. Position identity verification.
+2. Current exchange position verification.
+3. User auto-management permission verification.
+4. Data freshness verification.
+5. Risk Firewall.
+6. Order validity verification.
+7. Idempotency claim.
+8. Exchange request.
+9. Exchange response verification.
+10. Persistent execution-state update.
+11. Reconciliation.
+
+Implement a proper idempotency lifecycle:
+
+- PENDING or CLAIMED before sending the exchange request.
+- SUBMITTED after request transmission.
+- CONFIRMED after exchange verification.
+- FAILED after confirmed failure.
+- UNKNOWN when outcome is ambiguous and requires reconciliation.
+
+Never write a successful idempotency record only after the exchange POST.
+
+Never blindly retry an ambiguous order request.
+
+Use a reconciliation query before retrying.
+
+Prevent concurrent Android and Cloud workers from submitting duplicate orders for the same position and action.
+
+Use transactional locking or another reliable distributed coordination mechanism supported by the existing backend.
+
+---
+
+11. DATA QUALITY AND SAFETY FIREWALL
+
+The system must validate:
+
+- Market data timestamps.
+- Exchange connectivity.
+- Position data freshness.
+- Order data freshness.
+- Candle completeness.
+- Price validity.
+- API permissions.
+- Position quantity.
+- Symbol precision.
+- Exchange trading status.
+
+Do not artificially update stale timestamps.
+
+Do not use synthetic ±0.5% bars as valid confirmation for initial SL installation.
+
+Do not silently ignore critical errors.
+
+Replace silent error swallowing with structured error logging and appropriate recovery.
+
+If data is stale or unreliable:
+
+- Do not make an unsafe TP/SL modification.
+- Preserve existing exchange-side protection.
+- Trigger recovery or reconciliation.
+- Clearly show the protection status.
+
+If initial SL installation fails:
+
+- Mark the position as UNPROTECTED or PROTECTION_FAILURE.
+- Trigger immediate recovery attempts under bounded retry rules.
+- Notify the user.
+- Never falsely show ACTIVE protection.
+
+If the exchange connection fails, clearly distinguish between:
+
+- Locally calculated protection.
+- Order request submitted.
+- Exchange-confirmed protection.
+- Protection unavailable.
+
+---
+
+12. CLOUD POSITION MONITORING
+
+Implement cloud-side position management using the existing Supabase infrastructure.
+
+Preserve the current cloud scanner architecture.
+
+Do not make Smart Position Management depend on the app remaining open.
+
+Requirements:
+
+- Cloud monitoring for opted-in positions.
+- Exchange-side protective SL remains active independently.
+- Market data updates trigger management evaluation.
+- Scheduler acts as a recovery and reconciliation mechanism.
+- Avoid relying only on a slow periodic scheduler for urgent reversal protection.
+- Use supported WebSocket infrastructure where practical and affordable.
+- Keep cloud operations within existing free-tier constraints.
+- Avoid excessive database polling and API requests.
+- Handle worker crashes and restarts.
+- Recover pending executions safely.
+- Reconcile positions after reconnection.
+- Synchronize missed state changes to Android.
+
+Cloud and Android must share consistent position identity, state definitions, and decision semantics.
+
+Avoid duplicate management execution.
+
+---
+
+13. USER OPT-IN AND POSITION ISOLATION
+
+Automatic position management must only operate for positions explicitly enabled by the user.
+
+Preserve manual position tracking.
+
+Do not automatically enable management for every existing position without user authorization.
+
+Support:
+
+- Global Auto Position Management setting.
+- Exchange-specific enable/disable.
+- Position-specific opt-in.
+- Clear ARMED / ACTIVE / DISABLED status.
+- Clear DEMO / TESTNET / LIVE environment indication.
+- Independent management for every position.
+
+A user disabling management must not accidentally remove an existing protective exchange-side SL.
+
+Provide a safe process for disabling management and explain any remaining exchange-side orders.
+
+---
+
+14. DATABASE AND PERSISTENCE
+
+Inspect existing schema before adding tables or columns.
+
+Reuse existing position-management structures where possible.
+
+If new schema is genuinely required:
+
+- Create backward-compatible migrations.
+- Preserve existing records.
+- Add appropriate user and position isolation.
+- Apply Row Level Security.
+- Avoid exposing exchange credentials.
+- Persist state transitions.
+- Persist profit milestones.
+- Persist maximum achieved ROI and Net PnL.
+- Persist partial exit history.
+- Persist order verification results.
+- Persist idempotency records.
+- Persist recovery status.
+
+Never put private API keys, secret keys, or service-role keys into the Android APK.
+
+Never print or expose secret values in logs or reports.
+
+Do not overwrite production data.
+
+---
+
+15. ANDROID INTEGRATION
+
+Integrate with existing Kotlin, Jetpack Compose, MVVM, and current navigation.
+
+Preserve the existing UI design.
+
+Do not redesign unrelated screens.
+
+Add clear position-management information to the existing relevant position UI.
+
+Display:
+
+- Smart Management Enabled/Disabled.
+- Current TP.
+- Current SL.
+- Exchange-confirmed SL status.
+- Exchange-confirmed TP status.
+- Break-Even status.
+- Profit Lock status.
+- Trailing status.
+- Current ROI.
+- Maximum achieved ROI.
+- Profit Giveback.
+- Partial TP completion.
+- Remaining position size.
+- Trend state.
+- Reversal warning.
+- Last successful exchange synchronization.
+- Any protection failure.
+
+Use clear status labels.
+
+Never display a locally calculated TP/SL as exchange-confirmed.
+
+Preserve current notifications and existing notification behaviour.
+
+Do not add unnecessary screens or decorative UI changes.
+
+---
+
+16. TESTING REQUIREMENTS
+
+Create comprehensive automated tests.
+
+Minimum required scenarios:
+
+TP Tests
+
+- Strong LONG trend expands TP.
+- Strong SHORT trend expands TP.
+- Weakening trend tightens TP.
+- Reversal warning tightens TP.
+- Confirmed reversal triggers exit logic.
+- TP changes do not reset filled partial quantities.
+
+SL Tests
+
+- Initial SL installed.
+- LONG SL never moves downward.
+- SHORT SL never moves upward.
+- Fee-aware Break-Even calculation.
+- Profit Lock calculation.
+- ATR trailing.
+- Swing trailing.
+- Hybrid trailing.
+- Invalid trigger price rejected.
+- Existing protective SL preserved.
+
+ROI Tests
+
+- 20% checkpoint.
+- 30% checkpoint.
+- 50% checkpoint.
+- 100% checkpoint.
+- 150% checkpoint.
+- Different leverage levels.
+- Different position sizes.
+- Fee and funding effects.
+- Profit giveback.
+- ROI falls while trend remains strong.
+- ROI falls during confirmed reversal.
+
+Progressive Exit Tests
+
+- TP1 partial execution.
+- TP2 partial execution.
+- Remaining runner.
+- Minimum quantity restrictions.
+- Position too small to split.
+- Reversal before TP1.
+- Partial execution response ambiguity.
+- Duplicate exit prevention.
+
+Exchange Tests
+
+- Binance One-Way Mode.
+- Binance Hedge Mode.
+- Bybit One-Way Mode.
+- Bybit Hedge Mode.
+- Bybit positionIdx.
+- Bybit 34040 handling.
+- Conditional order reconciliation.
+- Order timeout.
+- API permission failure.
+- Stale market data.
+- Duplicate request.
+- Worker restart.
+- Cloud/Android concurrent execution.
+- Exchange position manually closed.
+- Partial position manually reduced.
+
+Use mocks and simulated exchanges for automated tests.
+
+Do not place live orders as part of testing.
+
+---
+
+17. DEMO AND TESTNET VALIDATION
+
+All new exchange execution functionality must be validated in DEMO/TESTNET before any live activation.
+
+Required validation:
+
+- Install initial SL.
+- Update TP.
+- Move SL to Break-Even.
+- Move SL into Profit Lock.
+- Partial profit booking.
+- Trailing SL.
+- Reversal exit.
+- Full position close.
+- Order verification.
+- Duplicate prevention.
+- Recovery after timeout.
+- Recovery after worker restart.
+- Hedge Mode isolation.
+
+Do not switch any user's live trading configuration automatically.
+
+Do not use real funds for tests.
+
+Do not claim successful live execution based on unit tests or simulated responses.
+
+---
+
+18. IMPLEMENTATION EXECUTION PLAN
+
+Execute the implementation in the following phases.
+
+PHASE 1 — PROJECT INTEGRATION PREPARATION
+
+- Inspect the actual project structure.
+- Identify existing position management modules.
+- Identify existing Binance and Bybit adapters.
+- Identify existing Cloud Functions and database structures.
+- Identify reusable logic.
+- Create a secure backup or use the project's established version-control recovery mechanism.
+- Document existing interfaces and compatibility constraints.
+
+This phase is preparation for implementation, not the final deliverable.
+
+PHASE 2 — SMART DECISION ENGINE
+
+Implement:
+
+- SmartPositionBrain.
+- AdaptiveTpEngine.
+- AdaptiveSlEngine.
+- RoiProtectionEngine.
+- ProfitGivebackEngine.
+- ReversalProtectionEngine.
+- ProgressiveExitEngine.
+- PositionStateMachine.
+
+Integrate with existing Adaptive Trend Intelligence outputs.
+
+PHASE 3 — EXCHANGE EXECUTION SAFETY
+
+Implement or upgrade:
+
+- PositionOrderPlanner.
+- ExchangeOrderVerifier.
+- Idempotency lifecycle.
+- Binance adapter.
+- Bybit V5 adapter.
+- Hedge-safe order management.
+- Position reconciliation.
+- Recovery handling.
+
+PHASE 4 — CLOUD AND ANDROID INTEGRATION
+
+Implement:
+
+- Cloud position monitoring.
+- Persistent position state.
+- Worker recovery.
+- Android status integration.
+- Notifications.
+- Position-specific opt-in.
+- Exchange status synchronization.
+
+PHASE 5 — VALIDATION
+
+- Run all relevant existing tests.
+- Run new tests.
+- Run regression tests.
+- Run Android compilation.
+- Run cloud/backend build checks.
+- Fix implementation errors.
+- Perform Demo/Testnet validation where credentials and infrastructure are available.
+
+Do not claim a phase is completed unless its actual implementation and validation evidence exists.
+
+---
+
+19. IMPLEMENTATION RULES
+
+1. Do not stop after generating an audit report.
+2. Do not merely describe recommended changes.
+3. Implement the actual required source-code changes.
+4. Do not replace existing working modules unnecessarily.
+5. Do not create duplicate engines.
+6. Do not break existing signal generation.
+7. Do not change Adaptive Trend Intelligence behaviour.
+8. Do not remove existing risk protections.
+9. Do not make unverified assumptions about remote Supabase deployments.
+10. Do not claim access to unavailable remote resources.
+11. Do not expose private credentials.
+12. Do not execute live exchange orders.
+13. Do not activate live automatic trading without a separate explicit user authorization.
+14. Use DEMO/TESTNET for execution validation.
+15. Keep the implementation compatible with the existing project and its free-tier infrastructure.
+16. If a required external resource is unavailable, implement what can be safely implemented locally and clearly identify the remaining integration requirement.
+17. Do not silently skip failed tests.
+18. Do not mark an order as successful without exchange confirmation.
+19. Do not report a feature as implemented when only its interface or placeholder exists.
+20. Preserve existing user data and active positions.
+
+If a critical architecture conflict is discovered, explain it and use the safest backward-compatible solution. Do not silently remove existing functionality to make the new system compile.
+
+---
+
+20. FINAL DELIVERABLE
+
+After implementation, provide a detailed report containing:
+
+1. New modules created.
+2. Existing modules modified.
+3. Existing modules reused.
+4. Exact TP decision logic.
+5. Exact SL decision logic.
+6. ROI protection logic.
+7. Profit giveback logic.
+8. Reversal protection logic.
+9. Progressive exit logic.
+10. Binance integration status.
+11. Bybit integration status.
+12. Cloud monitoring status.
+13. Android integration status.
+14. Database changes and migration status.
+15. Test results with actual pass/fail counts.
+16. Android build result.
+17. Backend build result.
+18. Demo/Testnet validation results.
+19. Remaining limitations.
+20. Any manual setup required.
+
+Separate every item into:
+
+- IMPLEMENTED AND VERIFIED.
+- IMPLEMENTED BUT NOT REMOTELY VERIFIED.
+- NOT IMPLEMENTED.
+- BLOCKED BY MISSING ACCESS OR CONFIGURATION.
+
+Provide exact file paths for important changes.
+
+Provide actual test output or verifiable test evidence.
+
+Do not provide fabricated test results.
+
+---
+
+FINAL DIRECTIVE
+
+BUILD THE FUTUREPLUS SMART ADAPTIVE TP/SL MANAGEMENT SYSTEM.
+
+This is a real implementation task.
+
+The final system must intelligently adapt Take Profit distance, protect profits, move Stop Loss to fee-aware Break-Even, implement adaptive profit locking, use intelligent trailing, detect trend weakening and reversal, progressively book profits, and manage remaining positions safely.
+
+Support Binance Futures and Bybit V5.
+
+Preserve the existing Adaptive Trend Intelligence and all existing working functionality.
+
+Do not begin live trading or send live exchange orders.
+
+Complete the implementation and validation work that can safely be performed in the available project environment.
+
+Start by examining the actual project, then proceed with implementation rather than returning an audit-only report.

@@ -43,6 +43,9 @@ export interface ExchangePosition {
     stopLoss: number | null;
     takeProfit: number | null;
     exchangeUpdatedAtMs: number;
+    createdTimeMs?: number;
+    slOrderMode?: "FULL" | "PARTIAL" | null;
+    tpOrderMode?: "FULL" | "PARTIAL" | null;
 }
 
 export interface ReduceOnlyCloseRequest {

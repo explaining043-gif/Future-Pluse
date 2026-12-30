@@ -1056,6 +1056,92 @@ private fun OpenManagedPositionCard(
                 }
             }
 
+            // Smart Adaptive State, ROI Peak / Giveback & Protection Scores Strip
+            val hasSmartTelemetry = !item.smartState.isNullOrBlank() || item.currentRoiPct != null || item.maxAchievedRoiPct != null || item.profitProtectionScore != null
+            if (hasSmartTelemetry) {
+                val stateLabel = (item.smartState ?: "NORMAL_MANAGEMENT").replace('_', ' ')
+                val isFailure = stateLabel.contains("FAILURE", ignoreCase = true) || !item.protectionFailureReason.isNullOrBlank()
+                val isWarning = stateLabel.contains("REVERSAL", ignoreCase = true) || (item.reversalRisk ?: 0.0) >= 56.0
+                val stateColor = when {
+                    isFailure -> BearCrimson
+                    isWarning -> BinanceGold
+                    item.profitLockActive || stateLabel.contains("LOCK", ignoreCase = true) -> BullEmerald
+                    else -> InfoCyan
+                }
+                Surface(
+                    color = if (isFailure) BearCrimson.copy(alpha = 0.12f) else TerminalSurface,
+                    border = BorderStroke(1.dp, if (isFailure) BearCrimson.copy(alpha = 0.5f) else TerminalBorder),
+                    shape = TileShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            V2Badge(text = stateLabel, fgColor = stateColor, shape = BadgeShape)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (item.profitLockActive) {
+                                    V2Badge(text = "PROFIT LOCK", fgColor = BullEmerald, shape = BadgeShape)
+                                }
+                                Text(
+                                    text = if (item.slConfirmed) "SL ✓" else "SL !",
+                                    style = MonoCaption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (item.slConfirmed) BullEmerald else BearCrimson
+                                )
+                                Text(
+                                    text = if (item.tpConfirmed) "TP ✓" else "TP —",
+                                    style = MonoCaption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (item.tpConfirmed) InfoCyan else TextMuted
+                                )
+                            }
+                        }
+                        val roiNow = item.currentRoiPct
+                        val roiMax = item.maxAchievedRoiPct
+                        val gbRoi = item.givebackRoiPct
+                        if (roiNow != null || roiMax != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "ROI ${roiNow?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "—"} · Peak ${roiMax?.let { String.format(Locale.US, "+%.1f%%", it) } ?: "—"}",
+                                    style = MonoCaption,
+                                    color = if ((roiNow ?: 0.0) >= 0.0) BullEmerald else BearCrimson
+                                )
+                                if (gbRoi != null && gbRoi > 0.5) {
+                                    Text(
+                                        text = String.format(Locale.US, "Giveback -%.1f%%", gbRoi),
+                                        style = MonoCaption,
+                                        color = if (gbRoi >= 12.0) BinanceGold else TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                        if (item.profitProtectionScore != null || item.dataConfidenceScore != null) {
+                            Text(
+                                text = "Protect ${(item.profitProtectionScore ?: 0.0).toInt()} · Data ${(item.dataConfidenceScore ?: 0.0).toInt()}",
+                                style = MonoCaption,
+                                color = TextMuted
+                            )
+                        }
+                        if (!item.protectionFailureReason.isNullOrBlank()) {
+                            Text(
+                                text = "Protection alert: ${item.protectionFailureReason}",
+                                style = MonoCaption,
+                                color = BearCrimson
+                            )
+                        }
+                    }
+                }
+            }
+
             // Non-Truncated 2x2 Stat Grid
             V2StatGrid(
                 items = listOf(
@@ -1171,13 +1257,13 @@ private fun OpenManagedPositionCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (item.breakEvenActivated) {
-                                    "Break-Even ACTIVE (${item.netBreakEvenPrice?.let(::formatPrice) ?: "Entry"})"
-                                } else {
-                                    "Break-Even @ ${String.format(Locale.US, "%.1f", settings.breakEvenTriggerR)}R"
+                                text = when {
+                                    item.profitLockActive -> "Profit Lock ACTIVE"
+                                    item.breakEvenActivated -> "Break-Even ACTIVE (${item.netBreakEvenPrice?.let(::formatPrice) ?: "Entry"})"
+                                    else -> "Break-Even @ +20% ROI / ${String.format(Locale.US, "%.1f", settings.breakEvenTriggerR)}R"
                                 },
                                 style = MonoCaption,
-                                color = if (item.breakEvenActivated) BullEmerald else TextSecondary
+                                color = if (item.breakEvenActivated || item.profitLockActive) BullEmerald else TextSecondary
                             )
                             Text(
                                 text = item.trailingStopPrice?.let { "Trail ${formatPrice(it)}" }

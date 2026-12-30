@@ -188,8 +188,9 @@ export function evaluateExecutionFirewall(req: ExecutionFirewallRequest): Execut
         requiresPauseAutomation = true;
         vetoReasons.push(`Stale market data (age=${Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : "NaN"}s)`);
     }
-    if (req.isDataReliable === false && req.actionKind !== "SET_INITIAL_SL") {
-        vetoReasons.push("Exchange market data unavailable or unreliable — preserving existing SL/TP without destructive changes");
+    if (req.isDataReliable === false) {
+        requiresPauseAutomation = true;
+        vetoReasons.push("Exchange market data unavailable or unreliable — refusing synthetic SL/TP or destructive updates");
     }
     if (
         req.incomingSmartPlanVersion !== undefined &&

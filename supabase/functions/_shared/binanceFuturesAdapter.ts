@@ -262,12 +262,20 @@ export class BinanceFuturesAdapter {
             const offset = await this.syncServerTime();
             const mode = await this.getPositionMode();
             await this.signedRequest<any[]>("GET", "/fapi/v2/positionRisk");
+            let canTradeFutures = false;
+            try {
+                const acct = await this.signedRequest<{ canTrade?: boolean; canWithdraw?: boolean }>("GET", "/fapi/v2/account");
+                canTradeFutures = acct?.canTrade === true;
+            } catch {
+                // Keep false if account permission probe fails or key lacks account read permission
+                canTradeFutures = false;
+            }
             return {
                 connected: true,
                 exchange: "BINANCE",
                 environment: this.creds.environment,
                 canReadPositions: true,
-                canTradeFutures: true, // Confirmed only via key permissions on Binance dashboard; no order placed on probe
+                canTradeFutures,
                 withdrawalsEnabled: null,
                 positionMode: mode,
                 serverTimeOffsetMs: offset,
@@ -315,15 +323,20 @@ export class BinanceFuturesAdapter {
 
     async fetchOpenPositions(): Promise<ExchangePosition[]> {
         const mode = await this.getPositionMode();
-        const [riskRows, openOrders] = await Promise.all([
+        const [riskRows, openOrders, algoOrders] = await Promise.all([
             this.signedRequest<any[]>("GET", "/fapi/v2/positionRisk"),
-            this.signedRequest<any[]>("GET", "/fapi/v1/openOrders").catch(() => [])
+            this.signedRequest<any[]>("GET", "/fapi/v1/openOrders").catch(() => []),
+            this.signedRequest<any[]>("GET", "/fapi/v1/openAlgoOrders").catch(() => [])
         ]);
+        const normalizedOrders = [
+            ...(Array.isArray(openOrders) ? openOrders : []),
+            ...(Array.isArray(algoOrders) ? algoOrders : (Array.isArray((algoOrders as any)?.orders) ? (algoOrders as any).orders : []))
+        ];
         return parseBinancePositionRiskRows(
             Array.isArray(riskRows) ? riskRows : [],
             this.creds.environment,
             mode === "HEDGE",
-            Array.isArray(openOrders) ? openOrders : []
+            normalizedOrders
         );
     }
 

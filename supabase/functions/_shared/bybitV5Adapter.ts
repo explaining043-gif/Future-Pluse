@@ -107,6 +107,10 @@ export function parseBybitPositionRows(
         const tpRaw = Number(row?.takeProfit ?? 0);
         const liqRaw = Number(row?.liqPrice ?? 0);
 
+        const createdRaw = Number(row?.createdTime ?? 0);
+        const modeRaw = String(row?.tpslMode ?? "").toUpperCase();
+        const tpslMode: "FULL" | "PARTIAL" | null = modeRaw === "FULL" ? "FULL" : (modeRaw === "PARTIAL" ? "PARTIAL" : null);
+
         out.push({
             exchange: "BYBIT",
             environment,
@@ -122,7 +126,10 @@ export function parseBybitPositionRows(
             liquidationPrice: Number.isFinite(liqRaw) && liqRaw > 0 ? liqRaw : null,
             stopLoss: Number.isFinite(slRaw) && slRaw > 0 ? slRaw : null,
             takeProfit: Number.isFinite(tpRaw) && tpRaw > 0 ? tpRaw : null,
-            exchangeUpdatedAtMs: Number(row?.updatedTime ?? Date.now()) || Date.now()
+            exchangeUpdatedAtMs: Number(row?.updatedTime ?? Date.now()) || Date.now(),
+            createdTimeMs: Number.isFinite(createdRaw) && createdRaw > 0 ? createdRaw : undefined,
+            slOrderMode: slRaw > 0 ? tpslMode : null,
+            tpOrderMode: tpRaw > 0 ? tpslMode : null
         });
     }
     return out;
@@ -244,6 +251,27 @@ export class BybitV5Adapter {
     async checkPermissionsAndConnectivity(): Promise<ExchangePermissionCheckResult> {
         try {
             const offset = await this.syncServerTime();
+            let canTradeFutures = false;
+            let withdrawalsEnabled: boolean | null = null;
+            try {
+                const keyInfo = await this.signedRequest<{
+                    readOnly?: number;
+                    permissions?: {
+                        ContractTrade?: string[];
+                        Wallet?: string[];
+                    };
+                }>("GET", "/v5/user/query-api", {}, 1);
+                const r = keyInfo.result ?? {};
+                const contractPerms = Array.isArray(r.permissions?.ContractTrade) ? r.permissions!.ContractTrade! : [];
+                const walletPerms = Array.isArray(r.permissions?.Wallet) ? r.permissions!.Wallet! : [];
+                const isReadOnly = r.readOnly === 1;
+                canTradeFutures = !isReadOnly && (contractPerms.includes("Order") || contractPerms.includes("Position") || contractPerms.length > 0);
+                withdrawalsEnabled = walletPerms.some((p) => p.toLowerCase().includes("withdraw"));
+            } catch {
+                // If /v5/user/query-api is unsupported in mock/demo or blocked, do NOT falsely claim trade permission
+                canTradeFutures = false;
+                withdrawalsEnabled = null;
+            }
             const positions = await this.fetchOpenPositions();
             const hasHedge = positions.some((p) => p.positionMode === "HEDGE");
             return {
@@ -251,8 +279,8 @@ export class BybitV5Adapter {
                 exchange: "BYBIT",
                 environment: this.creds.environment,
                 canReadPositions: true,
-                canTradeFutures: true, // Confirmed on user API key permissions; probe is read-only
-                withdrawalsEnabled: null,
+                canTradeFutures,
+                withdrawalsEnabled,
                 positionMode: positions.length > 0 ? (hasHedge ? "HEDGE" : "ONE_WAY") : null,
                 serverTimeOffsetMs: offset,
                 error: null
@@ -274,9 +302,8 @@ export class BybitV5Adapter {
 
     async fetchSymbolRules(symbol: string): Promise<ExchangeSymbolRules> {
         const cleanSym = symbol.trim().toUpperCase();
-        const candidateBases = this.baseUrl === "https://api.bybit.com"
-            ? [this.baseUrl]
-            : [this.baseUrl, "https://api.bybit.com"];
+        // Strict environment isolation: never silently mix mainnet instrument specs into DEMO/TESTNET.
+        const candidateBases = [this.baseUrl];
 
         let info: any = null;
         let lastErr: string | null = null;
@@ -314,15 +341,102 @@ export class BybitV5Adapter {
     }
 
     async fetchOpenPositions(): Promise<ExchangePosition[]> {
-        const res = await this.signedRequest<{ list?: any[] }>("GET", "/v5/position/list", {
-            category: "linear",
-            settleCoin: "USDT",
-            limit: 200
-        });
-        return parseBybitPositionRows(
-            Array.isArray(res.result?.list) ? res.result.list : [],
-            this.creds.environment
-        );
+        const fetchSettleCoin = async (settleCoin: "USDT" | "USDC"): Promise<any[]> => {
+            const collected: any[] = [];
+            let cursor = "";
+            for (let page = 0; page < 5; page++) {
+                const params: Record<string, string | number> = {
+                    category: "linear",
+                    settleCoin,
+                    limit: 200
+                };
+                if (cursor) params.cursor = cursor;
+                const res = await this.signedRequest<{ list?: any[]; nextPageCursor?: string }>(
+                    "GET",
+                    "/v5/position/list",
+                    params
+                );
+                const rows = Array.isArray(res.result?.list) ? res.result.list : [];
+                collected.push(...rows);
+                const next = typeof res.result?.nextPageCursor === "string" ? res.result.nextPageCursor.trim() : "";
+                if (!next || next === cursor) break;
+                cursor = next;
+            }
+            return collected;
+        };
+
+        const usdtRows = await fetchSettleCoin("USDT");
+        const usdcRows = await fetchSettleCoin("USDC").catch(() => []);
+        const positions = parseBybitPositionRows([...usdtRows, ...usdcRows], this.creds.environment);
+
+        // Best-effort check for Partial TP/SL StopOrders when position-level SL/TP is empty
+        const missingSlOrTp = positions.filter((p) => p.stopLoss === null || p.takeProfit === null);
+        if (missingSlOrTp.length > 0) {
+            try {
+                const stopRes = await this.signedRequest<{ list?: any[] }>("GET", "/v5/order/realtime", {
+                    category: "linear",
+                    orderFilter: "StopOrder",
+                    limit: 50
+                }, 1);
+                const stopOrders = Array.isArray(stopRes.result?.list) ? stopRes.result.list : [];
+                for (const pos of positions) {
+                    const matched = stopOrders.filter((o) =>
+                        String(o?.symbol ?? "").toUpperCase() === pos.symbol &&
+                        Number(o?.positionIdx ?? 0) === pos.positionIdx &&
+                        (o?.reduceOnly === true || o?.closeOnTrigger === true || String(o?.stopOrderType ?? "").toLowerCase().includes("stop") || String(o?.stopOrderType ?? "").toLowerCase().includes("takeprofit"))
+                    );
+                    for (const ord of matched) {
+                        const type = String(ord?.stopOrderType ?? "").toLowerCase();
+                        const trigger = Number(ord?.triggerPrice ?? 0);
+                        if (!Number.isFinite(trigger) || trigger <= 0) continue;
+                        if (pos.stopLoss === null && (type.includes("stoploss") || type.includes("partialstoploss"))) {
+                            pos.stopLoss = trigger;
+                            pos.slOrderMode = type.includes("partial") ? "PARTIAL" : "FULL";
+                        }
+                        if (pos.takeProfit === null && (type.includes("takeprofit") || type.includes("partialtakeprofit"))) {
+                            pos.takeProfit = trigger;
+                            pos.tpOrderMode = type.includes("partial") ? "PARTIAL" : "FULL";
+                        }
+                    }
+                }
+            } catch {
+                // Keep position-list values if realtime StopOrder lookup fails
+            }
+        }
+        return positions;
+    }
+
+    /**
+     * Best-effort lookup of recent closed-pnl records to confirm STOP_LOSS_HIT accurately.
+     */
+    async fetchClosedPnlReasons(lookbackMs = 24 * 60 * 60 * 1000): Promise<Map<string, "STOP_LOSS_HIT" | "CLOSED">> {
+        const reasons = new Map<string, "STOP_LOSS_HIT" | "CLOSED">();
+        try {
+            const startTime = Math.max(0, Date.now() - lookbackMs);
+            const res = await this.signedRequest<{ list?: any[] }>("GET", "/v5/position/closed-pnl", {
+                category: "linear",
+                startTime,
+                limit: 50
+            }, 1);
+            const list = Array.isArray(res.result?.list) ? res.result.list : [];
+            for (const row of list) {
+                const symbol = String(row?.symbol ?? "").trim().toUpperCase();
+                if (!symbol) continue;
+                const execType = String(row?.execType ?? "").toLowerCase();
+                const closedPnl = Number(row?.closedPnl ?? 0);
+                // Side in closed-pnl is the closing side: Sell closes LONG, Buy closes SHORT
+                const sideRaw = String(row?.side ?? "").toLowerCase();
+                const posSide: PositionSide = sideRaw === "sell" ? "LONG" : "SHORT";
+                const keyPrefix = `BYBIT:${this.creds.environment}:${symbol}:${posSide}:`;
+                const isSl = execType.includes("stop") && closedPnl <= 0;
+                // Record for One-Way (0) and Hedge (1/2) keys conservatively
+                reasons.set(`${keyPrefix}0`, isSl ? "STOP_LOSS_HIT" : "CLOSED");
+                reasons.set(`${keyPrefix}${posSide === "LONG" ? 1 : 2}`, isSl ? "STOP_LOSS_HIT" : "CLOSED");
+            }
+        } catch {
+            // Non-fatal; tracker falls back to price-based heuristic if endpoint unavailable
+        }
+        return reasons;
     }
 
     async getOrderStatus(symbol: string, orderLinkId: string): Promise<VerifiedOrderResult> {
@@ -692,27 +806,53 @@ export class BybitV5Adapter {
     }
 
     /**
-     * Cancels obsolete conditional SL/TP orders strictly for a closed symbol.
+     * Cancels obsolete conditional SL/TP orders strictly for the matching symbol AND positionIdx/side.
+     * Hedge-mode safe: NEVER calls blanket cancel-all that would delete the surviving opposite leg's SL/TP!
      */
     async cancelObsoletePositionOrders(
         symbol: string,
-        _positionSide: PositionSide,
-        _positionIdx: number
+        positionSide: PositionSide,
+        positionIdx: number
     ): Promise<CancelOrdersResult> {
         const cleanSym = symbol.trim().toUpperCase();
+        const closingSide = positionSide === "LONG" ? "Sell" : "Buy";
         try {
-            const res = await this.signedRequest<{ list?: any[] }>("POST", "/v5/order/cancel-all", {
+            const listRes = await this.signedRequest<{ list?: any[] }>("GET", "/v5/order/realtime", {
                 category: "linear",
                 symbol: cleanSym,
-                orderFilter: "StopOrder"
+                orderFilter: "StopOrder",
+                limit: 50
             }, 1);
-            const list = Array.isArray(res.result?.list) ? res.result.list : [];
+            const openStops = Array.isArray(listRes.result?.list) ? listRes.result.list : [];
+            const targets = openStops.filter((o) => {
+                const ordIdx = o?.positionIdx !== undefined ? Number(o.positionIdx) : null;
+                if (ordIdx !== null && Number.isFinite(ordIdx)) {
+                    return ordIdx === positionIdx;
+                }
+                return String(o?.side ?? "").toLowerCase() === closingSide.toLowerCase();
+            });
+            let canceledCount = 0;
+            for (const ord of targets) {
+                const orderId = ord?.orderId ? String(ord.orderId) : "";
+                if (!orderId) continue;
+                try {
+                    await this.signedRequest("POST", "/v5/order/cancel", {
+                        category: "linear",
+                        symbol: cleanSym,
+                        orderId,
+                        orderFilter: "StopOrder"
+                    }, 1);
+                    canceledCount++;
+                } catch {
+                    // Continue canceling remaining matched obsolete orders
+                }
+            }
             return {
                 success: true,
                 exchange: "BYBIT",
                 environment: this.creds.environment,
                 symbol: cleanSym,
-                canceledCount: list.length,
+                canceledCount,
                 error: null
             };
         } catch (err: unknown) {

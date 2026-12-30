@@ -37,6 +37,8 @@ import {
     ProfitPositionSide,
     ReversalExitTier
 } from "./profitManagement.ts";
+import { evaluateSmartPositionBrain } from "./smartAdaptive/smartPositionBrain.ts";
+import type { SmartBrainDecision, SmartPositionState, SmartScores } from "./smartAdaptive/types.ts";
 
 export type PositionLifecycleStage =
     | "STAGE_A_INITIAL"
@@ -182,6 +184,11 @@ export interface EvaluationCycleOutput {
     haltedReason: string | null;
     lifecycleStage: PositionLifecycleStage;
     plan: ComputedPositionPlan;
+    smartDecision?: SmartBrainDecision;
+    smartState?: SmartPositionState;
+    scores?: SmartScores;
+    protectionFailureReason?: string | null;
+    triggeredRoiCheckpoint?: number | null;
 }
 
 /**
@@ -456,6 +463,66 @@ export function evaluatePositionManagementCycle(params: {
             ? "TREND_EXPANSION_FIB"
             : (lifecycleStage === "STAGE_E_EXHAUSTION_WARNING" ? "EXHAUSTION_TIGHTENED" : "ADAPTIVE_QUANT_SR"));
 
+    // Run unified SmartPositionBrain for ROI checkpoints (+20/+30/+50/+100/+150%), giveback, 5-tier reversal, Profit Lock & 4 scores
+    const smartDecision = evaluateSmartPositionBrain({
+        side: record.side,
+        entryPrice: livePosition.entryPrice,
+        markPrice: livePosition.markPrice,
+        originalQty: record.originalAuthorizedQty,
+        remainingQty: livePosition.quantity,
+        leverage: livePosition.leverage,
+        exchangeUnrealizedPnlUsd: livePosition.unrealizedPnlUsd,
+        currentExchangeSl: livePosition.stopLoss,
+        currentExchangeTp: livePosition.takeProfit,
+        desiredInitialSl: signals.isDataReliable === false ? null : desiredInitialSl,
+        baseTargetTp: effectiveExchangeTp,
+        netBreakEvenPrice: be.netBreakEvenPrice,
+        breakEvenAlreadyActive: record.breakEvenActivated,
+        breakEvenTriggered: be.isTriggered,
+        trailingMode: settings.trailingMode,
+        swingTrailingCandidate: signals.swingTrailingCandidate,
+        tp1Completed: record.tp1Completed,
+        tp2Completed: record.tp2Completed,
+        tp3Completed: record.tp3Completed,
+        tp1Reached: (isShort ? livePosition.markPrice <= tp1PlanTarget : livePosition.markPrice >= tp1PlanTarget) || profit.currentRMultiple >= 1.25,
+        tp2Reached: (isShort ? livePosition.markPrice <= tp2PlanTarget : livePosition.markPrice >= tp2PlanTarget) || profit.currentRMultiple >= 2.25,
+        tp3Reached: (isShort ? livePosition.markPrice <= tp3PlanTarget : livePosition.markPrice >= tp3PlanTarget) || profit.currentRMultiple >= 3.25,
+        atr14: signals.atr14,
+        adx14: signals.adx14,
+        emaAligned: signals.emaAligned,
+        trendStrengthScore: signals.trendStrengthScore,
+        reversalRiskScore: signals.reversalRiskScore,
+        exhaustionProbabilityPct: exhaustionProb,
+        momentumSlope: signals.momentumSlope ?? 0,
+        mtfAlignedCount: signals.mtfAlignedCount,
+        totalMtfCount: signals.totalMtfCount,
+        hasStrongObstacleAhead: signals.hasStrongObstacleAhead,
+        structuralInvalidationPrice: signals.structuralInvalidationPrice,
+        invalidationTriggeredByEngine: signals.invalidationTriggeredByEngine,
+        confirmedReversalAgainstPosition: signals.confirmedReversalAgainstPosition,
+        earlyReversalWarningAgainstPosition: signals.earlyReversalWarningAgainstPosition,
+        fundingRatePer8hPct: signals.fundingRatePer8hPct,
+        marketDataTimestampMs: signals.marketDataTimestampMs,
+        isDataReliable: signals.isDataReliable !== false,
+        syncHealthy: record.syncStatus === "VERIFIED",
+        isClosed: record.lifecycleStatus === "CLOSED" || livePosition.quantity <= 0,
+        openedAtMs: record.openedAtMs,
+        nowMs,
+        previousPeakFavorablePrice: record.peakFavorablePrice ?? null,
+        previousMaxRoiPct: record.maxAchievedRoiPct ?? null,
+        previousMaxNetPnlUsd: record.maxAchievedNetPnlUsd ?? null,
+        previousPeakTrendStrength: record.peakTrendStrength ?? null,
+        previousState: (record.smartState as SmartPositionState) || "POSITION_DETECTED",
+        stateHistory: (record.smartStateHistory ?? []) as SmartBrainDecision["stateHistory"],
+        bookedRoiCheckpoints: record.bookedRoiCheckpoints ?? [],
+        protectionFailureReason: record.protectionFailureReason ?? null,
+        rules,
+        configuredTp1Pct: settings.tp1Pct,
+        configuredTp2Pct: settings.tp2Pct,
+        configuredTp3Pct: settings.tp3Pct,
+        configuredRunnerPct: settings.runnerPct
+    });
+
     const plan: ComputedPositionPlan = {
         slTarget: smartSlCandidate,
         tp1Target: tp1PlanTarget,
@@ -463,8 +530,8 @@ export function evaluatePositionManagementCycle(params: {
         tp3Target: tp3PlanTarget,
         exchangeTpTarget: effectiveExchangeTp,
         trendBias: computedTrendBias,
-        trendStrength: signals.trendStrengthScore,
-        reversalRisk: signals.reversalRiskScore,
+        trendStrength: smartDecision.scores.trendStrengthScore,
+        reversalRisk: smartDecision.scores.reversalRiskScore,
         smartPlanVersion: currentPlanVersion,
         lifecycleStage,
         profitLockFloorSl,
@@ -472,6 +539,14 @@ export function evaluatePositionManagementCycle(params: {
         adaptiveTp1Pct: adaptiveTp1.recommendedClosePct || settings.tp1Pct,
         smartSlSource,
         smartTpSource
+    };
+
+    const smartMeta = {
+        smartDecision,
+        smartState: smartDecision.nextState,
+        scores: smartDecision.scores,
+        protectionFailureReason: smartDecision.protectionFailureReason,
+        triggeredRoiCheckpoint: smartDecision.triggeredRoiCheckpoint
     };
 
     // Strict OFF-switch & safety halt check (never creates new queued orders)
@@ -485,7 +560,8 @@ export function evaluatePositionManagementCycle(params: {
             runnerState: runner.runnerState,
             haltedReason: settings.emergencyStop ? "EMERGENCY_STOP_ACTIVE" : "AUTOMATION_PAUSE_LOCK",
             lifecycleStage,
-            plan
+            plan,
+            ...smartMeta
         };
     }
     if (!settings.globalEnabled || !record.autoManageEnabled ||
@@ -500,12 +576,14 @@ export function evaluatePositionManagementCycle(params: {
             runnerState: runner.runnerState,
             haltedReason: "AUTO_MANAGEMENT_OFF",
             lifecycleStage,
-            plan
+            plan,
+            ...smartMeta
         };
     }
 
-    // Hold safely when exchange-specific market data is unreliable (keeps existing SL intact!)
-    if (signals.isDataReliable === false && livePosition.stopLoss !== null && livePosition.stopLoss > 0) {
+    // Hold safely when exchange-specific market data is unreliable (NEVER fabricate initial SL from synthetic candles!)
+    if (signals.isDataReliable === false) {
+        const hasSl = livePosition.stopLoss !== null && livePosition.stopLoss > 0;
         return {
             proposedAction: null,
             netBreakEvenPrice: be.netBreakEvenPrice,
@@ -513,9 +591,12 @@ export function evaluatePositionManagementCycle(params: {
             netRoePct: profit.netRoePct,
             reversalTier,
             runnerState: runner.runnerState,
-            haltedReason: "DATA_UNAVAILABLE_SAFE_HOLD",
+            haltedReason: hasSl ? "DATA_UNAVAILABLE_SAFE_HOLD" : "DATA_UNAVAILABLE_UNPROTECTED",
             lifecycleStage,
-            plan
+            plan,
+            ...smartMeta,
+            smartState: hasSl ? smartDecision.nextState : "PROTECTION_FAILURE",
+            protectionFailureReason: hasSl ? smartDecision.protectionFailureReason : "UNPROTECTED_NO_RELIABLE_MARKET_DATA"
         };
     }
     const tpPlan = calculateProgressiveTpPlan({
@@ -625,6 +706,8 @@ export function evaluatePositionManagementCycle(params: {
         const canHoldForStrongExpansion =
             adaptiveTp1.decision === "HOLD_FOR_EXPANSION" &&
             profit.currentRMultiple < 2.1 &&
+            smartDecision.roi.currentRoiPct < 30 &&
+            !smartDecision.giveback.isGivebackExceeded &&
             signals.reversalRiskScore < 28 &&
             !signals.hasStrongObstacleAhead;
         if (!canHoldForStrongExpansion) {
@@ -708,18 +791,22 @@ export function evaluatePositionManagementCycle(params: {
         }
     }
 
-    // Priority 4b: Smart Risk Reduction on Early Reversal Warning / Exhaustion while in profit (or AI-assisted)
+    // Priority 4b: Smart Risk Reduction on Early Reversal Warning / Exhaustion / Profit Giveback (NO tp1Completed gate!)
     const exhaustionReduceEligible =
-        (lifecycleStage === "STAGE_E_EXHAUSTION_WARNING" && profit.currentRMultiple >= 0.85 && signals.reversalRiskScore >= 58) ||
-        (smartAi?.decision === "REDUCE_POSITION" && smartAi.confidencePct >= 68 && signals.reversalRiskScore >= 48 && profit.currentRMultiple >= 0.5);
-    if (exhaustionReduceEligible && record.tp1Completed) {
+        (lifecycleStage === "STAGE_E_EXHAUSTION_WARNING" && (profit.currentRMultiple >= 0.85 || smartDecision.roi.currentRoiPct >= 18) && signals.reversalRiskScore >= 58) ||
+        (smartDecision.recommendedAction === "REDUCE_POSITION" && (smartDecision.recommendedCloseQty ?? 0) >= rules.minQty) ||
+        (smartAi?.decision === "REDUCE_POSITION" && smartAi.confidencePct >= 68 && signals.reversalRiskScore >= 48 && (profit.currentRMultiple >= 0.5 || smartDecision.roi.currentRoiPct >= 15));
+    if (exhaustionReduceEligible) {
         const reducePct = Math.max(
             20,
             Math.min(50, smartAi?.decision === "REDUCE_POSITION" && smartAi.recommendedPartialClosePct
                 ? smartAi.recommendedPartialClosePct
-                : (runner.recommendedPartialClosePct ?? 35))
+                : (smartDecision.exitDecision.targetClosePctOfRemaining || runner.recommendedPartialClosePct || 35))
         );
-        const reduceQty = floorQtyToStep(livePosition.quantity * (reducePct / 100), rules.qtyStep);
+        const rawReduceQty = smartDecision.recommendedAction === "REDUCE_POSITION" && smartDecision.recommendedCloseQty
+            ? smartDecision.recommendedCloseQty
+            : livePosition.quantity * (reducePct / 100);
+        const reduceQty = floorQtyToStep(rawReduceQty, rules.qtyStep);
         const remainingAfterReduce = livePosition.quantity - reduceQty;
         const notionalOk = rules.minNotionalUsd <= 0 || reduceQty * livePosition.markPrice >= rules.minNotionalUsd;
         const bucket = Math.floor(nowMs / (30 * 60_000));
@@ -728,7 +815,9 @@ export function evaluatePositionManagementCycle(params: {
                 proposedAction: {
                     actionKind: "REDUCE_POSITION",
                     idempotencyKey: `REDUCE_${record.positionKey}_${bucket}`,
-                    reason: `Exhaustion/reversal warning (${exhaustionProb}%) — reducing ${Math.round(reducePct)}% to protect realized gains`,
+                    reason: smartDecision.recommendedAction === "REDUCE_POSITION"
+                        ? smartDecision.recommendedReason
+                        : `Exhaustion/reversal warning (${exhaustionProb}%) — reducing ${Math.round(reducePct)}% to protect realized gains`,
                     requestedQty: reduceQty,
                     source: smartAi?.decision === "REDUCE_POSITION" ? "ADAPTIVE_PLUS_AI" : "ADAPTIVE_ENGINE",
                     smartPlanVersion: nextPlanVersion,
@@ -741,21 +830,80 @@ export function evaluatePositionManagementCycle(params: {
                 runnerState: runner.runnerState,
                 haltedReason: null,
                 lifecycleStage,
-                plan: { ...plan, smartPlanVersion: nextPlanVersion }
+                plan: { ...plan, smartPlanVersion: nextPlanVersion },
+                ...smartMeta
             };
         }
     }
 
-    // Priority 5: Fee-aware Break-Even when profit reaches breakEvenTriggerR (monotonic, never loosens stop)
-    if (!record.breakEvenActivated && be.isTriggered) {
-        const roundedBe = roundPriceToTick(be.netBreakEvenPrice, rules.tickSize, isShort ? "FLOOR" : "CEIL");
+    // Priority 4c: ROI Checkpoint Profit Protection (+30% when trend isn't strongly unobstructed, or +50%/+100%/+150%+)
+    if (smartDecision.exitDecision.shouldExit && smartDecision.exitDecision.exitType === "ROI_CHECKPOINT" && smartDecision.triggeredRoiCheckpoint !== null) {
+        const cp = smartDecision.triggeredRoiCheckpoint;
+        const cpQty = floorQtyToStep(Math.min(smartDecision.exitDecision.requestedQty, livePosition.quantity), rules.qtyStep);
+        const notionalOk = rules.minNotionalUsd <= 0 || cpQty * livePosition.markPrice >= rules.minNotionalUsd;
+        if (cpQty >= rules.minQty && notionalOk) {
+            const actionKind = !record.tp1Completed ? "PARTIAL_TP1" : (!record.tp2Completed ? "PARTIAL_TP2" : "REDUCE_POSITION");
+            return {
+                proposedAction: {
+                    actionKind,
+                    idempotencyKey: `ROICP${cp}_${record.positionKey}_${record.openedAtMs}`,
+                    reason: smartDecision.exitDecision.rationale,
+                    requestedQty: cpQty,
+                    source: "ADAPTIVE_ENGINE",
+                    smartPlanVersion: nextPlanVersion,
+                    lifecycleStage
+                },
+                netBreakEvenPrice: be.netBreakEvenPrice,
+                currentRMultiple: profit.currentRMultiple,
+                netRoePct: profit.netRoePct,
+                reversalTier,
+                runnerState: runner.runnerState,
+                haltedReason: null,
+                lifecycleStage,
+                plan: { ...plan, smartPlanVersion: nextPlanVersion },
+                ...smartMeta
+            };
+        }
+    }
+
+    // Priority 5: Fee-aware Break-Even (triggers on R-multiple OR >= +20% net ROI!) & Profit-Lock SL (>= +30% ROI)
+    if (smartDecision.recommendedAction === "PROFIT_LOCK_SL" && smartDecision.recommendedStopLoss !== null) {
+        const stepBucket = Math.round(smartDecision.recommendedStopLoss / Math.max(rules.tickSize, 1e-8));
+        return {
+            proposedAction: {
+                actionKind: "UPDATE_TRAILING_SL",
+                idempotencyKey: `PLOCK_${record.positionKey}_${stepBucket}`,
+                reason: smartDecision.recommendedReason,
+                proposedStopLoss: smartDecision.recommendedStopLoss,
+                source: "ADAPTIVE_ENGINE",
+                smartPlanVersion: nextPlanVersion,
+                lifecycleStage
+            },
+            netBreakEvenPrice: be.netBreakEvenPrice,
+            currentRMultiple: profit.currentRMultiple,
+            netRoePct: profit.netRoePct,
+            reversalTier,
+            runnerState: runner.runnerState,
+            haltedReason: null,
+            lifecycleStage,
+            plan: { ...plan, slTarget: smartDecision.recommendedStopLoss, smartPlanVersion: nextPlanVersion },
+            ...smartMeta
+        };
+    }
+    if (!record.breakEvenActivated && (be.isTriggered || smartDecision.recommendedAction === "MOVE_BREAK_EVEN")) {
+        const beTarget = smartDecision.recommendedAction === "MOVE_BREAK_EVEN" && smartDecision.recommendedStopLoss !== null
+            ? smartDecision.recommendedStopLoss
+            : be.netBreakEvenPrice;
+        const roundedBe = roundPriceToTick(beTarget, rules.tickSize, isShort ? "FLOOR" : "CEIL");
         const onSafeSide = isShort ? livePosition.markPrice < roundedBe : livePosition.markPrice > roundedBe;
         if (onSafeSide) {
             return {
                 proposedAction: {
                     actionKind: "MOVE_BREAK_EVEN",
                     idempotencyKey: `BE_${record.positionKey}_${record.openedAtMs}`,
-                    reason: `Fee-aware break-even activated (covers ${be.totalCostPct.toFixed(3)}% round-trip friction)`,
+                    reason: smartDecision.recommendedAction === "MOVE_BREAK_EVEN"
+                        ? smartDecision.recommendedReason
+                        : `Fee-aware break-even activated (covers ${be.totalCostPct.toFixed(3)}% round-trip friction)`,
                     proposedStopLoss: roundedBe,
                     source: (ai?.action === "MOVE_STOP_LOSS_TO_BREAK_EVEN" || smartAi?.decision === "MOVE_TO_BREAKEVEN") ? "ADAPTIVE_PLUS_AI" : "ADAPTIVE_ENGINE",
                     smartPlanVersion: nextPlanVersion,
@@ -768,7 +916,8 @@ export function evaluatePositionManagementCycle(params: {
                 runnerState: runner.runnerState,
                 haltedReason: null,
                 lifecycleStage,
-                plan: { ...plan, slTarget: roundedBe, smartPlanVersion: nextPlanVersion }
+                plan: { ...plan, slTarget: roundedBe, smartPlanVersion: nextPlanVersion },
+                ...smartMeta
             };
         }
     }
@@ -842,7 +991,8 @@ export function evaluatePositionManagementCycle(params: {
         runnerState: runner.runnerState,
         haltedReason: null,
         lifecycleStage,
-        plan
+        plan,
+        ...smartMeta
     };
 }
 

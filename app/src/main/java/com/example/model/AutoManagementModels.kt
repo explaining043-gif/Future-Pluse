@@ -143,7 +143,19 @@ data class ManagedPositionItem(
     val trendStrength: Double? = null,
     val reversalRisk: Double? = null,
     val trendSummary: String? = null,
-    val closedAtMs: Long? = null
+    val closedAtMs: Long? = null,
+    val smartState: String? = null,
+    val currentRoiPct: Double? = null,
+    val maxAchievedRoiPct: Double? = null,
+    val givebackRoiPct: Double? = null,
+    val givebackUsd: Double? = null,
+    val profitProtectionScore: Double? = null,
+    val dataConfidenceScore: Double? = null,
+    val slConfirmed: Boolean = false,
+    val tpConfirmed: Boolean = false,
+    val profitLockActive: Boolean = false,
+    val protectionFailureReason: String? = null,
+    val lastReconciledAtMs: Long? = null
 ) {
     val isOpen: Boolean
         get() = !lifecycleStatus.equals("CLOSED", ignoreCase = true) && confirmedRemainingQty > 0.0
@@ -210,14 +222,24 @@ data class AutoManagementDashboardState(
             it.exchange == exchange && it.environment == settings.environment
         }
         if (exact != null) return exact.connectionStatus
-        val fallback = credentials.firstOrNull { it.exchange == exchange }
+        // Strict LIVE isolation: never fall back across LIVE <-> DEMO/TESTNET boundaries.
+        val isLive = settings.environment == AutoExchangeEnvironment.LIVE
+        val fallback = credentials.firstOrNull {
+            it.exchange == exchange && (it.environment == AutoExchangeEnvironment.LIVE) == isLive
+        }
         return if (fallback != null) "${fallback.connectionStatus} [${fallback.environment.label}]" else "NOT_CONNECTED"
     }
 
-    fun maskedKeyFor(exchange: AutoExchangeId): String? =
-        credentials.firstOrNull {
+    fun maskedKeyFor(exchange: AutoExchangeId): String? {
+        val exact = credentials.firstOrNull {
             it.exchange == exchange && it.environment == settings.environment
-        }?.apiKeyMasked ?: credentials.firstOrNull { it.exchange == exchange }?.apiKeyMasked
+        }
+        if (exact != null) return exact.apiKeyMasked
+        val isLive = settings.environment == AutoExchangeEnvironment.LIVE
+        return credentials.firstOrNull {
+            it.exchange == exchange && (it.environment == AutoExchangeEnvironment.LIVE) == isLive
+        }?.apiKeyMasked
+    }
 }
 
 object AutoManagementSafetyMath {

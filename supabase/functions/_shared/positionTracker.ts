@@ -76,6 +76,23 @@ export interface TrackedPositionRecord {
         | "STAGE_G_COMPLETE";
     smartTpSource?: string | null;
     smartSlSource?: string | null;
+    smartState?: string | null;
+    maxAchievedRoiPct?: number | null;
+    maxAchievedNetPnlUsd?: number | null;
+    peakTrendStrength?: number | null;
+    currentRoiPct?: number | null;
+    givebackRoiPct?: number | null;
+    givebackUsd?: number | null;
+    profitProtectionScore?: number | null;
+    dataConfidenceScore?: number | null;
+    slConfirmed?: boolean;
+    tpConfirmed?: boolean;
+    profitLockActive?: boolean;
+    protectionFailureReason?: string | null;
+    lastVerifiedSlAtMs?: number | null;
+    lastVerifiedTpAtMs?: number | null;
+    bookedRoiCheckpoints?: number[];
+    smartStateHistory?: Array<{ from: string; to: string; reason: string; atMs: number }>;
     exchangeUpdatedAtMs: number;
     lastReconciledAtMs: number;
     openedAtMs: number;
@@ -200,7 +217,7 @@ export function reconcileExchangePositions(params: {
 
         if (!existing || existing.lifecycleStatus === "CLOSED") {
             newlyDetectedCount++;
-            const openedAtMs = live.exchangeUpdatedAtMs || params.nowMs;
+            const openedAtMs = live.createdTimeMs || live.exchangeUpdatedAtMs || params.nowMs;
             const rec: TrackedPositionRecord = {
                 userId: params.userId,
                 positionKey: key,
@@ -241,6 +258,23 @@ export function reconcileExchangePositions(params: {
                 lifecycleStage: "STAGE_A_INITIAL",
                 smartTpSource: null,
                 smartSlSource: null,
+                smartState: "POSITION_DETECTED",
+                maxAchievedRoiPct: 0,
+                maxAchievedNetPnlUsd: 0,
+                peakTrendStrength: null,
+                currentRoiPct: 0,
+                givebackRoiPct: 0,
+                givebackUsd: 0,
+                profitProtectionScore: null,
+                dataConfidenceScore: null,
+                slConfirmed: live.stopLoss !== null && live.stopLoss > 0,
+                tpConfirmed: live.takeProfit !== null && live.takeProfit > 0,
+                profitLockActive: false,
+                protectionFailureReason: null,
+                lastVerifiedSlAtMs: live.stopLoss !== null && live.stopLoss > 0 ? params.nowMs : null,
+                lastVerifiedTpAtMs: live.takeProfit !== null && live.takeProfit > 0 ? params.nowMs : null,
+                bookedRoiCheckpoints: [],
+                smartStateHistory: [],
                 exchangeUpdatedAtMs: live.exchangeUpdatedAtMs || params.nowMs,
                 lastReconciledAtMs: params.nowMs,
                 openedAtMs,
@@ -345,6 +379,23 @@ export function reconcileExchangePositions(params: {
             lifecycleStage: existing.lifecycleStage ?? "STAGE_A_INITIAL",
             smartTpSource: existing.smartTpSource ?? null,
             smartSlSource: existing.smartSlSource ?? null,
+            smartState: existing.smartState ?? "NORMAL_MANAGEMENT",
+            maxAchievedRoiPct: existing.maxAchievedRoiPct ?? 0,
+            maxAchievedNetPnlUsd: existing.maxAchievedNetPnlUsd ?? 0,
+            peakTrendStrength: existing.peakTrendStrength ?? null,
+            currentRoiPct: existing.currentRoiPct ?? 0,
+            givebackRoiPct: existing.givebackRoiPct ?? 0,
+            givebackUsd: existing.givebackUsd ?? 0,
+            profitProtectionScore: existing.profitProtectionScore ?? null,
+            dataConfidenceScore: existing.dataConfidenceScore ?? null,
+            slConfirmed: live.stopLoss !== null && live.stopLoss > 0,
+            tpConfirmed: live.takeProfit !== null && live.takeProfit > 0,
+            profitLockActive: existing.profitLockActive ?? false,
+            protectionFailureReason: live.stopLoss !== null && live.stopLoss > 0 ? null : (existing.protectionFailureReason ?? null),
+            lastVerifiedSlAtMs: live.stopLoss !== null && live.stopLoss > 0 ? params.nowMs : (existing.lastVerifiedSlAtMs ?? null),
+            lastVerifiedTpAtMs: live.takeProfit !== null && live.takeProfit > 0 ? params.nowMs : (existing.lastVerifiedTpAtMs ?? null),
+            bookedRoiCheckpoints: existing.bookedRoiCheckpoints ?? [],
+            smartStateHistory: existing.smartStateHistory ?? [],
             exchangeUpdatedAtMs: Math.max(existing.exchangeUpdatedAtMs, live.exchangeUpdatedAtMs || 0),
             lastReconciledAtMs: params.nowMs
         });

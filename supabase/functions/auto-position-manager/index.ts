@@ -29,6 +29,10 @@ import {
     resolveAutoTradeGeminiKey,
     shouldTriggerSmartAiEvaluation
 } from "../_shared/smartPositionAnalyst.ts";
+import {
+    classifyOrderLifecycleState,
+    evaluatePreDispatchIdempotency
+} from "../_shared/smartAdaptive/orderPlanner.ts";
 
 const CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
@@ -118,6 +122,23 @@ function rowToTracked(row: any): TrackedPositionRecord {
         lifecycleStage: row.lifecycle_stage ? String(row.lifecycle_stage) as TrackedPositionRecord["lifecycleStage"] : "STAGE_A_INITIAL",
         smartTpSource: row.smart_tp_source ? String(row.smart_tp_source) : null,
         smartSlSource: row.smart_sl_source ? String(row.smart_sl_source) : null,
+        smartState: row.smart_state ? String(row.smart_state) : "POSITION_DETECTED",
+        maxAchievedRoiPct: row.max_achieved_roi_pct !== undefined && row.max_achieved_roi_pct !== null ? Number(row.max_achieved_roi_pct) : 0,
+        maxAchievedNetPnlUsd: row.max_achieved_net_pnl_usd !== undefined && row.max_achieved_net_pnl_usd !== null ? Number(row.max_achieved_net_pnl_usd) : 0,
+        peakTrendStrength: row.peak_trend_strength !== undefined && row.peak_trend_strength !== null ? Number(row.peak_trend_strength) : null,
+        currentRoiPct: row.current_roi_pct !== undefined && row.current_roi_pct !== null ? Number(row.current_roi_pct) : 0,
+        givebackRoiPct: row.giveback_roi_pct !== undefined && row.giveback_roi_pct !== null ? Number(row.giveback_roi_pct) : 0,
+        givebackUsd: row.giveback_usd !== undefined && row.giveback_usd !== null ? Number(row.giveback_usd) : 0,
+        profitProtectionScore: row.profit_protection_score !== undefined && row.profit_protection_score !== null ? Number(row.profit_protection_score) : null,
+        dataConfidenceScore: row.data_confidence_score !== undefined && row.data_confidence_score !== null ? Number(row.data_confidence_score) : null,
+        slConfirmed: row.sl_confirmed === true || (row.exchange_stop_loss !== null && Number(row.exchange_stop_loss) > 0),
+        tpConfirmed: row.tp_confirmed === true || (row.exchange_take_profit !== null && Number(row.exchange_take_profit) > 0),
+        profitLockActive: row.profit_lock_active === true,
+        protectionFailureReason: row.protection_failure_reason ? String(row.protection_failure_reason) : null,
+        lastVerifiedSlAtMs: row.last_verified_sl_at_ms !== undefined && row.last_verified_sl_at_ms !== null ? Number(row.last_verified_sl_at_ms) : null,
+        lastVerifiedTpAtMs: row.last_verified_tp_at_ms !== undefined && row.last_verified_tp_at_ms !== null ? Number(row.last_verified_tp_at_ms) : null,
+        bookedRoiCheckpoints: Array.isArray(row.booked_roi_checkpoints_json) ? row.booked_roi_checkpoints_json.map(Number).filter(Number.isFinite) : [],
+        smartStateHistory: Array.isArray(row.smart_state_history_json) ? row.smart_state_history_json : [],
         exchangeUpdatedAtMs: Number(row.exchange_updated_at_ms ?? 0),
         lastReconciledAtMs: Number(row.last_reconciled_at_ms ?? 0),
         openedAtMs: Number(row.opened_at_ms ?? 0),
@@ -172,37 +193,49 @@ async function safeUpdateManagedPositionPlan(
     positionKey: string,
     baseFields: Record<string, unknown>,
     extendedPlanFields: Record<string, unknown>,
-    smartPlanFields: Record<string, unknown> = {}
+    smartPlanFields: Record<string, unknown> = {},
+    smartV2Fields: Record<string, unknown> = {}
 ): Promise<void> {
-    // 1. Try full write including 20261231000002 Smart Adaptive TP/SL columns
+    const isMissingColumnErr = (e: any): boolean => {
+        if (!e) return false;
+        const msg = String(e.message ?? "");
+        const code = String(e.code ?? "");
+        return code === "42703" || code === "PGRST204" || msg.includes("column") || msg.includes("schema cache");
+    };
+
+    // 1. Try full write including 20261231000003 Smart Adaptive v2 columns
     const { error } = await admin
+        .from("managed_positions")
+        .update({ ...baseFields, ...extendedPlanFields, ...smartPlanFields, ...smartV2Fields })
+        .eq("user_id", userId)
+        .eq("position_key", positionKey);
+    if (!error) return;
+    if (!isMissingColumnErr(error)) return;
+
+    // 2. Fallback to 20261231000002 Smart Adaptive v1 columns
+    const { error: err2 } = await admin
         .from("managed_positions")
         .update({ ...baseFields, ...extendedPlanFields, ...smartPlanFields })
         .eq("user_id", userId)
         .eq("position_key", positionKey);
+    if (!err2) return;
+    if (!isMissingColumnErr(err2)) return;
 
-    if (!error) return;
-    const msg = String(error.message ?? "");
-    const code = String(error.code ?? "");
-    if (code === "42703" || code === "PGRST204" || msg.includes("column") || msg.includes("schema cache")) {
-        // 2. Fallback to 20261231000001 columns
-        const { error: err2 } = await admin
-            .from("managed_positions")
-            .update({ ...baseFields, ...extendedPlanFields })
-            .eq("user_id", userId)
-            .eq("position_key", positionKey);
-        if (!err2) return;
-        const msg2 = String(err2.message ?? "");
-        const code2 = String(err2.code ?? "");
-        if (code2 === "42703" || code2 === "PGRST204" || msg2.includes("column") || msg2.includes("schema cache")) {
-            // 3. Fallback to base schema
-            await admin
-                .from("managed_positions")
-                .update(baseFields)
-                .eq("user_id", userId)
-                .eq("position_key", positionKey);
-        }
-    }
+    // 3. Fallback to 20261231000001 columns
+    const { error: err3 } = await admin
+        .from("managed_positions")
+        .update({ ...baseFields, ...extendedPlanFields })
+        .eq("user_id", userId)
+        .eq("position_key", positionKey);
+    if (!err3) return;
+    if (!isMissingColumnErr(err3)) return;
+
+    // 4. Fallback to base schema
+    await admin
+        .from("managed_positions")
+        .update(baseFields)
+        .eq("user_id", userId)
+        .eq("position_key", positionKey);
 }
 
 async function resolveCallerUser(
@@ -329,6 +362,11 @@ async function reconcileForUser(params: {
                 .eq("id", cred.id);
         }
 
+        // Best-effort Bybit closed-pnl lookup so STOP_LOSS_HIT is confirmed rather than purely heuristic
+        const closedReasonByKey = (reachable && exchange === "BYBIT")
+            ? await (adapter as BybitV5Adapter).fetchClosedPnlReasons().catch(() => new Map<string, "STOP_LOSS_HIT" | "CLOSED">())
+            : undefined;
+
         const recon = reconcileExchangePositions({
             userId,
             exchange,
@@ -337,7 +375,8 @@ async function reconcileForUser(params: {
             livePositions,
             existingDedupKeys: dedupKeys,
             nowMs,
-            exchangeReachable: reachable
+            exchangeReachable: reachable,
+            closedReasonByKey
         });
         totalDetected += recon.newlyDetectedCount;
         totalClosed += recon.closedCount;
@@ -592,6 +631,22 @@ async function reconcileForUser(params: {
                         ...(aiEvaluatedAtMs !== null ? { last_ai_evaluated_at_ms: aiEvaluatedAtMs } : {}),
                         ...(aiActionLabel !== null ? { last_ai_action: aiActionLabel } : {}),
                         ...(aiSummaryLabel !== null ? { last_ai_summary: aiSummaryLabel } : {})
+                    },
+                    {
+                        smart_state: evaluation.smartState ?? "NORMAL_MANAGEMENT",
+                        current_roi_pct: evaluation.smartDecision?.roi.currentRoiPct ?? evaluation.netRoePct,
+                        max_achieved_roi_pct: evaluation.smartDecision?.giveback.maxAchievedRoiPct ?? Math.max(0, evaluation.netRoePct),
+                        max_achieved_net_pnl_usd: evaluation.smartDecision?.giveback.maxAchievedNetPnlUsd ?? 0,
+                        peak_trend_strength: evaluation.smartDecision?.giveback.peakTrendStrength ?? evaluation.plan.trendStrength,
+                        giveback_roi_pct: evaluation.smartDecision?.giveback.givebackRoiPct ?? 0,
+                        giveback_usd: evaluation.smartDecision?.giveback.givebackUsd ?? 0,
+                        profit_protection_score: evaluation.scores?.profitProtectionScore ?? null,
+                        data_confidence_score: evaluation.scores?.dataConfidenceScore ?? null,
+                        sl_confirmed: livePos.stopLoss !== null && livePos.stopLoss > 0,
+                        tp_confirmed: livePos.takeProfit !== null && livePos.takeProfit > 0,
+                        profit_lock_active: evaluation.smartDecision?.slDecision.profitLockActive ?? false,
+                        protection_failure_reason: evaluation.protectionFailureReason ?? null,
+                        smart_state_history_json: evaluation.smartDecision?.stateHistory ?? []
                     }
                 );
 
@@ -606,7 +661,7 @@ async function reconcileForUser(params: {
                     p_user_id: userId,
                     p_position_key: rec.positionKey,
                     p_owner_id: ownerId,
-                    p_ttl_seconds: 45
+                    p_ttl_seconds: 60
                 });
                 if (lockClaimErr) {
                     errors.push(`${rec.symbol} lock: ${sanitizeLogMessage(lockClaimErr.message ?? lockClaimErr)}`);
@@ -631,6 +686,48 @@ async function reconcileForUser(params: {
                         if (ranActionKinds.has(action.actionKind)) break;
                         ranActionKinds.add(action.actionKind);
 
+                        // Pre-POST idempotency gate: check prior row before dispatching!
+                        const { data: existingIdem } = await admin
+                            .from("execution_idempotency")
+                            .select("idempotency_key,status,exchange_order_id,attempt_count,last_error")
+                            .eq("user_id", userId)
+                            .eq("idempotency_key", action.idempotencyKey)
+                            .maybeSingle();
+                        const preDispatch = evaluatePreDispatchIdempotency(existingIdem ? {
+                            idempotencyKey: String(existingIdem.idempotency_key),
+                            status: String(existingIdem.status ?? ""),
+                            orderId: existingIdem.exchange_order_id ? String(existingIdem.exchange_order_id) : null,
+                            attemptCount: Number(existingIdem.attempt_count ?? 1),
+                            lastError: existingIdem.last_error ? String(existingIdem.last_error) : null
+                        } : null);
+                        if (preDispatch.action !== "DISPATCH") {
+                            executedKeys.add(action.idempotencyKey);
+                            errors.push(`${rec.symbol} idem ${action.actionKind}: ${preDispatch.reason}`);
+                            break;
+                        }
+
+                        // Step 1: Write CLAIMED BEFORE touching the exchange API!
+                        await admin.from("execution_idempotency").upsert({
+                            user_id: userId,
+                            idempotency_key: action.idempotencyKey,
+                            position_key: rec.positionKey,
+                            action_type: action.actionKind,
+                            status: "CLAIMED",
+                            exchange_order_id: null,
+                            updated_at: new Date(nowMs).toISOString()
+                        }, { onConflict: "user_id,idempotency_key" });
+
+                        let dispatchedStatus: "CONFIRMED" | "FAILED" | "UNKNOWN" = "FAILED";
+                        let dispatchedOrderId: string | null = null;
+                        let dispatchedError: string | null = null;
+
+                        const markSubmitted = async () => {
+                            await admin.from("execution_idempotency").update({
+                                status: "SUBMITTED",
+                                updated_at: new Date(Date.now()).toISOString()
+                            }).eq("user_id", userId).eq("idempotency_key", action.idempotencyKey);
+                        };
+
                         const execRes = await executeGuardedManagementAction({
                             actorUserId: userId,
                             credentialOwnerUserId: String(cred.user_id),
@@ -644,8 +741,9 @@ async function reconcileForUser(params: {
                             hasExecutionLock: true,
                             isDataReliable: liveBundle.isDataReliable,
                             nowMs,
-                            executeClose: (adjustedQty, idempotencyKey) =>
-                                adapter.executeReduceOnlyClose({
+                            executeClose: async (adjustedQty, idempotencyKey) => {
+                                await markSubmitted();
+                                const r = await adapter.executeReduceOnlyClose({
                                     symbol: workingLivePos.symbol,
                                     positionSide: workingLivePos.side,
                                     positionIdx: workingLivePos.positionIdx,
@@ -656,9 +754,15 @@ async function reconcileForUser(params: {
                                     orderType: "MARKET",
                                     idempotencyKey,
                                     rules
-                                }),
-                            executeStopLossUpdate: (stopLoss, idempotencyKey) =>
-                                adapter.updateStopLoss({
+                                });
+                                dispatchedStatus = classifyOrderLifecycleState(r);
+                                dispatchedOrderId = r.orderId;
+                                dispatchedError = r.error;
+                                return r;
+                            },
+                            executeStopLossUpdate: async (stopLoss, idempotencyKey) => {
+                                await markSubmitted();
+                                const r = await adapter.updateStopLoss({
                                     symbol: workingLivePos.symbol,
                                     positionSide: workingLivePos.side,
                                     positionIdx: workingLivePos.positionIdx,
@@ -668,9 +772,15 @@ async function reconcileForUser(params: {
                                     confirmedRemainingQty: workingLivePos.quantity,
                                     rules,
                                     idempotencyKey
-                                }),
-                            executeTakeProfitUpdate: (takeProfit, idempotencyKey) =>
-                                adapter.updateTakeProfit({
+                                });
+                                dispatchedStatus = r.success && r.appliedStopLoss !== null ? "CONFIRMED" : "FAILED";
+                                dispatchedOrderId = r.orderId;
+                                dispatchedError = r.error;
+                                return r;
+                            },
+                            executeTakeProfitUpdate: async (takeProfit, idempotencyKey) => {
+                                await markSubmitted();
+                                const r = await adapter.updateTakeProfit({
                                     symbol: workingLivePos.symbol,
                                     positionSide: workingLivePos.side,
                                     positionIdx: workingLivePos.positionIdx,
@@ -680,8 +790,20 @@ async function reconcileForUser(params: {
                                     confirmedRemainingQty: workingLivePos.quantity,
                                     rules,
                                     idempotencyKey
-                                })
+                                });
+                                dispatchedStatus = r.success && r.appliedTakeProfit !== null ? "CONFIRMED" : "FAILED";
+                                dispatchedOrderId = r.orderId;
+                                dispatchedError = r.error;
+                                return r;
+                            }
                         });
+
+                        // Step 2: Finalize idempotency row with confirmed outcome (or UNKNOWN for restart reconciliation)
+                        await admin.from("execution_idempotency").update({
+                            status: execRes.executed ? "VERIFIED_FILLED" : (!execRes.allowed ? "FAILED" : dispatchedStatus),
+                            exchange_order_id: execRes.orderId ?? dispatchedOrderId,
+                            updated_at: new Date(Date.now()).toISOString()
+                        }).eq("user_id", userId).eq("idempotency_key", action.idempotencyKey);
 
                         await admin.from("management_audit_logs").insert({
                             user_id: userId,
@@ -718,12 +840,25 @@ async function reconcileForUser(params: {
                         }
 
                         if (!execRes.executed) {
-                            await admin.from("managed_positions").update({
-                                last_execution_status: execRes.allowed ? "FAILED" : "VETOED",
-                                last_execution_message: execRes.message,
-                                last_execution_at_ms: nowMs,
-                                updated_at: new Date(nowMs).toISOString()
-                            }).eq("user_id", userId).eq("position_key", rec.positionKey);
+                            const isSlFailure = action.actionKind === "SET_INITIAL_SL";
+                            await safeUpdateManagedPositionPlan(
+                                admin,
+                                userId,
+                                rec.positionKey,
+                                {
+                                    last_execution_status: execRes.allowed ? "FAILED" : "VETOED",
+                                    last_execution_message: execRes.message,
+                                    last_execution_at_ms: nowMs,
+                                    updated_at: new Date(nowMs).toISOString()
+                                },
+                                {},
+                                {},
+                                isSlFailure ? {
+                                    smart_state: "PROTECTION_FAILURE",
+                                    sl_confirmed: false,
+                                    protection_failure_reason: sanitizeLogMessage(dispatchedError ?? execRes.message).slice(0, 200)
+                                } : {}
+                            );
                             break;
                         }
 
@@ -731,17 +866,12 @@ async function reconcileForUser(params: {
                         executedActionsSummary.push(`${rec.symbol}: ${execRes.message}`);
                         executedKeys.add(action.idempotencyKey);
 
-                        await admin.from("execution_idempotency").upsert({
-                            user_id: userId,
-                            idempotency_key: action.idempotencyKey,
-                            position_key: rec.positionKey,
-                            action_type: action.actionKind,
-                            status: "VERIFIED_FILLED",
-                            exchange_order_id: execRes.orderId,
-                            updated_at: new Date(nowMs).toISOString()
-                        }, { onConflict: "user_id,idempotency_key" });
-
                         workingRecord = execRes.updatedRecord;
+                        if (currentEval.triggeredRoiCheckpoint !== null && currentEval.triggeredRoiCheckpoint !== undefined) {
+                            const prevBooked = new Set(workingRecord.bookedRoiCheckpoints ?? []);
+                            prevBooked.add(currentEval.triggeredRoiCheckpoint);
+                            workingRecord.bookedRoiCheckpoints = [...prevBooked].sort((a, b) => a - b);
+                        }
                         if (execRes.appliedStopLoss !== null) {
                             workingLivePos.stopLoss = execRes.appliedStopLoss;
                         }
@@ -773,6 +903,16 @@ async function reconcileForUser(params: {
                                 lifecycle_stage: workingRecord.lifecycleStage ?? currentEval.lifecycleStage,
                                 smart_tp_source: workingRecord.smartTpSource ?? currentEval.plan.smartTpSource,
                                 smart_sl_source: workingRecord.smartSlSource ?? currentEval.plan.smartSlSource
+                            },
+                            {
+                                smart_state: currentEval.smartState ?? "NORMAL_MANAGEMENT",
+                                sl_confirmed: workingLivePos.stopLoss !== null && workingLivePos.stopLoss > 0,
+                                tp_confirmed: workingLivePos.takeProfit !== null && workingLivePos.takeProfit > 0,
+                                profit_lock_active: currentEval.smartDecision?.slDecision.profitLockActive ?? false,
+                                protection_failure_reason: null,
+                                ...(execRes.appliedStopLoss !== null ? { last_verified_sl_at_ms: nowMs } : {}),
+                                ...(execRes.appliedTakeProfit !== undefined && execRes.appliedTakeProfit !== null ? { last_verified_tp_at_ms: nowMs } : {}),
+                                booked_roi_checkpoints_json: workingRecord.bookedRoiCheckpoints ?? []
                             }
                         );
 
@@ -987,10 +1127,16 @@ Deno.serve(async (req) => {
 
                 // If automation or trailing mode was enabled/updated, immediately evaluate open positions
                 const shouldRun = body.globalEnabled === true || body.binanceEnabled === true || body.bybitEnabled === true || typeof body.trailingMode === "string";
+                let reconcileError: string | null = null;
                 if (shouldRun) {
-                    await reconcileForUser({ admin, userId, masterKey, nowMs, allowExecution: true }).catch(() => null);
+                    try {
+                        await reconcileForUser({ admin, userId, masterKey, nowMs, allowExecution: true });
+                    } catch (err: unknown) {
+                        reconcileError = sanitizeLogMessage(err);
+                        logger.error("update_settings_reconcile_err", "UPDATE_SETTINGS_RECONCILE_FAILED", reconcileError);
+                    }
                 }
-                return jsonResponse({ ok: true, action }, 200);
+                return jsonResponse({ ok: true, action, reconcileError }, 200);
             }
 
             if (action === "EMERGENCY_STOP") {
@@ -1080,15 +1226,22 @@ Deno.serve(async (req) => {
                         occurred_at_ms: nowMs
                     }, { onConflict: "user_id,dedup_key" });
 
-                    const reconRes = await reconcileForUser({
-                        admin,
-                        userId,
-                        masterKey,
-                        nowMs,
-                        allowExecution: true,
-                        targetPositionKey: positionKey
-                    }).catch(() => null);
-                    return jsonResponse({ ok: true, positionKey, enabled, executionResult: reconRes }, 200);
+                    let reconRes: unknown = null;
+                    let reconcileError: string | null = null;
+                    try {
+                        reconRes = await reconcileForUser({
+                            admin,
+                            userId,
+                            masterKey,
+                            nowMs,
+                            allowExecution: true,
+                            targetPositionKey: positionKey
+                        });
+                    } catch (err: unknown) {
+                        reconcileError = sanitizeLogMessage(err);
+                        logger.error("toggle_position_reconcile_err", "TOGGLE_POSITION_RECONCILE_FAILED", reconcileError);
+                    }
+                    return jsonResponse({ ok: true, positionKey, enabled, executionResult: reconRes, reconcileError }, 200);
                 }
                 return jsonResponse({ ok: true, positionKey, enabled }, 200);
             }

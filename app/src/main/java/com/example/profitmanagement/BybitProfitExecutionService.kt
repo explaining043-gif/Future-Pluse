@@ -247,11 +247,15 @@ class BybitProfitExecutionService(
                     fetchedAtMillis = nowMillis
                 )
             } else {
-                InstrumentTradingRules(symbol = cleanSymbol, fetchedAtMillis = nowMillis)
+                null
             }
-        } ?: (cached ?: InstrumentTradingRules(symbol = cleanSymbol, fetchedAtMillis = nowMillis))
-        rulesCache[cacheKey] = fetched
-        return fetched
+        }
+        if (fetched != null) {
+            rulesCache[cacheKey] = fetched
+            return fetched
+        }
+        // Return cached real specs if available; otherwise return uncached defaults so next attempt retries real Bybit precision
+        return cached ?: InstrumentTradingRules(symbol = cleanSymbol, fetchedAtMillis = 0L)
     }
 
     override suspend fun executeConfirmedAction(
@@ -423,10 +427,12 @@ class BybitProfitExecutionService(
                 val verifiedSl = verifiedPos.exchangeStopLoss
                 val slConfirmed = verifiedSl != null && abs(verifiedSl - targetSl) <= maxOf(rules.tickSize * 2.0, targetSl * 1e-4)
 
-                if (!slConfirmed && stopRes.retCode != 34040) {
+                // Never report EXECUTED_VERIFIED unless live exchange SL actually matches target (even on retCode 34040!)
+                if (!slConfirmed) {
+                    val codeNote = if (stopRes.retCode == 34040) " (Bybit retCode 34040 'not modified')" else ""
                     return terminalFailure(
                         status = ProfitConfirmationStatus.FAILED,
-                        reason = "Bybit accepted request, but live position SL verification showed ${verifiedSl ?: "None"} instead of $slStr.",
+                        reason = "Bybit accepted request$codeNote, but live position SL verification showed ${verifiedSl ?: "None"} instead of $slStr.",
                         posAfter = verifiedPos,
                         rules = rules
                     )

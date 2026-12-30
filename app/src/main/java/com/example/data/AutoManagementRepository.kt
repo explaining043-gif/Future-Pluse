@@ -36,7 +36,7 @@ class AutoManagementRepository(
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(55, TimeUnit.SECONDS)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -346,7 +346,19 @@ class AutoManagementRepository(
                 trendStrength = o.optDouble("trend_strength").takeIf { it.isFinite() },
                 reversalRisk = o.optDouble("reversal_risk").takeIf { it.isFinite() },
                 trendSummary = o.optString("trend_summary").takeIf { it.isNotBlank() && it != "null" },
-                closedAtMs = o.optLong("closed_at_ms", 0L).takeIf { it > 0L }
+                closedAtMs = o.optLong("closed_at_ms", 0L).takeIf { it > 0L },
+                smartState = o.optString("smart_state").takeIf { it.isNotBlank() && it != "null" },
+                currentRoiPct = if (o.has("current_roi_pct") && !o.isNull("current_roi_pct")) o.optDouble("current_roi_pct").takeIf { it.isFinite() } else null,
+                maxAchievedRoiPct = if (o.has("max_achieved_roi_pct") && !o.isNull("max_achieved_roi_pct")) o.optDouble("max_achieved_roi_pct").takeIf { it.isFinite() } else null,
+                givebackRoiPct = if (o.has("giveback_roi_pct") && !o.isNull("giveback_roi_pct")) o.optDouble("giveback_roi_pct").takeIf { it.isFinite() } else null,
+                givebackUsd = if (o.has("giveback_usd") && !o.isNull("giveback_usd")) o.optDouble("giveback_usd").takeIf { it.isFinite() } else null,
+                profitProtectionScore = if (o.has("profit_protection_score") && !o.isNull("profit_protection_score")) o.optDouble("profit_protection_score").takeIf { it.isFinite() } else null,
+                dataConfidenceScore = if (o.has("data_confidence_score") && !o.isNull("data_confidence_score")) o.optDouble("data_confidence_score").takeIf { it.isFinite() } else null,
+                slConfirmed = o.optBoolean("sl_confirmed", o.optDouble("exchange_stop_loss").let { it.isFinite() && it > 0.0 }),
+                tpConfirmed = o.optBoolean("tp_confirmed", o.optDouble("exchange_take_profit").let { it.isFinite() && it > 0.0 }),
+                profitLockActive = o.optBoolean("profit_lock_active", false),
+                protectionFailureReason = o.optString("protection_failure_reason").takeIf { it.isNotBlank() && it != "null" },
+                lastReconciledAtMs = o.optLong("last_reconciled_at_ms", 0L).takeIf { it > 0L }
             )
         }
     }

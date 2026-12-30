@@ -678,17 +678,37 @@ test("11. Order cleanup cancels obsolete orders on Binance and Bybit after close
     assert.equal(bc.canceledCount, 2);
     assert.deepEqual(binanceDeleted, ["1", "2"]);
 
+    const bybitCanceled = [];
     const bybitAdapter = new BybitV5Adapter(
         { exchange: "BYBIT", environment: "TESTNET", apiKey: "k", apiSecret: "s" },
-        async (_url, init) => {
-            const body = JSON.parse(String(init?.body ?? "{}"));
-            assert.equal(body.orderFilter, "StopOrder");
-            return mockJsonResponse({ retCode: 0, result: { list: [{ orderId: "a" }, { orderId: "b" }] } });
+        async (url, init) => {
+            const u = new URL(String(url));
+            if (u.pathname === "/v5/order/realtime") {
+                assert.equal(u.searchParams.get("orderFilter"), "StopOrder");
+                return mockJsonResponse({
+                    retCode: 0,
+                    result: {
+                        list: [
+                            { orderId: "a", symbol: "BTCUSDT", positionIdx: 0, side: "Sell" },
+                            { orderId: "b", symbol: "BTCUSDT", positionIdx: 0, side: "Sell" },
+                            { orderId: "other_leg", symbol: "BTCUSDT", positionIdx: 2, side: "Buy" }
+                        ]
+                    }
+                });
+            }
+            if (u.pathname === "/v5/order/cancel") {
+                const body = JSON.parse(String(init?.body ?? "{}"));
+                assert.equal(body.orderFilter, "StopOrder");
+                bybitCanceled.push(body.orderId);
+                return mockJsonResponse({ retCode: 0, result: { orderId: body.orderId } });
+            }
+            return mockJsonResponse({ retCode: 0, result: {} });
         }
     );
     const byc = await bybitAdapter.cancelObsoletePositionOrders("BTCUSDT", "LONG", 0);
     assert.equal(byc.success, true);
     assert.equal(byc.canceledCount, 2);
+    assert.deepEqual(bybitCanceled, ["a", "b"]);
 });
 
 test("12. Gemini Smart Position Analyst: key fallback, validation, secret scrubbing, cooldown, and 429 circuit breaker", async () => {

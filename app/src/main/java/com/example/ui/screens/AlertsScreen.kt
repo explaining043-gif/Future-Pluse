@@ -192,7 +192,11 @@ fun AlertsScreen(
     var showCreateRuleSheet by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val normalizedEngine = remember(activeEngine) {
-        if (activeEngine.equals("ORION", ignoreCase = true)) "ORION" else "ATLAS"
+        when (activeEngine.trim().uppercase()) {
+            "ORION" -> "ORION"
+            "TRITON" -> "TRITON"
+            else -> "ATLAS"
+        }
     }
     val visibleCloudSignals = remember(cloudSignals, normalizedEngine) {
         cloudSignals.filter { (it.engineId ?: "ATLAS").equals(normalizedEngine, ignoreCase = true) }

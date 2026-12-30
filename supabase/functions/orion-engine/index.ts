@@ -32,6 +32,10 @@ import {
     mapPreferenceRowToSelection,
     validateJobSelectionFreshness
 } from "../_shared/engineRouter.ts";
+import {
+    TRITON_CONFIG_VERSION,
+    TRITON_ENGINE_VERSION
+} from "../_shared/triton/tritonTypes.ts";
 
 const CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
@@ -190,19 +194,28 @@ Deno.serve(async (req) => {
                 : (existing?.orion_shadow_mode_enabled ?? true);
 
             const requestedEngine = String(body.active_engine ?? existing?.active_engine ?? "ATLAS").toUpperCase();
-            if (requestedEngine !== "ATLAS" && requestedEngine !== "ORION") {
-                return jsonResponse({ error: "active_engine must be ATLAS or ORION" }, 400);
+            if (requestedEngine !== "ATLAS" && requestedEngine !== "ORION" && requestedEngine !== "TRITON") {
+                return jsonResponse({ error: "active_engine must be ATLAS, ORION, or TRITON" }, 400);
             }
 
             const alreadyApproved = Boolean(existing?.orion_production_approved);
+            const tritonAlreadyApproved = Boolean(existing?.triton_production_approved);
             const explicitApproval = body.explicit_user_approval === true;
             const nextApproved = requestedEngine === "ORION"
                 ? (alreadyApproved || explicitApproval)
                 : alreadyApproved;
+            const nextTritonApproved = requestedEngine === "TRITON"
+                ? (tritonAlreadyApproved || explicitApproval)
+                : tritonAlreadyApproved;
 
             if (requestedEngine === "ORION" && !nextApproved) {
                 return jsonResponse({
                     error: "Explicit user approval (explicit_user_approval: true) is required to switch active engine to ORION."
+                }, 403);
+            }
+            if (requestedEngine === "TRITON" && !nextTritonApproved) {
+                return jsonResponse({
+                    error: "Explicit user approval (explicit_user_approval: true) is required to switch active engine to TRITON."
                 }, 403);
             }
 
@@ -221,8 +234,16 @@ Deno.serve(async (req) => {
 
             const nextRevision = currentRevision + 1;
             const nowIso = new Date().toISOString();
-            const nextVersion = requestedEngine === "ORION" ? ORION_ENGINE_VERSION : ATLAS_ENGINE_VERSION;
-            const nextConfigVersion = requestedEngine === "ORION" ? ORION_CONFIG_VERSION : ATLAS_CONFIG_VERSION;
+            const nextVersion = requestedEngine === "ORION"
+                ? ORION_ENGINE_VERSION
+                : requestedEngine === "TRITON"
+                    ? TRITON_ENGINE_VERSION
+                    : ATLAS_ENGINE_VERSION;
+            const nextConfigVersion = requestedEngine === "ORION"
+                ? ORION_CONFIG_VERSION
+                : requestedEngine === "TRITON"
+                    ? TRITON_CONFIG_VERSION
+                    : ATLAS_CONFIG_VERSION;
 
             const basePayload: Record<string, unknown> = {
                 user_id: userId,
@@ -238,10 +259,18 @@ Deno.serve(async (req) => {
                 updated_at: nowIso
             };
 
+            const tritonPayload: Record<string, unknown> = {
+                triton_production_approved: nextTritonApproved,
+                triton_approved_at: requestedEngine === "TRITON"
+                    ? (existing?.triton_approved_at ?? nowIso)
+                    : (existing?.triton_approved_at ?? null)
+            };
+
             let { data: saved, error: upsertErr } = await admin
                 .from("user_engine_preferences")
                 .upsert({
                     ...basePayload,
+                    ...tritonPayload,
                     engine_version: nextVersion,
                     activation_status: "ACTIVE",
                     activation_timestamp: nowIso
@@ -249,15 +278,29 @@ Deno.serve(async (req) => {
                 .select("*")
                 .single();
 
-            // Backwards compatibility if migration 20261229000000 has not been applied on remote DB yet
+            // Backwards compatibility if TRITON migration columns are missing on remote DB
             if (upsertErr && /column .* does not exist/i.test(upsertErr.message)) {
-                const retry = await admin
+                const retry1 = await admin
+                    .from("user_engine_preferences")
+                    .upsert({
+                        ...basePayload,
+                        engine_version: nextVersion,
+                        activation_status: "ACTIVE",
+                        activation_timestamp: nowIso
+                    }, { onConflict: "user_id" })
+                    .select("*")
+                    .single();
+                saved = retry1.data;
+                upsertErr = retry1.error;
+            }
+            if (upsertErr && /column .* does not exist/i.test(upsertErr.message)) {
+                const retry2 = await admin
                     .from("user_engine_preferences")
                     .upsert(basePayload, { onConflict: "user_id" })
                     .select("*")
                     .single();
-                saved = retry.data;
-                upsertErr = retry.error;
+                saved = retry2.data;
+                upsertErr = retry2.error;
             }
 
             if (upsertErr) {

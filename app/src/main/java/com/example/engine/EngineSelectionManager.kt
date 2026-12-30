@@ -93,6 +93,15 @@ class EngineActivationController(
             onSelectionUpdated(rejected)
             return EngineSwitchResult.Failed(rejected, rejected.lastError!!)
         }
+        if (targetEngine == EngineId.TRITON && !explicitUserApproval && !current.tritonProductionApproved) {
+            val rejected = current.copy(
+                activationStatus = EngineActivationStatus.SWITCH_FAILED,
+                pendingTargetEngine = null,
+                lastError = "Explicit user approval is required to activate TRITON."
+            )
+            onSelectionUpdated(rejected)
+            return EngineSwitchResult.Failed(rejected, rejected.lastError!!)
+        }
 
         if (!repository.cloudTransport.hasAuthenticatedSession()) {
             val failed = current.copy(

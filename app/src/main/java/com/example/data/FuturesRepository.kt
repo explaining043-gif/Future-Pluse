@@ -500,7 +500,35 @@ class FuturesRepository(
             )
         }
 
-        // Route through authoritative AndroidEngineRouter (ATLAS untouched; ORION strictly independent)
+        // Route through authoritative AndroidEngineRouter (ATLAS untouched; ORION & TRITON strictly independent)
+        if (engineSelection.activeEngineId == EngineId.TRITON) {
+            val tritonEngine = com.example.triton.TritonEngine()
+            val ex = if (ticker.feedSource.name.contains("BYBIT", ignoreCase = true)) {
+                com.example.triton.TritonExchange.BYBIT
+            } else {
+                com.example.triton.TritonExchange.BINANCE
+            }
+            return AndroidEngineRouter.routeAnalysis(
+                selection = engineSelection,
+                baseAnalysisProvider = { baseAnalysis },
+                atlasAnalyzer = { baseAnalysis },
+                orionCloudAnalyzer = { Result.failure(IllegalStateException("ORION unused during TRITON execution.")) },
+                tritonAnalyzer = {
+                    val decision = tritonEngine.analyze(
+                        exchange = ex,
+                        symbol = cleanSymbol,
+                        timeframe = timeframe,
+                        ticker = ticker,
+                        candles = candles,
+                        botConfig = config,
+                        nowMillis = exchangeNow
+                    )
+                    tritonEngine.toChartAnalysis(baseAnalysis, decision, engineSelection)
+                }
+            ).also {
+                recordAnalysisRiskInputs(it)
+            }
+        }
         if (engineSelection.activeEngineId == EngineId.ORION) {
             return AndroidEngineRouter.routeAnalysis(
                 selection = engineSelection,

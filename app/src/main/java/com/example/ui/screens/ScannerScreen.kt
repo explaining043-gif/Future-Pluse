@@ -285,11 +285,16 @@ fun ScannerScreen(
                         val cloudDone = cloudHealthSummary?.completedSymbols ?: latestCloudCycle?.completedSymbols ?: 0
                         val cloudTotal = cloudHealthSummary?.totalSymbols ?: latestCloudCycle?.totalSymbols ?: cloudSymbols.size
                         val isOrionMode = activeEngineId.equals("ORION", ignoreCase = true)
+                        val isTritonMode = activeEngineId.equals("TRITON", ignoreCase = true)
                         val cycleRanOrion = latestCloudCycle?.activeEngines?.any { it.equals("ORION", ignoreCase = true) } == true ||
                             latestCloudCycle?.engineVersion?.contains("orion", ignoreCase = true) == true
+                        val cycleRanTriton = latestCloudCycle?.activeEngines?.any { it.equals("TRITON", ignoreCase = true) } == true ||
+                            latestCloudCycle?.engineVersion?.contains("triton", ignoreCase = true) == true
                         val cycleEngineLabel = when {
                             isOrionMode && latestCloudCycle != null && !cycleRanOrion -> "ORION PENDING"
                             isOrionMode -> "ORION Cloud"
+                            isTritonMode && latestCloudCycle != null && !cycleRanTriton -> "TRITON PENDING"
+                            isTritonMode -> "TRITON Cloud"
                             else -> "Cloud 15m Engine"
                         }
                         Text(
@@ -976,8 +981,11 @@ private fun CloudScannerOverviewCard(
     onOpenChart: (String) -> Unit
 ) {
     val isOrionMode = activeEngineId.equals("ORION", ignoreCase = true)
+    val isTritonMode = activeEngineId.equals("TRITON", ignoreCase = true)
     val cycleRanOrion = latestCycle?.activeEngines?.any { it.equals("ORION", ignoreCase = true) } == true ||
         latestCycle?.engineVersion?.contains("orion", ignoreCase = true) == true
+    val cycleRanTriton = latestCycle?.activeEngines?.any { it.equals("TRITON", ignoreCase = true) } == true ||
+        latestCycle?.engineVersion?.contains("triton", ignoreCase = true) == true
     var showAllSignals by remember { mutableStateOf(false) }
     val hasConfigBlock = errorMessage?.contains("SUPABASE_ANON_KEY", ignoreCase = true) == true ||
         errorMessage?.contains("not configured", ignoreCase = true) == true
@@ -1056,8 +1064,11 @@ private fun CloudScannerOverviewCard(
                             errorMessage != null -> errorMessage
                             isOrionMode && latestCycle != null && !cycleRanOrion ->
                                 "Latest cycle (${latestCycle.engineVersion ?: "ATLAS"}) did not include ORION. Tap Refresh to trigger an ORION cloud scan."
+                            isTritonMode && latestCycle != null && !cycleRanTriton ->
+                                "Latest cycle (${latestCycle.engineVersion ?: "ATLAS"}) did not include TRITON. Tap Refresh to trigger a TRITON cloud scan."
                             healthSummary != null || latestCycle != null -> buildString {
                                 if (isOrionMode) append("ORION • ")
+                                if (isTritonMode) append("TRITON • ")
                                 append("$completedSyms/$totalSyms perps")
                                 if (universeCount > 0 && universeCount != totalSyms) {
                                     append(" (universe $universeCount)")

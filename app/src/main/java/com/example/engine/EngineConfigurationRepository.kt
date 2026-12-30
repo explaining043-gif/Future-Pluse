@@ -37,7 +37,12 @@ class SharedPrefsEngineLocalStore(context: Context) : EngineSelectionLocalStore 
         } else {
             legacyOrionPrefs.getBoolean("orion_production_approved", false)
         }
-        val effectiveEngine = if (engineId == EngineId.ORION && approved) EngineId.ORION else EngineId.ATLAS
+        val tritonApproved = if (hasPrimary) prefs.getBoolean(KEY_TRITON_APPROVED, false) else false
+        val effectiveEngine = when {
+            engineId == EngineId.ORION && approved -> EngineId.ORION
+            engineId == EngineId.TRITON && tritonApproved -> EngineId.TRITON
+            else -> EngineId.ATLAS
+        }
         val status = EngineActivationStatus.fromRaw(prefs.getString(KEY_ACTIVATION_STATUS, "ACTIVE"))
         val cloudVerified = prefs.getBoolean(KEY_CLOUD_VERIFIED, false)
 
@@ -58,6 +63,7 @@ class SharedPrefsEngineLocalStore(context: Context) : EngineSelectionLocalStore 
             updatedAt = prefs.getString(KEY_UPDATED_AT, null),
             orionShadowModeEnabled = prefs.getBoolean(KEY_SHADOW_MODE, true),
             orionProductionApproved = approved,
+            tritonProductionApproved = tritonApproved,
             liveAutoTradingEnabled = false,
             cloudVerified = cloudVerified
         )
@@ -75,6 +81,7 @@ class SharedPrefsEngineLocalStore(context: Context) : EngineSelectionLocalStore 
             .putString(KEY_UPDATED_AT, selection.updatedAt)
             .putBoolean(KEY_SHADOW_MODE, selection.orionShadowModeEnabled)
             .putBoolean(KEY_ORION_APPROVED, selection.orionProductionApproved)
+            .putBoolean(KEY_TRITON_APPROVED, selection.tritonProductionApproved)
             .putBoolean(KEY_CLOUD_VERIFIED, selection.cloudVerified)
             .apply()
 
@@ -99,6 +106,7 @@ class SharedPrefsEngineLocalStore(context: Context) : EngineSelectionLocalStore 
         private const val KEY_UPDATED_AT = "updated_at"
         private const val KEY_SHADOW_MODE = "orion_shadow_mode_enabled"
         private const val KEY_ORION_APPROVED = "orion_production_approved"
+        private const val KEY_TRITON_APPROVED = "triton_production_approved"
         private const val KEY_CLOUD_VERIFIED = "cloud_verified"
     }
 }
@@ -223,7 +231,12 @@ class SupabaseEngineCloudTransport(
         val rawEngine = obj.optString("active_engine_id").ifBlank { obj.optString("active_engine", "ATLAS") }
         val engineId = EngineId.fromRaw(rawEngine)
         val approved = obj.optBoolean("orion_production_approved", false)
-        val effectiveEngine = if (engineId == EngineId.ORION && approved) EngineId.ORION else EngineId.ATLAS
+        val tritonApproved = obj.optBoolean("triton_production_approved", false)
+        val effectiveEngine = when {
+            engineId == EngineId.ORION && approved -> EngineId.ORION
+            engineId == EngineId.TRITON && tritonApproved -> EngineId.TRITON
+            else -> EngineId.ATLAS
+        }
         val version = obj.optString("engine_version").ifBlank { EngineConstants.defaultEngineVersion(effectiveEngine) }
         val configVersion = obj.optString("configuration_version")
             .ifBlank { obj.optString("engine_config_version") }
@@ -239,6 +252,7 @@ class SupabaseEngineCloudTransport(
             updatedAt = obj.optString("updated_at").takeIf { it.isNotBlank() && it != "null" },
             orionShadowModeEnabled = obj.optBoolean("orion_shadow_mode_enabled", true),
             orionProductionApproved = approved,
+            tritonProductionApproved = tritonApproved,
             liveAutoTradingEnabled = false,
             cloudVerified = true
         )

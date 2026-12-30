@@ -113,7 +113,11 @@ class CloudScannerRepository(
         )
 
     private fun normalizedActiveEngine(): String =
-        activeEngineIdProvider().trim().uppercase().let { if (it == "ORION") "ORION" else "ATLAS" }
+        when (activeEngineIdProvider().trim().uppercase()) {
+            "ORION" -> "ORION"
+            "TRITON" -> "TRITON"
+            else -> "ATLAS"
+        }
 
     private fun List<CloudTradingSignalDto>.filterForEngine(targetEngine: String): List<CloudTradingSignalDto> =
         filter { (it.engineId ?: "ATLAS").equals(targetEngine, ignoreCase = true) }
@@ -145,7 +149,7 @@ class CloudScannerRepository(
             if (syncMissedSignals) {
                 syncMissedAndNewSignals(recordSyncedAlerts = recordSyncedAlerts)
             } else {
-                val targetEngine = activeEngineIdProvider().trim().uppercase().let { if (it == "ORION") "ORION" else "ATLAS" }
+                val targetEngine = normalizedActiveEngine()
                 val res = runCatching {
                     api.getTradingSignals(
                         apiKey = anonKey,

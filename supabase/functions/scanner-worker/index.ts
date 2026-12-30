@@ -14,10 +14,16 @@ import {
     ATLAS_ENGINE_VERSION,
     buildSharedOrionBundleFromBinanceCandles,
     checkOrionProductionPublishEligibility,
+    checkTritonProductionPublishEligibility,
     mapOrionDecisionToTradingSignalRow,
+    mapTritonDecisionToTradingSignalRow,
+    mapTritonMtfResultToTradingSignalRow,
+    normalizeEngineId,
     resolveActiveEngineGroups,
     runAtlasEngineEvaluation,
     runOrionEngineEvaluation,
+    runTritonDec13MtfEvaluation,
+    runTritonEngineEvaluation,
     type EngineId,
     type EngineJobDescriptor
 } from "../_shared/engineRouter.ts";
@@ -402,7 +408,7 @@ Deno.serve(async (req) => {
     const initialGroups = await resolveActiveEngineGroups(supabase);
     const requestedEngines: EngineId[] = Array.isArray(body.activeEngines) && body.activeEngines.length > 0
         ? body.activeEngines
-            .map((e) => (String(e).trim().toUpperCase() === "ORION" ? "ORION" : "ATLAS"))
+            .map((e) => normalizeEngineId(e))
             .filter((v, idx, arr) => arr.indexOf(v) === idx)
         : initialGroups.activeEngines;
     const activeEngines: EngineId[] = requestedEngines.filter((e) => initialGroups.activeEngines.includes(e));
@@ -411,12 +417,17 @@ Deno.serve(async (req) => {
         : initialGroups.engineJobs;
     const runAtlas = activeEngines.includes("ATLAS");
     const runOrion = activeEngines.includes("ORION");
+    const runTriton = activeEngines.includes("TRITON");
     const atlasJobRevision = engineJobs.find((j) => j.engine_id === "ATLAS")?.selection_revision
         ?? initialGroups.engineJobs.find((j) => j.engine_id === "ATLAS")?.selection_revision
         ?? 1;
     const orionJobRevision = engineJobs.find((j) => j.engine_id === "ORION")?.selection_revision
         ?? initialGroups.engineJobs.find((j) => j.engine_id === "ORION")?.selection_revision
         ?? initialGroups.maxOrionRevision
+        ?? 1;
+    const tritonJobRevision = engineJobs.find((j) => j.engine_id === "TRITON")?.selection_revision
+        ?? initialGroups.engineJobs.find((j) => j.engine_id === "TRITON")?.selection_revision
+        ?? initialGroups.maxTritonRevision
         ?? 1;
 
     const callInternal = async (
@@ -702,6 +713,11 @@ Deno.serve(async (req) => {
         let orionConfirmedCount = 0;
         let orionDataPendingCount = 0;
         let orionErrorCount = 0;
+        const tritonSignalRows: Array<Record<string, unknown>> = [];
+        let tritonEvaluatedCount = 0;
+        let tritonConfirmedCount = 0;
+        let tritonRejectedCount = 0;
+        let tritonErrorCount = 0;
 
         // 3. Evaluate deterministic 4-TF quantitative pipeline in bounded concurrency pairs of 2
         for (let i = 0; i < symbols.length; i += 2) {
@@ -804,6 +820,36 @@ Deno.serve(async (req) => {
                     } catch (orionErr: any) {
                         orionErrorCount++;
                         logger.warn("orion_eval", "ORION_SYMBOL_EVAL_WARN", `${sym}: ${sanitizeLogMessage(orionErr)}`);
+                    }
+                }
+
+                // Independent TRITON execution: exact Dec. 13 pre-HistoricalIntelligence 4-TF MTF engine
+                if (runTriton) {
+                    try {
+                        tritonEvaluatedCount++;
+                        const tritonMtf = runTritonDec13MtfEvaluation({
+                            symbol: sym,
+                            candles15m,
+                            htfSources,
+                            fundingRate: fundingMap.get(sym) ?? null,
+                            nowMs
+                        });
+                        if (tritonMtf.allGatesPassed && tritonMtf.decision !== "NO_TRADE") {
+                            tritonConfirmedCount++;
+                            tritonSignalRows.push(
+                                mapTritonMtfResultToTradingSignalRow({
+                                    analysis: tritonMtf,
+                                    selectionRevision: tritonJobRevision,
+                                    nowIso,
+                                    exchange: "BINANCE"
+                                })
+                            );
+                        } else if (!tritonMtf.allGatesPassed) {
+                            tritonRejectedCount++;
+                        }
+                    } catch (tritonErr: any) {
+                        tritonErrorCount++;
+                        logger.warn("triton_eval", "TRITON_SYMBOL_EVAL_WARN", `${sym}: ${sanitizeLogMessage(tritonErr)}`);
                     }
                 }
                 successCount++;
@@ -1299,6 +1345,54 @@ Deno.serve(async (req) => {
                 }
             );
             await persistExecutionLog(supabase, { cycleId, level: "INFO", entry: orionSummaryEntry });
+        }
+
+        // Stale-worker guard & publish for independent TRITON production decisions
+        let tritonPublishedCount = 0;
+        if (runTriton) {
+            if (tritonSignalRows.length > 0) {
+                const latestGroups = await resolveActiveEngineGroups(supabase);
+                if (!latestGroups.hasTritonUsers || tritonJobRevision < latestGroups.minTritonRevision) {
+                    const entry = logger.warn("triton_stale_publish", "TRITON_STALE_WORKER_REJECTED",
+                        `Rejected ${tritonSignalRows.length} stale TRITON signal(s): jobRev=${tritonJobRevision}, minTritonRev=${latestGroups.minTritonRevision}, activeTritonUsers=${latestGroups.tritonCount}`);
+                    await persistExecutionLog(supabase, { cycleId, level: "WARN", entry });
+                } else {
+                    for (const row of tritonSignalRows) {
+                        const { data: tritonInserted, error: tritonPubErr } = await supabase
+                            .from("trading_signals")
+                            .upsert(row, { onConflict: "dedupe_key", ignoreDuplicates: true })
+                            .select("signal_id");
+                        if (tritonPubErr) {
+                            const entry = logger.warn("triton_publish", "TRITON_SIGNAL_UPSERT_WARN", tritonPubErr.message);
+                            await persistExecutionLog(supabase, { cycleId, level: "WARN", entry });
+                        } else if (Array.isArray(tritonInserted)) {
+                            for (const r of tritonInserted) {
+                                if (r?.signal_id) {
+                                    insertedSignalIds.push(r.signal_id);
+                                    tritonPublishedCount++;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            const tritonSummaryEntry = logger.info(
+                "triton_batch_summary",
+                `TRITON batch: eval=${tritonEvaluatedCount}, confirmed=${tritonConfirmedCount}, published=${tritonPublishedCount}, rejected=${tritonRejectedCount}, errors=${tritonErrorCount}`,
+                {
+                    details: {
+                        cycleId,
+                        batchId: claimedBatchId,
+                        tritonJobRevision,
+                        tritonEvaluatedCount,
+                        tritonConfirmedCount,
+                        tritonPublishedCount,
+                        tritonRejectedCount,
+                        tritonErrorCount
+                    }
+                }
+            );
+            await persistExecutionLog(supabase, { cycleId, level: "INFO", entry: tritonSummaryEntry });
         }
 
         // 7. Persist symbol statuses in a single bulk upsert, plus HTF cache payloads, Elliott Wave telemetry, and Institutional AI reviews

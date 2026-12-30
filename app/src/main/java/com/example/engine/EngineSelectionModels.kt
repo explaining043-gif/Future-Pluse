@@ -8,11 +8,15 @@ import kotlinx.coroutines.flow.StateFlow
  */
 enum class EngineId {
     ATLAS,
-    ORION;
+    ORION,
+    TRITON;
 
     companion object {
-        fun fromRaw(raw: String?): EngineId =
-            if (raw?.trim().equals("ORION", ignoreCase = true)) ORION else ATLAS
+        fun fromRaw(raw: String?): EngineId = when (raw?.trim()?.uppercase()) {
+            "ORION" -> ORION
+            "TRITON" -> TRITON
+            else -> ATLAS
+        }
     }
 }
 
@@ -46,23 +50,32 @@ object EngineConstants {
     const val ATLAS_CONFIG_VERSION = "atlas-cfg-1.0.0"
     const val ORION_ENGINE_VERSION = "orion-1.2.0"
     const val ORION_CONFIG_VERSION = "orion-cfg-1.2.0"
+    const val TRITON_ENGINE_VERSION = "triton-dec13-verified-1.0.0"
+    const val TRITON_CONFIG_VERSION = "triton-cfg-1.0.0"
 
     val COMPATIBLE_ATLAS_VERSIONS = setOf("v4-adaptive-persistence", "v2-parity", "atlas-v4.0")
     val COMPATIBLE_ORION_VERSIONS = setOf("orion-1.0.0", "orion-1.2.0")
+    val COMPATIBLE_TRITON_VERSIONS = setOf("triton-dec13-verified-1.0.0", "triton-classic-baseline-0.9.0", "triton-1.0.0")
 
-    fun defaultEngineVersion(engineId: EngineId): String =
-        if (engineId == EngineId.ORION) ORION_ENGINE_VERSION else ATLAS_ENGINE_VERSION
+    fun defaultEngineVersion(engineId: EngineId): String = when (engineId) {
+        EngineId.ORION -> ORION_ENGINE_VERSION
+        EngineId.TRITON -> TRITON_ENGINE_VERSION
+        EngineId.ATLAS -> ATLAS_ENGINE_VERSION
+    }
 
-    fun defaultConfigVersion(engineId: EngineId): String =
-        if (engineId == EngineId.ORION) ORION_CONFIG_VERSION else ATLAS_CONFIG_VERSION
+    fun defaultConfigVersion(engineId: EngineId): String = when (engineId) {
+        EngineId.ORION -> ORION_CONFIG_VERSION
+        EngineId.TRITON -> TRITON_CONFIG_VERSION
+        EngineId.ATLAS -> ATLAS_CONFIG_VERSION
+    }
 
     fun isCompatibleVersion(engineId: EngineId, engineVersion: String?): Boolean {
         val v = engineVersion?.trim().orEmpty()
         if (v.isBlank()) return true
-        return if (engineId == EngineId.ORION) {
-            v in COMPATIBLE_ORION_VERSIONS || v.startsWith("orion-1.")
-        } else {
-            v in COMPATIBLE_ATLAS_VERSIONS || v.startsWith("v4-") || v.startsWith("atlas-")
+        return when (engineId) {
+            EngineId.ORION -> v in COMPATIBLE_ORION_VERSIONS || v.startsWith("orion-1.")
+            EngineId.TRITON -> v in COMPATIBLE_TRITON_VERSIONS || v.startsWith("triton-")
+            EngineId.ATLAS -> v in COMPATIBLE_ATLAS_VERSIONS || v.startsWith("v4-") || v.startsWith("atlas-")
         }
     }
 }
@@ -82,6 +95,7 @@ data class VerifiedEngineSelection(
     val updatedAt: String? = null,
     val orionShadowModeEnabled: Boolean = true,
     val orionProductionApproved: Boolean = false,
+    val tritonProductionApproved: Boolean = false,
     val liveAutoTradingEnabled: Boolean = false,
     val pendingTargetEngine: EngineId? = null,
     val lastError: String? = null,
@@ -93,6 +107,11 @@ data class VerifiedEngineSelection(
     fun isOrionProductionActive(): Boolean =
         activeEngineId == EngineId.ORION &&
             orionProductionApproved &&
+            activationStatus == EngineActivationStatus.ACTIVE
+
+    fun isTritonProductionActive(): Boolean =
+        activeEngineId == EngineId.TRITON &&
+            tritonProductionApproved &&
             activationStatus == EngineActivationStatus.ACTIVE
 }
 

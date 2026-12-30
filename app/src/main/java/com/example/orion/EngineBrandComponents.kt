@@ -71,12 +71,15 @@ fun ActiveEngineStatusPill(
 ) {
     val cs = MaterialTheme.colorScheme
     val isOrion = engineId.equals("ORION", ignoreCase = true)
+    val isTriton = engineId.equals("TRITON", ignoreCase = true)
+    val tritonAccent = Color(0xFF75E055)
     val accent = when {
         activationStatus == EngineActivationStatus.SWITCH_FAILED ||
             activationStatus == EngineActivationStatus.VERSION_MISMATCH -> cs.error
         activationStatus == EngineActivationStatus.SWITCH_PENDING ||
             activationStatus == EngineActivationStatus.SYNC_PENDING -> cs.tertiary
         isOrion -> cs.secondary
+        isTriton -> tritonAccent
         else -> Color(0xFFFAFAFA)
     }
     val statusText = when {
@@ -87,11 +90,16 @@ fun ActiveEngineStatusPill(
         isOrion && isShadowMode -> "Shadow"
         else -> "Verified"
     }
+    val displayEngineName = when {
+        isOrion -> "ORION"
+        isTriton -> "TRITON"
+        else -> "ATLAS"
+    }
 
     Surface(
         shape = BadgeShape,
         color = Color(0xFF171717),
-        border = BorderStroke(1.dp, Color(0x18FFFFFF)),
+        border = BorderStroke(1.dp, if (isTriton) tritonAccent.copy(alpha = 0.4f) else Color(0x18FFFFFF)),
         modifier = modifier
             .then(
                 if (onClick != null) {
@@ -122,7 +130,7 @@ fun ActiveEngineStatusPill(
                     .background(accent)
             )
             Text(
-                text = "${if (isOrion) "ORION" else "ATLAS"} • $statusText",
+                text = "$displayEngineName • $statusText",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = Color(0xFFFAFAFA),
                 maxLines = 1,
@@ -142,7 +150,7 @@ fun ActiveEngineStatusPill(
 }
 
 /**
- * Displays the user's exact uploaded logo mark for ORION or ATLAS.
+ * Displays the user's exact uploaded logo mark for ORION, TRITON, or ATLAS.
  */
 @Composable
 fun EngineLogoBadge(
@@ -153,10 +161,23 @@ fun EngineLogoBadge(
     modifier: Modifier = Modifier
 ) {
     val isOrion = engineId.equals("ORION", ignoreCase = true)
-    val drawableRes = if (isOrion) R.drawable.ic_engine_orion else R.drawable.ic_engine_atlas
-    val contentDesc = if (isOrion) "ORION engine logo" else "ATLAS engine logo"
+    val isTriton = engineId.equals("TRITON", ignoreCase = true)
+    val drawableRes = when {
+        isOrion -> R.drawable.ic_engine_orion
+        isTriton -> R.drawable.ic_engine_triton
+        else -> R.drawable.ic_engine_atlas
+    }
+    val contentDesc = when {
+        isOrion -> "ORION engine logo"
+        isTriton -> "TRITON engine logo"
+        else -> "ATLAS engine logo"
+    }
     val borderColor by animateColorAsState(
-        targetValue = if (isActive) Color(0x40FFFFFF) else Color(0x18FFFFFF),
+        targetValue = when {
+            isActive && isTriton -> Color(0xFF75E055).copy(alpha = 0.72f)
+            isActive -> Color(0x40FFFFFF)
+            else -> Color(0x18FFFFFF)
+        },
         animationSpec = spring(),
         label = "engine_logo_border"
     )
@@ -197,12 +218,17 @@ fun DualEngineSwitcherCard(
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
-    val normalizedActive = if (activeEngine.equals("ORION", ignoreCase = true)) "ORION" else "ATLAS"
+    val normalizedActive = when (activeEngine.trim().uppercase()) {
+        "ORION" -> "ORION"
+        "TRITON" -> "TRITON"
+        else -> "ATLAS"
+    }
+    val tritonAccent = Color(0xFF75E055)
     val isSwitching = activationStatus == EngineActivationStatus.SWITCH_PENDING
     var pendingTarget by remember { mutableStateOf<String?>(null) }
 
     val badgeColor = when (activationStatus) {
-        EngineActivationStatus.ACTIVE -> cs.secondary
+        EngineActivationStatus.ACTIVE -> if (normalizedActive == "TRITON") tritonAccent else cs.secondary
         EngineActivationStatus.SWITCH_PENDING, EngineActivationStatus.SYNC_PENDING -> cs.tertiary
         EngineActivationStatus.SWITCH_FAILED, EngineActivationStatus.VERSION_MISMATCH -> cs.error
     }
@@ -288,12 +314,12 @@ fun DualEngineSwitcherCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 EngineChoiceTile(
                     engineId = "ATLAS",
                     title = "ATLAS",
-                    subtitle = if (normalizedActive == "ATLAS" && activationStatus == EngineActivationStatus.ACTIVE) "Verified Active" else "Existing Engine",
+                    subtitle = if (normalizedActive == "ATLAS" && activationStatus == EngineActivationStatus.ACTIVE) "Verified" else "Adaptive",
                     isSelected = normalizedActive == "ATLAS",
                     accent = cs.primary,
                     onClick = {
@@ -309,7 +335,7 @@ fun DualEngineSwitcherCard(
                 EngineChoiceTile(
                     engineId = "ORION",
                     title = "ORION",
-                    subtitle = if (normalizedActive == "ORION" && activationStatus == EngineActivationStatus.ACTIVE) "Verified Active" else "Next-Gen AI",
+                    subtitle = if (normalizedActive == "ORION" && activationStatus == EngineActivationStatus.ACTIVE) "Verified" else "Next-Gen AI",
                     isSelected = normalizedActive == "ORION",
                     accent = cs.secondary,
                     onClick = {
@@ -321,6 +347,38 @@ fun DualEngineSwitcherCard(
                         .weight(1f)
                         .testTag("switch_engine_orion")
                 )
+
+                EngineChoiceTile(
+                    engineId = "TRITON",
+                    title = "TRITON",
+                    subtitle = if (normalizedActive == "TRITON" && activationStatus == EngineActivationStatus.ACTIVE) "Verified" else "Classic",
+                    isSelected = normalizedActive == "TRITON",
+                    accent = tritonAccent,
+                    onClick = {
+                        if (!isSwitching && normalizedActive != "TRITON") {
+                            pendingTarget = "TRITON"
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("switch_engine_triton")
+                )
+            }
+
+            if (normalizedActive == "TRITON") {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = tritonAccent.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, tritonAccent.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "TRITON runs the verified Dec. 13 FuturePlus engine (TechnicalAnalyzer + pre-HistoricalIntelligence 4-TF MTF cloud logic), isolated from ATLAS & ORION.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD4D4D4),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                }
             }
 
             if (onOpenOrionConsole != null) {
@@ -351,7 +409,6 @@ fun DualEngineSwitcherCard(
     }
 
     pendingTarget?.let { target ->
-        val switchingToOrion = target == "ORION"
         AlertDialog(
             onDismissRequest = { pendingTarget = null },
             icon = {
@@ -370,10 +427,10 @@ fun DualEngineSwitcherCard(
             },
             text = {
                 Text(
-                    text = if (switchingToOrion) {
-                        "This switches your selected engine to ORION (1D/4H/1H/15m Adaptive Intelligence). Existing ATLAS history and open positions remain untouched, and live auto-trading stays OFF."
-                    } else {
-                        "This switches your selected engine back to ATLAS. Existing ORION Shadow Mode history and open positions remain untouched."
+                    text = when (target) {
+                        "ORION" -> "This switches your selected engine to ORION (1D/4H/1H/15m Adaptive Intelligence). Existing ATLAS and TRITON history remain untouched, and live auto-trading stays OFF."
+                        "TRITON" -> "This switches your selected engine to TRITON (independent classic indicator engine). Existing ATLAS and ORION history remain untouched, and live auto-trading stays OFF."
+                        else -> "This switches your selected engine back to ATLAS. Existing ORION and TRITON history and open positions remain untouched."
                     },
                     style = MaterialTheme.typography.bodySmall
                 )

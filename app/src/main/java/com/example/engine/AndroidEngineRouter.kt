@@ -27,8 +27,48 @@ object AndroidEngineRouter {
         selection: VerifiedEngineSelection,
         baseAnalysisProvider: suspend () -> ChartAnalysis,
         atlasAnalyzer: suspend () -> ChartAnalysis,
-        orionCloudAnalyzer: suspend () -> Result<OrionDecisionUi>
+        orionCloudAnalyzer: suspend () -> Result<OrionDecisionUi>,
+        tritonAnalyzer: (suspend () -> ChartAnalysis)? = null
     ): ChartAnalysis {
+        if (selection.activeEngineId == EngineId.TRITON) {
+            val baseChart = baseAnalysisProvider()
+            return if (tritonAnalyzer != null) {
+                val res = tritonAnalyzer()
+                if (res.engineId.equals(EngineId.TRITON.name, ignoreCase = true)) {
+                    res
+                } else {
+                    baseChart.copy(
+                        direction = SignalDirection.NEUTRAL,
+                        confluenceScore = 0,
+                        confidencePct = 0,
+                        tradePlan = null,
+                        marketRegime = "TRITON ISOLATION BLOCKED",
+                        engineId = EngineId.TRITON.name,
+                        engineVersion = EngineConstants.TRITON_ENGINE_VERSION,
+                        configurationVersion = EngineConstants.TRITON_CONFIG_VERSION,
+                        selectionRevision = selection.selectionRevision,
+                        engineActivationStatus = selection.activationStatus.name,
+                        isDataPending = true,
+                        feedWarning = "Blocked non-TRITON result (${res.engineId}) from entering TRITON pipeline."
+                    )
+                }
+            } else {
+                baseChart.copy(
+                    direction = SignalDirection.NEUTRAL,
+                    confluenceScore = 0,
+                    confidencePct = 0,
+                    tradePlan = null,
+                    marketRegime = "TRITON UNAVAILABLE",
+                    engineId = EngineId.TRITON.name,
+                    engineVersion = EngineConstants.TRITON_ENGINE_VERSION,
+                    configurationVersion = EngineConstants.TRITON_CONFIG_VERSION,
+                    selectionRevision = selection.selectionRevision,
+                    engineActivationStatus = selection.activationStatus.name,
+                    isDataPending = true,
+                    feedWarning = "TRITON analyzer not attached. ATLAS/ORION were NOT substituted."
+                )
+            }
+        }
         if (selection.activeEngineId == EngineId.ATLAS) {
             return atlasAnalyzer().copy(
                 engineId = EngineId.ATLAS.name,

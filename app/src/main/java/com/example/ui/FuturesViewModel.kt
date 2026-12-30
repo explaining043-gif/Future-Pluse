@@ -665,7 +665,11 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val isOrionAnalysis = analysis.engineId.equals("ORION", ignoreCase = true)
-        val enginePrefix = if (isOrionAnalysis) "ORION" else "ATLAS"
+        val enginePrefix = when {
+            isOrionAnalysis -> "ORION"
+            analysis.engineId.equals("TRITON", ignoreCase = true) -> "TRITON"
+            else -> "ATLAS"
+        }
         val key = "${enginePrefix}_${targetSymbol}_${targetTf.code}_${analysis.confirmedClosedCandleTimeMillis}"
         if (!forceRefresh) {
             geminiAiCache[key]?.let { cached ->

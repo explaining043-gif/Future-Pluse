@@ -394,4 +394,45 @@ class TritonEngineAndIsolationTest {
         assertEquals(1, after.byTimeframe["15m"]?.wins)
         assertEquals(1, after.byTimeframe["15m"]?.losses)
     }
+
+    @Test
+    fun triton_only_confirms_signals_with_confidence_above_75() {
+        val nowMs = 1_767_096_500_000L
+        val candles = buildCandles(80, "UP", 50_000.0, nowMs - 10_000L)
+        val ticker = buildTicker("BTCUSDT", candles.last().close)
+        val decision = TritonEngine().analyze(
+            exchange = TritonExchange.BINANCE,
+            symbol = "BTCUSDT",
+            timeframe = Timeframe.M15,
+            ticker = ticker,
+            candles = candles,
+            botConfig = BotConfig(),
+            nowMillis = nowMs
+        )
+        assertEquals(75, TritonConfiguration.DEFAULT.minConfirmedConfidenceExclusive)
+        if (decision.confidenceScore <= 75) {
+            assertEquals(TritonSignalStatus.WAIT, decision.status)
+            assertEquals(TritonDirection.NEUTRAL, decision.direction)
+            assertNull(decision.tradeLevels)
+        } else {
+            assertEquals(TritonSignalStatus.CONFIRMED, decision.status)
+        }
+
+        // Raising exclusive threshold to 99 forces WAIT even with strong raw technical score
+        val blockedAt99 = TritonEngine(
+            config = TritonConfiguration.DEFAULT.copy(minConfirmedConfidenceExclusive = 99)
+        ).analyze(
+            exchange = TritonExchange.BINANCE,
+            symbol = "BTCUSDT",
+            timeframe = Timeframe.M15,
+            ticker = ticker,
+            candles = candles,
+            botConfig = BotConfig(),
+            nowMillis = nowMs
+        )
+        assertEquals(decision.rawTechnicalScore, blockedAt99.rawTechnicalScore)
+        assertEquals(TritonSignalStatus.WAIT, blockedAt99.status)
+        assertEquals(TritonDirection.NEUTRAL, blockedAt99.direction)
+        assertNull(blockedAt99.tradeLevels)
+    }
 }

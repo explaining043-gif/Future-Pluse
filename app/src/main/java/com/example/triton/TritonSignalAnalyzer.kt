@@ -276,18 +276,27 @@ object TritonSignalAnalyzer {
             tritonConfig = tritonConfig
         )
 
+        val meetsConfidenceGate = confidence > tritonConfig.minConfirmedConfidenceExclusive
         val status = when {
             direction == TritonDirection.NEUTRAL -> TritonSignalStatus.WAIT
+            !meetsConfidenceGate -> TritonSignalStatus.WAIT
             riskEval.approved -> TritonSignalStatus.CONFIRMED
             else -> TritonSignalStatus.REJECTED_RISK_FIREWALL
         }
 
         val sortedFactors = factors.sortedByDescending { abs(it.impactScore) }
         val topReasons = sortedFactors.take(3).joinToString(" | ") { it.title }
-        val explanation = when (status) {
-            TritonSignalStatus.CONFIRMED ->
+        val effectiveRejectionReason = when {
+            direction != TritonDirection.NEUTRAL && !meetsConfidenceGate ->
+                "Confidence $confidence% must be > ${tritonConfig.minConfirmedConfidenceExclusive}% to confirm."
+            else -> riskEval.rejectionReason
+        }
+        val explanation = when {
+            status == TritonSignalStatus.CONFIRMED ->
                 "TRITON ${direction.name} (${timeframe.code}, score=$clampedScore, conf=$confidence%) • $topReasons"
-            TritonSignalStatus.REJECTED_RISK_FIREWALL ->
+            direction != TritonDirection.NEUTRAL && !meetsConfidenceGate ->
+                "TRITON WAIT (conf=$confidence% <= ${tritonConfig.minConfirmedConfidenceExclusive}%, score=$clampedScore) • $topReasons"
+            status == TritonSignalStatus.REJECTED_RISK_FIREWALL ->
                 "TRITON raw ${direction.name} (score=$clampedScore) blocked by Risk Firewall: ${riskEval.rejectionReason}"
             else ->
                 "TRITON WAIT (score=$clampedScore inside ±${tritonConfig.directionalScoreThreshold}) • $topReasons"
@@ -310,7 +319,7 @@ object TritonSignalAnalyzer {
             supports = structure.supports,
             resistances = structure.resistances,
             explanation = explanation,
-            rejectionReason = riskEval.rejectionReason,
+            rejectionReason = effectiveRejectionReason,
             candleCloseTimeMs = candleCloseMs,
             createdAtMs = nowMillis,
             droppedUnclosedCandle = droppedUnclosed,

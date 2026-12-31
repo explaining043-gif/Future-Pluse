@@ -14,11 +14,24 @@ import type { ExchangeId } from "./exchangeTypes.ts";
 import type { PositionManagementEventType } from "./positionTracker.ts";
 
 export const AUTO_POSITION_PUSH_EVENT_TYPES: ReadonlySet<PositionManagementEventType> = new Set([
+    "AUTO_MANAGEMENT_ENABLED",
     "PARTIAL_CLOSE_COMPLETED",
     "TP1_COMPLETED",
+    "TP2_COMPLETED",
+    "TP3_COMPLETED",
     "BREAK_EVEN_ACTIVATED",
+    "TRAILING_STOP_UPDATED",
     "STOP_LOSS_HIT",
-    "FINAL_POSITION_CLOSED"
+    "FINAL_POSITION_CLOSED",
+    "EXECUTION_FAILED",
+    "EMERGENCY_STOP_ACTIVATED"
+]);
+
+const PRESERVE_SERVER_COPY_EVENT_TYPES: ReadonlySet<string> = new Set([
+    "TRAILING_STOP_UPDATED",
+    "EXECUTION_FAILED",
+    "AUTO_MANAGEMENT_ENABLED",
+    "EMERGENCY_STOP_ACTIVATED"
 ]);
 
 export function formatExchangeLabel(exchange: ExchangeId | string): string {
@@ -74,10 +87,29 @@ export function buildAutoPositionNotificationCopy(params: {
                     ? `Congrats! First take-profit target hit on ${exchangeLabel} (${pctText} closed).`
                     : `Congrats! First take-profit target confirmed on ${exchangeLabel}.`
             };
+        case "TP2_COMPLETED":
+            return {
+                title: `🎯 ${cleanSymbol} – TP2 Achieved`,
+                body: pctText
+                    ? `Second take-profit target hit on ${exchangeLabel} (${pctText} closed).`
+                    : `Second take-profit target confirmed on ${exchangeLabel}.`
+            };
+        case "TP3_COMPLETED":
+            return {
+                title: `🎯 ${cleanSymbol} – TP3 Achieved`,
+                body: pctText
+                    ? `Third take-profit target hit on ${exchangeLabel} (${pctText} closed).`
+                    : `Third take-profit target confirmed on ${exchangeLabel}.`
+            };
         case "BREAK_EVEN_ACTIVATED":
             return {
                 title: `🛡️ ${cleanSymbol} – Stop Loss Moved to Entry`,
                 body: `Capital protected! Stop Loss confirmed at Entry (Break-Even) on ${exchangeLabel}.`
+            };
+        case "TRAILING_STOP_UPDATED":
+            return {
+                title: `🛡️ ${cleanSymbol} – Stop Loss Updated`,
+                body: `Verified Stop Loss updated on ${exchangeLabel}.`
             };
         case "STOP_LOSS_HIT":
             return {
@@ -88,6 +120,21 @@ export function buildAutoPositionNotificationCopy(params: {
             return {
                 title: `✅ ${cleanSymbol} – Final Position Closed`,
                 body: `Your ${cleanSymbol} position is now completely closed on ${exchangeLabel}.`
+            };
+        case "AUTO_MANAGEMENT_ENABLED":
+            return {
+                title: `⚡ ${cleanSymbol} – Auto Management Enabled`,
+                body: `Authorized FuturePlus to manage your ${cleanSymbol} position on ${exchangeLabel}.`
+            };
+        case "EXECUTION_FAILED":
+            return {
+                title: `⚠️ ${cleanSymbol} – Auto Action Failed`,
+                body: `An automated action for ${cleanSymbol} failed on ${exchangeLabel}. Open Auto Management to review.`
+            };
+        case "EMERGENCY_STOP_ACTIVATED":
+            return {
+                title: "🚨 Emergency Stop Activated",
+                body: "All automated execution halted immediately. Existing exchange SL/TP orders remain untouched."
             };
         default:
             return {
@@ -160,17 +207,32 @@ async function getFcmAccessToken(clientEmail: string, privateKeyPem: string): Pr
     return data.access_token;
 }
 
+export interface AutoPositionPushDispatchResult {
+    sentEvents: number;
+    pendingEvents: number;
+    skippedReason: string | null;
+    lastError: string | null;
+}
+
 /**
  * Dispatches any unsent confirmed Auto Position Tracking events for a user via FCM v1.
  * Marks `notification_sent = true` strictly when at least one device accepted the message.
- * Silently no-ops if FIREBASE_SERVICE_ACCOUNT is not configured (events stay queued with notification_sent = false).
+ * Surfaces explicit `skippedReason` / `lastError` diagnostics instead of failing silently.
  */
 export async function dispatchPendingAutoPositionNotifications(params: {
     admin: any;
     userId: string;
-}): Promise<{ sentEvents: number; skippedReason: string | null }> {
+}): Promise<AutoPositionPushDispatchResult> {
     const saEnv = (Deno.env.get("FIREBASE_SERVICE_ACCOUNT") ?? Deno.env.get("FIREBASE_SERVICE_ACCOUNT_JSON") ?? "").trim();
-    if (!saEnv) return { sentEvents: 0, skippedReason: "FIREBASE_SERVICE_ACCOUNT_NOT_CONFIGURED" };
+    if (!saEnv) {
+        console.warn("[autoPositionNotifications] Skipped: FIREBASE_SERVICE_ACCOUNT secret not configured");
+        return {
+            sentEvents: 0,
+            pendingEvents: 0,
+            skippedReason: "FIREBASE_SERVICE_ACCOUNT_NOT_CONFIGURED",
+            lastError: "FIREBASE_SERVICE_ACCOUNT secret is missing in Supabase Edge Functions."
+        };
+    }
 
     const { data: pendingEvents, error: evErr } = await params.admin
         .from("position_management_events")
@@ -181,48 +243,104 @@ export async function dispatchPendingAutoPositionNotifications(params: {
         .order("occurred_at_ms", { ascending: true })
         .limit(20);
 
-    if (evErr || !Array.isArray(pendingEvents) || pendingEvents.length === 0) {
-        return { sentEvents: 0, skippedReason: null };
+    if (evErr) {
+        const msg = String(evErr.message ?? evErr);
+        console.warn("[autoPositionNotifications] Event query failed:", msg);
+        return { sentEvents: 0, pendingEvents: 0, skippedReason: "EVENT_QUERY_ERROR", lastError: msg.slice(0, 200) };
+    }
+    if (!Array.isArray(pendingEvents) || pendingEvents.length === 0) {
+        return { sentEvents: 0, pendingEvents: 0, skippedReason: null, lastError: null };
     }
 
-    const { data: tokenRows } = await params.admin
+    const { data: tokenRows, error: tokenErr } = await params.admin
         .from("fcm_device_tokens")
         .select("fcm_token, notifications_enabled")
         .eq("user_id", params.userId)
         .eq("notifications_enabled", true);
 
+    if (tokenErr) {
+        const msg = String(tokenErr.message ?? tokenErr);
+        console.warn("[autoPositionNotifications] Token query failed:", msg);
+        return {
+            sentEvents: 0,
+            pendingEvents: pendingEvents.length,
+            skippedReason: "TOKEN_QUERY_ERROR",
+            lastError: msg.slice(0, 200)
+        };
+    }
+
     const tokens = (tokenRows ?? [])
         .map((t: any) => String(t?.fcm_token ?? "").trim())
         .filter((t: string) => t.length > 0);
     if (tokens.length === 0) {
-        return { sentEvents: 0, skippedReason: "NO_ACTIVE_DEVICE_TOKENS" };
+        console.warn(`[autoPositionNotifications] Skipped: no active FCM tokens linked to user=${params.userId}`);
+        return {
+            sentEvents: 0,
+            pendingEvents: pendingEvents.length,
+            skippedReason: "NO_ACTIVE_DEVICE_TOKENS",
+            lastError: "No active FCM device token is linked to this signed-in account."
+        };
     }
 
     let sa: { client_email: string; private_key: string; project_id?: string };
     try {
         sa = JSON.parse(saEnv);
         if (!sa.client_email || !sa.private_key) throw new Error("Missing service account keys");
-    } catch {
-        return { sentEvents: 0, skippedReason: "INVALID_FIREBASE_SERVICE_ACCOUNT" };
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn("[autoPositionNotifications] Invalid FIREBASE_SERVICE_ACCOUNT JSON:", msg);
+        return {
+            sentEvents: 0,
+            pendingEvents: pendingEvents.length,
+            skippedReason: "INVALID_FIREBASE_SERVICE_ACCOUNT",
+            lastError: msg.slice(0, 200)
+        };
     }
 
     let accessToken: string;
     try {
         accessToken = await getFcmAccessToken(sa.client_email, sa.private_key);
-    } catch {
-        return { sentEvents: 0, skippedReason: "FCM_OAUTH_FAILED" };
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn("[autoPositionNotifications] FCM OAuth failed:", msg);
+        return {
+            sentEvents: 0,
+            pendingEvents: pendingEvents.length,
+            skippedReason: "FCM_OAUTH_FAILED",
+            lastError: msg.slice(0, 200)
+        };
     }
 
     const projectId = sa.project_id || "futurespulse-1cf9b";
     const endpoint = `https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`;
     let sentEvents = 0;
+    let lastError: string | null = null;
+    let lastSkippedReason: string | null = null;
 
     for (const ev of pendingEvents) {
+        const evType = String(ev.event_type ?? "").trim().toUpperCase() as PositionManagementEventType;
+        const allowBlankSymbol = evType === "EMERGENCY_STOP_ACTIVATED";
         const cleanSymbol = String(ev.symbol ?? "").trim().toUpperCase();
-        if (!cleanSymbol) continue; // Strict trading pair guarantee: never send without valid symbol
+        if (!cleanSymbol && !allowBlankSymbol) continue;
+
         const exchange = String(ev.exchange ?? "BYBIT").trim().toUpperCase();
         const closedPctRaw = Number((ev.payload as Record<string, unknown> | null)?.closedPct);
-        const closedPctStr = Number.isFinite(closedPctRaw) && closedPctRaw > 0 ? String(closedPctRaw) : "";
+        const closedPct = Number.isFinite(closedPctRaw) && closedPctRaw > 0 ? closedPctRaw : null;
+        const closedPctStr = closedPct !== null ? String(closedPct) : "";
+
+        const fallbackCopy = buildAutoPositionNotificationCopy({
+            eventType: evType,
+            symbol: cleanSymbol || "GLOBAL",
+            exchange,
+            closedPct
+        });
+        const useServerCopy = PRESERVE_SERVER_COPY_EVENT_TYPES.has(evType);
+        const msgTitle = useServerCopy && String(ev.title ?? "").trim().length > 0
+            ? String(ev.title).trim()
+            : fallbackCopy.title;
+        const msgBody = useServerCopy && String(ev.body ?? "").trim().length > 0
+            ? String(ev.body).trim()
+            : fallbackCopy.body;
 
         let acceptedCount = 0;
         for (const token of tokens) {
@@ -235,14 +353,14 @@ export async function dispatchPendingAutoPositionNotifications(params: {
                     },
                     data: {
                         message_category: "AUTO_POSITION_EVENT",
-                        event_type: String(ev.event_type),
+                        event_type: evType,
                         dedup_key: String(ev.dedup_key),
                         position_key: String(ev.position_key),
                         symbol: cleanSymbol,
                         exchange,
                         closed_pct: closedPctStr,
-                        title: String(ev.title),
-                        body: String(ev.body),
+                        title: msgTitle,
+                        body: msgBody,
                         occurred_at_ms: String(ev.occurred_at_ms ?? Date.now()),
                         channel_id: "futures_auto_management"
                     }
@@ -256,19 +374,48 @@ export async function dispatchPendingAutoPositionNotifications(params: {
                 },
                 body: JSON.stringify(message),
                 signal: AbortSignal.timeout(5000)
-            }).catch(() => null);
-            if (resp?.ok) acceptedCount++;
+            }).catch((err: unknown) => {
+                lastError = err instanceof Error ? err.message : String(err);
+                lastSkippedReason = "FCM_NETWORK_ERROR";
+                console.warn("[autoPositionNotifications] FCM fetch error:", lastError);
+                return null;
+            });
+
+            if (resp?.ok) {
+                acceptedCount++;
+            } else if (resp) {
+                const errText = await resp.text().catch(() => "");
+                const isUnregistered = resp.status === 404 || /UNREGISTERED|Requested entity was not found/i.test(errText);
+                lastError = `FCM HTTP ${resp.status}: ${errText.slice(0, 160)}`;
+                lastSkippedReason = isUnregistered ? "FCM_TOKEN_UNREGISTERED" : `FCM_HTTP_${resp.status}`;
+                console.warn("[autoPositionNotifications] FCM rejected message:", lastError);
+                if (isUnregistered) {
+                    await params.admin
+                        .from("fcm_device_tokens")
+                        .update({ notifications_enabled: false })
+                        .eq("fcm_token", token)
+                        .eq("user_id", params.userId);
+                }
+            }
         }
 
         if (acceptedCount > 0) {
-            await params.admin
+            const { error: updErr } = await params.admin
                 .from("position_management_events")
                 .update({ notification_sent: true })
                 .eq("id", ev.id)
                 .eq("user_id", params.userId);
+            if (updErr) {
+                console.warn("[autoPositionNotifications] Failed marking notification_sent:", updErr.message);
+            }
             sentEvents++;
         }
     }
 
-    return { sentEvents, skippedReason: null };
+    return {
+        sentEvents,
+        pendingEvents: pendingEvents.length - sentEvents,
+        skippedReason: sentEvents > 0 ? null : lastSkippedReason,
+        lastError: sentEvents > 0 ? null : lastError
+    };
 }

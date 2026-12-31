@@ -477,7 +477,10 @@ export function evaluateTritonDecision(params: {
             netRr1 = (grossR + friction) > 0 ? (price - tp1 - friction) / (grossR + friction) : 0;
             netRr2 = (grossR + friction) > 0 ? (price - tp2 - friction) / (grossR + friction) : 0;
         }
-        if ((netRr1 ?? 0) >= cfg.minNetRrTp1) {
+        if (confidence <= cfg.minConfirmedConfidenceExclusive) {
+            status = "WAIT";
+            rejection = `Confidence ${confidence}% must be > ${cfg.minConfirmedConfidenceExclusive}% to confirm`;
+        } else if ((netRr1 ?? 0) >= cfg.minNetRrTp1) {
             status = "CONFIRMED";
         } else {
             status = "REJECTED_RISK_FIREWALL";

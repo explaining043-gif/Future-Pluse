@@ -243,6 +243,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
         SignalNotificationHelper.ensureChannels(this)
+        com.example.notifications.AutoManagementNotificationHelper.ensureChannel(this)
         enableEdgeToEdge()
         val initialTap = extractNotificationTapPayload(intent)
 

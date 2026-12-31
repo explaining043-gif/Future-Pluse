@@ -176,6 +176,7 @@ class FcmTokenRepository(private val context: Context) {
     ): FcmSyncState {
         val normalizedUrl = normalizeBaseUrl(baseUrl)
         val authHeader = buildAuthorizationHeader(anonKey, userAccessToken)
+        var userBoundFallback = false
         val result = runCatching {
             val api = createSupabaseApi(normalizedUrl)
             val rpcPayload = SupabaseFcmTokenRpcRequestDto(
@@ -193,6 +194,7 @@ class FcmTokenRepository(private val context: Context) {
                 body = rpcPayload
             )
             if (!firstResp.isSuccessful && userId != null && (firstResp.code() == 400 || firstResp.code() == 401 || firstResp.code() == 403)) {
+                userBoundFallback = true
                 api.upsertDeviceTokenRpc(
                     apiKey = anonKey,
                     authorization = buildAuthorizationHeader(anonKey, null),
@@ -207,12 +209,17 @@ class FcmTokenRepository(private val context: Context) {
         result.fold(
             onSuccess = { response ->
                 if (response.isSuccessful) {
+                    val statusMsg = if (userBoundFallback) {
+                        "FCM token synced (account link retry pending — sign in again if auto-mgmt alerts stop)"
+                    } else {
+                        "FCM token synced to Supabase"
+                    }
                     updateSyncStatus(
                         deviceId = deviceId,
                         token = token,
                         syncedToken = token,
                         syncedAt = now,
-                        status = "FCM token synced to Supabase"
+                        status = statusMsg
                     )
                 } else {
                     val code = response.code()

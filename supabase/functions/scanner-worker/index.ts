@@ -14,6 +14,7 @@ import {
     ATLAS_ENGINE_VERSION,
     buildSharedOrionBundleFromBinanceCandles,
     checkOrionProductionPublishEligibility,
+    checkTritonMtfPublishEligibility,
     checkTritonProductionPublishEligibility,
     mapOrionDecisionToTradingSignalRow,
     mapTritonDecisionToTradingSignalRow,
@@ -834,7 +835,8 @@ Deno.serve(async (req) => {
                             fundingRate: fundingMap.get(sym) ?? null,
                             nowMs
                         });
-                        if (tritonMtf.allGatesPassed && tritonMtf.decision !== "NO_TRADE") {
+                        const tritonEligibility = checkTritonMtfPublishEligibility(tritonMtf);
+                        if (tritonEligibility.eligible) {
                             tritonConfirmedCount++;
                             tritonSignalRows.push(
                                 mapTritonMtfResultToTradingSignalRow({
@@ -844,7 +846,7 @@ Deno.serve(async (req) => {
                                     exchange: "BINANCE"
                                 })
                             );
-                        } else if (!tritonMtf.allGatesPassed) {
+                        } else if (!tritonMtf.allGatesPassed || tritonMtf.decision !== "NO_TRADE") {
                             tritonRejectedCount++;
                         }
                     } catch (tritonErr: any) {

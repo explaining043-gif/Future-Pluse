@@ -803,9 +803,11 @@ export function runTritonEngineEvaluation(params: {
     });
 }
 
+export const TRITON_MIN_CONFIRMED_CONFIDENCE_EXCLUSIVE = 75;
+
 /**
  * Checks whether a TRITON decision is allowed to publish into production `trading_signals`
- * and `notification_outbox`. Shadow Mode decisions are ALWAYS blocked.
+ * and `notification_outbox`. Shadow Mode decisions and signals with confidence <= 75 are ALWAYS blocked.
  */
 export function checkTritonProductionPublishEligibility(
     decision: TritonDecisionRecord | null | undefined
@@ -822,6 +824,12 @@ export function checkTritonProductionPublishEligibility(
     if (decision.status !== "CONFIRMED") {
         return { eligible: false, reason: `Only CONFIRMED TRITON decisions publish (got ${decision.status})` };
     }
+    if (!Number.isFinite(decision.confidence_score) || decision.confidence_score <= TRITON_MIN_CONFIRMED_CONFIDENCE_EXCLUSIVE) {
+        return {
+            eligible: false,
+            reason: `TRITON confidence ${decision.confidence_score}% must be > ${TRITON_MIN_CONFIRMED_CONFIDENCE_EXCLUSIVE}% to confirm`
+        };
+    }
     if (decision.direction === "NEUTRAL") {
         return { eligible: false, reason: "Non-directional TRITON decision blocked (NEUTRAL)" };
     }
@@ -834,6 +842,28 @@ export function checkTritonProductionPublishEligibility(
         decision.tp1 === null || !Number.isFinite(decision.tp1) || decision.tp1 <= 0
     ) {
         return { eligible: false, reason: "Missing verified TRITON entry/SL/TP levels — refusing fabricated signal" };
+    }
+    return { eligible: true, reason: null };
+}
+
+/**
+ * Checks whether a Dec. 13 4-TF TRITON MTF cloud analysis is eligible to publish as CONFIRMED.
+ * Enforces allGatesPassed, directional decision, and confidence strictly > 75%.
+ */
+export function checkTritonMtfPublishEligibility(
+    analysis: TritonDec13CloudResult | null | undefined
+): OrionSignalPublishEligibility {
+    if (!analysis) {
+        return { eligible: false, reason: "Missing TRITON MTF analysis" };
+    }
+    if (!analysis.allGatesPassed || analysis.decision === "NO_TRADE") {
+        return { eligible: false, reason: "TRITON MTF gates not passed or NO_TRADE" };
+    }
+    if (!Number.isFinite(analysis.confluenceScore) || analysis.confluenceScore <= TRITON_MIN_CONFIRMED_CONFIDENCE_EXCLUSIVE) {
+        return {
+            eligible: false,
+            reason: `TRITON MTF confidence ${analysis.confluenceScore}% must be > ${TRITON_MIN_CONFIRMED_CONFIDENCE_EXCLUSIVE}% to confirm`
+        };
     }
     return { eligible: true, reason: null };
 }

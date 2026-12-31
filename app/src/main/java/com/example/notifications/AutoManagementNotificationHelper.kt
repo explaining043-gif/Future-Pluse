@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.MainActivity
@@ -35,12 +36,27 @@ object AutoManagementNotificationHelper {
     private const val KEY_DEDUP_SET = "sent_dedup_keys"
     private const val MAX_PERSISTED_KEYS = 200
 
+    private const val TAG = "AutoMgmtNotif"
+
     val REQUIRED_PUSH_EVENT_TYPES: Set<AutoManagementEventType> = setOf(
+        AutoManagementEventType.AUTO_MANAGEMENT_ENABLED,
         AutoManagementEventType.PARTIAL_CLOSE_COMPLETED,
         AutoManagementEventType.TP1_COMPLETED,
+        AutoManagementEventType.TP2_COMPLETED,
+        AutoManagementEventType.TP3_COMPLETED,
         AutoManagementEventType.BREAK_EVEN_ACTIVATED,
+        AutoManagementEventType.TRAILING_STOP_UPDATED,
         AutoManagementEventType.STOP_LOSS_HIT,
-        AutoManagementEventType.FINAL_POSITION_CLOSED
+        AutoManagementEventType.FINAL_POSITION_CLOSED,
+        AutoManagementEventType.EXECUTION_FAILED,
+        AutoManagementEventType.EMERGENCY_STOP_ACTIVATED
+    )
+
+    private val PRESERVE_SERVER_COPY_EVENT_TYPES: Set<AutoManagementEventType> = setOf(
+        AutoManagementEventType.TRAILING_STOP_UPDATED,
+        AutoManagementEventType.EXECUTION_FAILED,
+        AutoManagementEventType.AUTO_MANAGEMENT_ENABLED,
+        AutoManagementEventType.EMERGENCY_STOP_ACTIVATED
     )
 
     private val postedDedup = ConcurrentHashMap<String, Long>()
@@ -129,9 +145,32 @@ object AutoManagementNotificationHelper {
                 }
                 title to body
             }
+            AutoManagementEventType.TP2_COMPLETED -> {
+                val title = "🎯 $cleanSymbol – TP2 Achieved"
+                val body = if (pctText != null) {
+                    "Second take-profit target hit on $exchangeLabel ($pctText closed)."
+                } else {
+                    "Second take-profit target confirmed on $exchangeLabel."
+                }
+                title to body
+            }
+            AutoManagementEventType.TP3_COMPLETED -> {
+                val title = "🎯 $cleanSymbol – TP3 Achieved"
+                val body = if (pctText != null) {
+                    "Third take-profit target hit on $exchangeLabel ($pctText closed)."
+                } else {
+                    "Third take-profit target confirmed on $exchangeLabel."
+                }
+                title to body
+            }
             AutoManagementEventType.BREAK_EVEN_ACTIVATED -> {
                 val title = "🛡️ $cleanSymbol – Stop Loss Moved to Entry"
                 val body = "Capital protected! Stop Loss confirmed at Entry (Break-Even) on $exchangeLabel."
+                title to body
+            }
+            AutoManagementEventType.TRAILING_STOP_UPDATED -> {
+                val title = "🛡️ $cleanSymbol – Stop Loss Updated"
+                val body = "Verified Stop Loss updated on $exchangeLabel."
                 title to body
             }
             AutoManagementEventType.STOP_LOSS_HIT -> {
@@ -142,6 +181,21 @@ object AutoManagementNotificationHelper {
             AutoManagementEventType.FINAL_POSITION_CLOSED -> {
                 val title = "✅ $cleanSymbol – Final Position Closed"
                 val body = "Your $cleanSymbol position is now completely closed on $exchangeLabel."
+                title to body
+            }
+            AutoManagementEventType.AUTO_MANAGEMENT_ENABLED -> {
+                val title = "⚡ $cleanSymbol – Auto Management Enabled"
+                val body = "Authorized FuturePlus to manage your $cleanSymbol position on $exchangeLabel."
+                title to body
+            }
+            AutoManagementEventType.EXECUTION_FAILED -> {
+                val title = "⚠️ $cleanSymbol – Auto Action Failed"
+                val body = "An automated action for $cleanSymbol failed on $exchangeLabel. Open Auto Management to review."
+                title to body
+            }
+            AutoManagementEventType.EMERGENCY_STOP_ACTIVATED -> {
+                val title = "🚨 Emergency Stop Activated"
+                val body = "All automated execution halted immediately. Existing exchange SL/TP orders remain untouched."
                 title to body
             }
             else -> {
@@ -157,7 +211,7 @@ object AutoManagementNotificationHelper {
     }
 
     fun buildNotificationId(dedupKey: String, symbol: String, exchange: String): Int {
-        return "$exchange|$symbol|$dedupKey".hashCode()
+        return ("$exchange|$symbol|$dedupKey".hashCode() and 0x7FFFFFFF).coerceAtLeast(1)
     }
 
     private fun isPersistedDuplicate(context: Context, key: String): Boolean {
@@ -194,30 +248,43 @@ object AutoManagementNotificationHelper {
         exchange: AutoExchangeId? = null,
         closedPct: Double? = null
     ): Boolean {
-        if (!SignalNotificationHelper.hasNotificationPermission(context)) return false
+        if (!SignalNotificationHelper.hasNotificationPermission(context)) {
+            Log.w(TAG, "Skipped auto-mgmt notification ($eventType): POST_NOTIFICATIONS permission missing")
+            return false
+        }
+        val appNotificationsEnabled = runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(true)
+        if (!appNotificationsEnabled) {
+            Log.w(TAG, "Skipped auto-mgmt notification ($eventType): app notifications disabled in Android settings")
+            return false
+        }
+
+        val allowBlankSymbol = eventType == AutoManagementEventType.EMERGENCY_STOP_ACTIVATED
         val cleanSymbol = symbol?.trim()?.uppercase(Locale.US).orEmpty()
         // Never emit a required position lifecycle notification without its exact trading pair
-        if (eventType in REQUIRED_PUSH_EVENT_TYPES && cleanSymbol.isBlank()) return false
+        if (eventType in REQUIRED_PUSH_EVENT_TYPES && !allowBlankSymbol && cleanSymbol.isBlank()) return false
 
         val cleanDedup = dedupKey.trim()
         if (cleanDedup.isBlank()) return false
 
-        val scopedKey = "${exchange?.name ?: "EX"}:$cleanSymbol:$cleanDedup"
+        val scopedKey = "${exchange?.name ?: "EX"}:${cleanSymbol.ifBlank { "GLOBAL" }}:$cleanDedup"
         val now = System.currentTimeMillis()
         if (isPersistedDuplicate(context, scopedKey)) return false
         val prev = postedDedup.putIfAbsent(scopedKey, now)
         if (prev != null && now - prev < 24 * 60 * 60_000L) return false
 
         val resolvedExchange = exchange ?: AutoExchangeId.BYBIT
-        val (formattedTitle, formattedBody) = if (eventType in REQUIRED_PUSH_EVENT_TYPES) {
-            formatNotificationCopy(
+        val (formattedTitle, formattedBody) = when {
+            eventType in PRESERVE_SERVER_COPY_EVENT_TYPES && title.isNotBlank() && body.isNotBlank() ->
+                title.trim() to body.trim()
+            eventType in REQUIRED_PUSH_EVENT_TYPES -> formatNotificationCopy(
                 eventType = eventType,
-                symbol = cleanSymbol,
+                symbol = cleanSymbol.ifBlank { "GLOBAL" },
                 exchange = resolvedExchange,
                 closedPct = closedPct
             )
-        } else {
-            title.ifBlank { eventType.defaultTitle } to body
+            else -> title.ifBlank { eventType.defaultTitle } to body
         }
 
         ensureChannel(context)
@@ -251,6 +318,8 @@ object AutoManagementNotificationHelper {
         val posted = runCatching {
             NotificationManagerCompat.from(context).notify(notifId, notif)
             true
+        }.onFailure { err ->
+            Log.w(TAG, "Failed posting auto-mgmt notification ($eventType / $cleanSymbol)", err)
         }.getOrDefault(false)
 
         if (posted) {
@@ -273,7 +342,8 @@ object AutoManagementNotificationHelper {
         var sentCount = 0
         for (ev in events) {
             if (ev.eventType !in REQUIRED_PUSH_EVENT_TYPES) continue
-            if (ev.symbol.isBlank()) continue
+            val allowBlankSymbol = ev.eventType == AutoManagementEventType.EMERGENCY_STOP_ACTIVATED
+            if (!allowBlankSymbol && ev.symbol.isBlank()) continue
             val posted = postEventNotification(
                 context = context,
                 eventType = ev.eventType,

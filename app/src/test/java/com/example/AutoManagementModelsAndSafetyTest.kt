@@ -251,4 +251,37 @@ class AutoManagementModelsAndSafetyTest {
         assertTrue(pos.profitLockActive)
         assertEquals(33.1, pos.maxAchievedRoiPct ?: 0.0, 0.001)
     }
+
+    @Test
+    fun expandedAutoManagementNotificationsCoverSlTpAndSafetyEvents() {
+        val required = AutoManagementNotificationHelper.REQUIRED_PUSH_EVENT_TYPES
+        assertTrue(AutoManagementEventType.TRAILING_STOP_UPDATED in required)
+        assertTrue(AutoManagementEventType.TP2_COMPLETED in required)
+        assertTrue(AutoManagementEventType.TP3_COMPLETED in required)
+        assertTrue(AutoManagementEventType.EXECUTION_FAILED in required)
+        assertTrue(AutoManagementEventType.AUTO_MANAGEMENT_ENABLED in required)
+        assertTrue(AutoManagementEventType.EMERGENCY_STOP_ACTIVATED in required)
+
+        val (tp2Title, tp2Body) = AutoManagementNotificationHelper.formatNotificationCopy(
+            eventType = AutoManagementEventType.TP2_COMPLETED,
+            symbol = "SOLUSDT",
+            exchange = AutoExchangeId.BYBIT,
+            closedPct = 30.0
+        )
+        assertTrue(tp2Title.contains("SOLUSDT – TP2 Achieved"))
+        assertTrue(tp2Body.contains("Bybit"))
+        assertTrue(tp2Body.contains("30%"))
+        assertFalse(tp2Body.contains("$"))
+
+        val (estopTitle, estopBody) = AutoManagementNotificationHelper.formatNotificationCopy(
+            eventType = AutoManagementEventType.EMERGENCY_STOP_ACTIVATED,
+            symbol = "GLOBAL",
+            exchange = AutoExchangeId.BYBIT
+        )
+        assertTrue(estopTitle.contains("Emergency Stop"))
+        assertTrue(estopBody.contains("halted", ignoreCase = true))
+
+        assertTrue(AutoManagementNotificationHelper.buildNotificationId("K1", "SOLUSDT", "BYBIT") > 0)
+        assertTrue(AutoManagementNotificationHelper.buildNotificationId("K2", "GLOBAL", "BYBIT") > 0)
+    }
 }

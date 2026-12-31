@@ -318,6 +318,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         SignalNotificationHelper.ensureChannels(appContext)
+        com.example.notifications.AutoManagementNotificationHelper.ensureChannel(appContext)
         CloudSignalSyncWorker.schedulePeriodicSync(appContext)
         connectivityObserver.start()
 

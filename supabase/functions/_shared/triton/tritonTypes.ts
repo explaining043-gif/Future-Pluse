@@ -68,6 +68,7 @@ export interface TritonConfig {
     divergenceMinRsiDelta: number;
     directionalScoreThreshold: number;
     strongDirectionalScoreThreshold: number;
+    minConfirmedConfidenceExclusive: number;
     volumeSurgeRatioThreshold: number;
     bbSqueezeWidthPctThreshold: number;
     crowdedLongFundingThreshold: number;
@@ -89,6 +90,7 @@ export const DEFAULT_TRITON_CONFIG: TritonConfig = {
     divergenceMinRsiDelta: 4.0,
     directionalScoreThreshold: 18,
     strongDirectionalScoreThreshold: 50,
+    minConfirmedConfidenceExclusive: 75,
     volumeSurgeRatioThreshold: 1.5,
     bbSqueezeWidthPctThreshold: 2.2,
     crowdedLongFundingThreshold: 0.0005,

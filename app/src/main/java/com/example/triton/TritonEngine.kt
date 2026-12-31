@@ -130,7 +130,8 @@ class TritonEngine(
                 TritonSignalStatus.REJECTED_RISK_FIREWALL -> decision.rejectionReason
                 TritonSignalStatus.REJECTED_DATA_INVALID -> decision.rejectionReason
                 TritonSignalStatus.REJECTED_SPOT_FALLBACK -> decision.rejectionReason
-                else -> "TRITON running verified Dec. 13 TechnicalAnalyzer logic (isolated from ATLAS & ORION)."
+                TritonSignalStatus.WAIT -> decision.rejectionReason ?: "TRITON WAIT — only signals with confidence > 75% are confirmed."
+                else -> "TRITON running verified Dec. 13 TechnicalAnalyzer logic (>75% confidence filter, isolated from ATLAS & ORION)."
             }
         )
     }

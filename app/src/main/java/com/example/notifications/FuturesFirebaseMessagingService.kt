@@ -29,6 +29,7 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
         super.onNewToken(token)
         Log.d(TAG, "FCM token refreshed")
         SignalNotificationHelper.ensureChannels(applicationContext)
+        AutoManagementNotificationHelper.ensureChannel(applicationContext)
         CloudSignalSyncWorker.schedulePeriodicSync(applicationContext)
         val tokenRepo = FcmTokenRepository(applicationContext)
         val authRepo = SupabaseAuthRepository(applicationContext)
@@ -54,15 +55,20 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
         // Strictly isolated branch for confirmed Auto Position Tracking events (Binance & Bybit).
         // Leaves general trading signal notifications and cloud scanner notifications completely untouched.
         if (message.data["message_category"] == AutoManagementNotificationHelper.FCM_CATEGORY_AUTO_POSITION_EVENT) {
+            AutoManagementNotificationHelper.ensureChannel(applicationContext)
             val evType = com.example.model.AutoManagementEventType.fromRaw(message.data["event_type"]) ?: return
+            val allowBlankSymbol = evType == com.example.model.AutoManagementEventType.EMERGENCY_STOP_ACTIVATED
             val symbol = message.data["symbol"]?.trim()?.uppercase().orEmpty()
-            if (symbol.isBlank()) return
+            if (symbol.isBlank() && !allowBlankSymbol) {
+                Log.w(TAG, "Dropped AUTO_POSITION_EVENT ($evType): missing symbol")
+                return
+            }
             val exchange = com.example.model.AutoExchangeId.fromRaw(message.data["exchange"])
             val dedupKey = message.data["dedup_key"]?.trim().orEmpty().ifBlank {
                 "${evType.name}:${message.data["position_key"].orEmpty()}:${message.data["occurred_at_ms"].orEmpty()}"
             }
             val closedPct = message.data["closed_pct"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-            AutoManagementNotificationHelper.postEventNotification(
+            val posted = AutoManagementNotificationHelper.postEventNotification(
                 context = applicationContext,
                 eventType = evType,
                 dedupKey = dedupKey,
@@ -72,6 +78,9 @@ class FuturesFirebaseMessagingService : FirebaseMessagingService() {
                 exchange = exchange,
                 closedPct = closedPct
             )
+            if (!posted) {
+                Log.d(TAG, "AUTO_POSITION_EVENT ($evType / $symbol) not posted (duplicate, permission, or channel disabled)")
+            }
             return
         }
 

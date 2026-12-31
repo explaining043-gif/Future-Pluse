@@ -20,6 +20,7 @@ data class TritonConfiguration(
     val divergenceMinRsiDelta: Double = 4.0,
     val directionalScoreThreshold: Int = 18,
     val strongDirectionalScoreThreshold: Int = 50,
+    val minConfirmedConfidenceExclusive: Int = 75,
     val volumeSurgeRatioThreshold: Double = 1.5,
     val bbSqueezeWidthPctThreshold: Double = 2.2,
     val crowdedLongFundingThreshold: Double = 0.0005,

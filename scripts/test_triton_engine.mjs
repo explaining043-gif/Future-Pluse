@@ -8,6 +8,7 @@ import {
     TRITON_SIGNAL_EXPIRY_MS
 } from "../supabase/functions/_shared/triton/tritonTypes.ts";
 import {
+    checkTritonMtfPublishEligibility,
     checkTritonProductionPublishEligibility,
     defaultEngineSelection,
     filterOutboxRecipientByEngine,
@@ -277,6 +278,51 @@ test("runTritonDec13MtfEvaluation executes exact pre-HistoricalIntelligence Dec.
     assert.equal(row.engine_version, TRITON_ENGINE_VERSION);
     assert.equal(row.expires_at_ms, res.candleConfirmationTime + 4 * 15 * 60 * 1000);
     assert.equal(String(row.dedupe_key).startsWith("TRITON_MTF_BINANCE_BTCUSDT_15m_"), true);
+});
+
+test("TRITON strictly requires confidence > 75% to confirm or publish signals", () => {
+    const candles = makeCandles(80, "UP", 50000, nowMs);
+    const evaluated = evaluateTritonDecision({
+        symbol: "BTCUSDT",
+        exchange: "BINANCE",
+        candles,
+        fundingRate: 0.0001,
+        nowMs
+    });
+    if (evaluated.confidence_score <= 75) {
+        assert.equal(evaluated.status, "WAIT");
+        assert.equal(evaluated.direction, "NEUTRAL");
+        assert.equal(evaluated.entry_price, null);
+    } else {
+        assert.equal(evaluated.status, "CONFIRMED");
+    }
+
+    const baseEligible = {
+        ...evaluated,
+        status: "CONFIRMED",
+        direction: "LONG",
+        is_shadow_mode: false,
+        candle_closed: true,
+        entry_price: 50000,
+        stop_loss: 49500,
+        tp1: 51000
+    };
+    assert.equal(checkTritonProductionPublishEligibility({ ...baseEligible, confidence_score: 75 }).eligible, false);
+    assert.equal(checkTritonProductionPublishEligibility({ ...baseEligible, confidence_score: 70 }).eligible, false);
+    assert.equal(checkTritonProductionPublishEligibility({ ...baseEligible, confidence_score: 76 }).eligible, true);
+
+    assert.equal(
+        checkTritonMtfPublishEligibility({ allGatesPassed: true, decision: "CONFIRMED_LONG", confluenceScore: 75 }).eligible,
+        false
+    );
+    assert.equal(
+        checkTritonMtfPublishEligibility({ allGatesPassed: true, decision: "CONFIRMED_LONG", confluenceScore: 76 }).eligible,
+        true
+    );
+    assert.equal(
+        checkTritonMtfPublishEligibility({ allGatesPassed: false, decision: "NO_TRADE", confluenceScore: 90 }).eligible,
+        false
+    );
 });
 
 console.log(`\nALL ${passed} TRITON CLOUD & ROUTER TESTS PASSED`);

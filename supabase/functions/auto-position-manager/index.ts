@@ -824,7 +824,7 @@ async function reconcileForUser(params: {
                         });
 
                         if (execRes.event) {
-                            await admin.from("position_management_events").upsert({
+                            const { error: execEvErr } = await admin.from("position_management_events").upsert({
                                 user_id: execRes.event.userId,
                                 position_key: execRes.event.positionKey,
                                 dedup_key: execRes.event.dedupKey,
@@ -837,6 +837,9 @@ async function reconcileForUser(params: {
                                 payload: execRes.event.payload,
                                 occurred_at_ms: execRes.event.occurredAtMs
                             }, { onConflict: "user_id,dedup_key" });
+                            if (execEvErr) {
+                                errors.push(`Event log failed (${execRes.event.symbol}): ${sanitizeLogMessage(execEvErr.message)}`);
+                            }
                         }
 
                         if (!execRes.executed) {
@@ -975,10 +978,15 @@ async function reconcileForUser(params: {
     }
 
     // Dispatch push notifications strictly for confirmed, unsent Auto Position lifecycle events
-    const pushSummary = await dispatchPendingAutoPositionNotifications({ admin, userId }).catch(() => ({
+    const pushSummary = await dispatchPendingAutoPositionNotifications({ admin, userId }).catch((err: unknown) => ({
         sentEvents: 0,
-        skippedReason: "PUSH_DISPATCH_ERROR"
+        pendingEvents: 0,
+        skippedReason: "PUSH_DISPATCH_ERROR",
+        lastError: sanitizeLogMessage(err)
     }));
+    if (pushSummary.skippedReason) {
+        console.warn(`[auto-position-manager] Push dispatch skipped (${userId}): ${pushSummary.skippedReason} ${pushSummary.lastError ?? ""}`);
+    }
 
     return {
         syncedExchanges,
@@ -987,8 +995,29 @@ async function reconcileForUser(params: {
         totalExecuted,
         executedActionsSummary,
         notificationsSent: pushSummary.sentEvents,
+        notificationsPending: pushSummary.pendingEvents,
+        notificationsSkippedReason: pushSummary.skippedReason,
+        notificationError: pushSummary.lastError,
         errors
     };
+}
+
+function isCronSecretAuthorized(req: Request): boolean {
+    const provided = (req.headers.get("x-cron-secret") ?? "").trim();
+    if (!provided) return false;
+    const expectedList = [
+        (Deno.env.get("AUTO_POSITION_MANAGER_CRON_SECRET") ?? "").trim(),
+        (Deno.env.get("CRON_SECRET") ?? "").trim()
+    ].filter((s) => s.length >= 12);
+    for (const expected of expectedList) {
+        if (provided.length !== expected.length) continue;
+        let diff = 0;
+        for (let i = 0; i < expected.length; i++) {
+            diff |= provided.charCodeAt(i) ^ expected.charCodeAt(i);
+        }
+        if (diff === 0) return true;
+    }
+    return false;
 }
 
 Deno.serve(async (req) => {
@@ -1010,8 +1039,8 @@ Deno.serve(async (req) => {
         const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
         const nowMs = Date.now();
 
-        // MODE 1: Scheduled server-side reconciliation cycle (service_role only)
-        if (await isServiceRoleAuthorized(req, supabaseUrl, serviceKey)) {
+        // MODE 1: Scheduled server-side reconciliation cycle (service_role or x-cron-secret only)
+        if ((await isServiceRoleAuthorized(req, supabaseUrl, serviceKey)) || isCronSecretAuthorized(req)) {
             const { data: usersRows } = await admin
                 .from("exchange_credentials")
                 .select("user_id");
@@ -1173,7 +1202,18 @@ Deno.serve(async (req) => {
                     outcome: "EMERGENCY_STOP",
                     reason: "User activated Emergency Stop. All switches forced OFF; exchange SL/TP preserved."
                 });
-                return jsonResponse({ ok: true, emergencyStop: true }, 200);
+                const estopPush = await dispatchPendingAutoPositionNotifications({ admin, userId }).catch(() => ({
+                    sentEvents: 0,
+                    pendingEvents: 0,
+                    skippedReason: "PUSH_DISPATCH_ERROR",
+                    lastError: null
+                }));
+                return jsonResponse({
+                    ok: true,
+                    emergencyStop: true,
+                    notificationsSent: estopPush.sentEvents,
+                    notificationsSkippedReason: estopPush.skippedReason
+                }, 200);
             }
 
             if (action === "RESET_EMERGENCY_STOP") {
@@ -1240,6 +1280,7 @@ Deno.serve(async (req) => {
                     } catch (err: unknown) {
                         reconcileError = sanitizeLogMessage(err);
                         logger.error("toggle_position_reconcile_err", "TOGGLE_POSITION_RECONCILE_FAILED", reconcileError);
+                        await dispatchPendingAutoPositionNotifications({ admin, userId }).catch(() => null);
                     }
                     return jsonResponse({ ok: true, positionKey, enabled, executionResult: reconRes, reconcileError }, 200);
                 }

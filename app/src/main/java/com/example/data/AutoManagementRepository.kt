@@ -149,13 +149,15 @@ class AutoManagementRepository(
                 val actionsArr = json.optJSONArray("executedActionsSummary")
                 val firstActionSummary = actionsArr?.optString(0)?.takeIf { it.isNotBlank() && it != "null" }
                 val errs = json.optJSONArray("errors")
+                val pushSkip = json.optString("notificationsSkippedReason").takeIf { it.isNotBlank() && it != "null" }
+                val pushSuffix = if (pushSkip != null) " • Push paused: $pushSkip" else ""
                 when {
                     errs != null && errs.length() > 0 ->
-                        "Synced $synced exchange(s) with note: ${errs.optString(0)}"
+                        "Synced $synced exchange(s) with note: ${errs.optString(0)}$pushSuffix"
                     !firstActionSummary.isNullOrBlank() ->
-                        "Reconciled $synced exchange(s) • $executed action(s): $firstActionSummary"
+                        "Reconciled $synced exchange(s) • $executed action(s): $firstActionSummary$pushSuffix"
                     else ->
-                        "Reconciled $synced exchange(s) • $detected new position(s) detected."
+                        "Reconciled $synced exchange(s) • $detected new position(s) detected.$pushSuffix"
                 }
             }
         }
@@ -397,8 +399,9 @@ class AutoManagementRepository(
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val evType = AutoManagementEventType.fromRaw(o.optString("event_type")) ?: return@mapNotNull null
+            val allowBlankSymbol = evType == AutoManagementEventType.EMERGENCY_STOP_ACTIVATED
             val symbol = o.optString("symbol").trim().uppercase()
-            if (symbol.isBlank()) return@mapNotNull null
+            if (symbol.isBlank() && !allowBlankSymbol) return@mapNotNull null
             val payloadObj = o.optJSONObject("payload")
             val closedPct = payloadObj?.optDouble("closedPct")?.takeIf { it.isFinite() && it > 0.0 }
             AutoPositionEventItem(

@@ -1147,7 +1147,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isCloudScannerLoading.value = true
             syncFcmToken()
-            cloudScannerRepo.triggerCloudScan(force = force)
+            val triggerErr = cloudScannerRepo.triggerCloudScanDetailed(force = force)
             val result = cloudScannerRepo.fetchAllCloudState(
                 syncMissedSignals = true,
                 recordSyncedAlerts = true
@@ -1188,7 +1188,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     _unreadAlertCount.update { it + matchingNew }
                 }
             }
-            _cloudScannerError.value = result.errorMessage
+            _cloudScannerError.value = result.errorMessage ?: triggerErr
             _isCloudScannerLoading.value = false
         }
     }

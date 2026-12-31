@@ -554,16 +554,32 @@ class CloudScannerRepository(
         }
     }
 
-    suspend fun triggerCloudScan(force: Boolean = false): Boolean {
-        if (currentConfigurationError() != null) return false
-        return runCatching {
+    suspend fun triggerCloudScan(force: Boolean = false): Boolean =
+        triggerCloudScanDetailed(force = force) == null
+
+    suspend fun triggerCloudScanDetailed(force: Boolean = false): String? {
+        currentConfigurationError()?.let { return it }
+        return try {
             val resp = api.triggerScannerDispatcher(
                 apiKey = anonKey,
                 authorization = resolveAuthHeader(),
                 body = mapOf("force" to force)
             )
-            resp.isSuccessful
-        }.getOrDefault(false)
+            if (resp.isSuccessful) {
+                null
+            } else {
+                val snippet = runCatching { resp.errorBody()?.string()?.trim()?.take(180) }
+                    .getOrNull()
+                    .orEmpty()
+                if (snippet.isNotEmpty()) {
+                    "Cloud scan trigger failed (HTTP ${resp.code()}): $snippet"
+                } else {
+                    "Cloud scan trigger failed (HTTP ${resp.code()}). Verify scanner-dispatcher deployment."
+                }
+            }
+        } catch (err: Throwable) {
+            "Cloud scan trigger error: ${err.localizedMessage ?: "network error"}"
+        }
     }
 
     private fun formatSyncError(err: Throwable): String = when (err) {

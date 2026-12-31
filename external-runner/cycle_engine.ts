@@ -114,13 +114,16 @@ function deriveElliottInsightFromInstitutional(
     if (!analysis.elliottWave?.primaryCount) return null;
     const ai = review?.aiResult;
     if (ai && review) {
+        const biasNote = [ai.market_bias, ai.trend_maturity, ai.entry_assessment?.timing]
+            .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+            .join(" · ");
         return {
-            model_used: review.modelUsed ?? ai.model_used,
-            narrative_summary: ai.elliott_assessment.primary_count_assessment,
-            primary_vs_alt_reasoning: ai.elliott_assessment.alternative_count_assessment,
-            invalidation_explanation: ai.primary_scenario.invalidation,
-            risk_caution: ai.counter_argument.strongest_opposing_evidence[0] ?? ai.explanation,
-            ai_bias_note: `${ai.market_bias} · ${ai.trend_maturity} · ${ai.entry_assessment.timing}`,
+            model_used: review.modelUsed ?? ai.model_used ?? "gemini",
+            narrative_summary: ai.elliott_assessment?.primary_count_assessment ?? ai.explanation ?? "",
+            primary_vs_alt_reasoning: ai.elliott_assessment?.alternative_count_assessment ?? "",
+            invalidation_explanation: ai.primary_scenario?.invalidation ?? "",
+            risk_caution: ai.counter_argument?.strongest_opposing_evidence?.[0] ?? ai.explanation ?? "",
+            ai_bias_note: biasNote || "NEUTRAL",
             cache_hit: review.cacheHit,
             is_fallback: false,
             prompt_tokens: review.promptTokens,
@@ -538,9 +541,9 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
             aiReviewUpserts.push({
                 symbol: item.symbol,
                 scan_cycle_id: cycleId ?? "external_cycle",
-                candle_confirmation_time_ms: item.analysis.candleConfirmationTime,
+                candle_confirmation_time_ms: Math.round(Number(item.analysis.candleConfirmationTime ?? 0)),
                 quantitative_decision: item.analysis.decision,
-                quantitative_score: item.analysis.confluenceScore,
+                quantitative_score: Math.round(Number(item.analysis.confluenceScore ?? 0)),
                 quantitative_status: review.quantitativeStatus,
                 gemini_decision: review.aiResult?.final_decision ?? "NONE",
                 final_decision: review.decisionValidation.finalDecision,
@@ -582,51 +585,55 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
                 if (btcContext && tritonMtf.institutionalContext) {
                     (tritonMtf.institutionalContext as any).btcContext = btcContext;
                 }
-                let review = aiReviewsBySymbol.get(sym) ?? null;
-                if (!review && !options.dryRun) {
-                    const remainingBudget = Math.max(0, maxCycleAiCalls - geminiCallsUsed);
-                    review = await analyzeCandidateWithInstitutionalGemini({
-                        analysis: tritonMtf,
-                        scanCycleId: cycleId ?? "external_cycle",
-                        batchCallsUsedSoFar: remainingBudget > 0 ? 0 : geminiConfig.maxCallsPerBatch,
-                        nowMs: startedMs,
-                        btcContext,
-                        cacheRepo: aiCacheRepo,
-                        budgetRepo: aiBudgetRepo
-                    });
-                    if (review.consumedLiveBudgetCall) geminiCallsUsed++;
-                    if (review.cacheHit) aiCacheHits++;
-                    aiReviewsBySymbol.set(sym, review);
-                    aiReviewUpserts.push({
-                        symbol: sym,
-                        scan_cycle_id: cycleId ?? "external_cycle",
-                        candle_confirmation_time_ms: tritonMtf.candleConfirmationTime,
-                        quantitative_decision: tritonMtf.decision,
-                        quantitative_score: tritonMtf.confluenceScore,
-                        quantitative_status: review.quantitativeStatus,
-                        gemini_decision: review.aiResult?.final_decision ?? "NONE",
-                        final_decision: review.decisionValidation.finalDecision,
-                        ai_display_status: review.decisionValidation.aiDisplayStatus,
-                        market_bias: review.summary.market_bias,
-                        trend_maturity: review.summary.trend_maturity,
-                        mtf_assessment_json: review.aiResult?.mtf_assessment ?? {},
-                        reversal_risk: review.summary.reversal_risk,
-                        entry_timing: review.summary.entry_timing,
-                        primary_scenario_json: review.aiResult?.primary_scenario ?? {},
-                        alternative_scenario_json: review.aiResult?.alternative_scenario ?? {},
-                        counter_argument_json: review.aiResult?.counter_argument ?? {},
-                        reason_codes: review.summary.reason_codes,
-                        explanation: review.summary.reasoning ?? "",
-                        model_name: review.modelUsed,
-                        prompt_version: review.summary.prompt_version,
-                        feature_hash: review.featureHash,
-                        prompt_tokens: review.promptTokens,
-                        output_tokens: review.outputTokens,
-                        cache_hit: review.cacheHit,
-                        ai_execution_status: review.aiExecutionStatus,
-                        analysis_payload_json: review.summary,
-                        updated_at: nowIso
-                    });
+                let review: InstitutionalAiReviewOutcome | null = aiReviewsBySymbol.get(sym) ?? null;
+                try {
+                    if (!review && !options.dryRun) {
+                        const remainingBudget = Math.max(0, maxCycleAiCalls - geminiCallsUsed);
+                        review = await analyzeCandidateWithInstitutionalGemini({
+                            analysis: tritonMtf,
+                            scanCycleId: cycleId ?? "external_cycle",
+                            batchCallsUsedSoFar: remainingBudget > 0 ? 0 : geminiConfig.maxCallsPerBatch,
+                            nowMs: startedMs,
+                            btcContext,
+                            cacheRepo: aiCacheRepo,
+                            budgetRepo: aiBudgetRepo
+                        });
+                        if (review.consumedLiveBudgetCall) geminiCallsUsed++;
+                        if (review.cacheHit) aiCacheHits++;
+                        aiReviewsBySymbol.set(sym, review);
+                        aiReviewUpserts.push({
+                            symbol: sym,
+                            scan_cycle_id: cycleId ?? "external_cycle",
+                            candle_confirmation_time_ms: Math.round(Number(tritonMtf.candleConfirmationTime ?? 0)),
+                            quantitative_decision: tritonMtf.decision,
+                            quantitative_score: Math.round(Number(tritonMtf.confluenceScore ?? 0)),
+                            quantitative_status: review.quantitativeStatus,
+                            gemini_decision: review.aiResult?.final_decision ?? "NONE",
+                            final_decision: review.decisionValidation.finalDecision,
+                            ai_display_status: review.decisionValidation.aiDisplayStatus,
+                            market_bias: review.summary.market_bias,
+                            trend_maturity: review.summary.trend_maturity,
+                            mtf_assessment_json: review.aiResult?.mtf_assessment ?? {},
+                            reversal_risk: review.summary.reversal_risk,
+                            entry_timing: review.summary.entry_timing,
+                            primary_scenario_json: review.aiResult?.primary_scenario ?? {},
+                            alternative_scenario_json: review.aiResult?.alternative_scenario ?? {},
+                            counter_argument_json: review.aiResult?.counter_argument ?? {},
+                            reason_codes: review.summary.reason_codes,
+                            explanation: review.summary.reasoning ?? "",
+                            model_name: review.modelUsed,
+                            prompt_version: review.summary.prompt_version,
+                            feature_hash: review.featureHash,
+                            prompt_tokens: review.promptTokens,
+                            output_tokens: review.outputTokens,
+                            cache_hit: review.cacheHit,
+                            ai_execution_status: review.aiExecutionStatus,
+                            analysis_payload_json: review.summary,
+                            updated_at: nowIso
+                        });
+                    }
+                } catch (tritonAiErr) {
+                    logger.warn("triton_ai_review", "TRITON_AI_REVIEW_WARN", `${sym}: ${sanitizeLogMessage(tritonAiErr)}`);
                 }
                 const aiRanCleanly = review !== null &&
                     (review.aiExecutionStatus === "GEMINI_COMPLETED" || review.aiExecutionStatus === "CACHE_HIT");
@@ -634,22 +641,37 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
                     aiVetoed++;
                     continue;
                 }
-                const elliottAiInsight = deriveElliottInsightFromInstitutional(tritonMtf, review, startedMs);
-                tritonSignalRows.push(
-                    mapTritonMtfResultToTradingSignalRow({
-                        analysis: tritonMtf,
-                        selectionRevision: tritonJobRevision,
-                        nowIso,
-                        exchange: "BINANCE",
-                        aiDisplayStatus: review?.decisionValidation.aiDisplayStatus ?? "AI NOT REVIEWED",
-                        aiFinalDecision: review?.decisionValidation.finalDecision ?? "TRADE",
-                        elliottAiInsight: elliottAiInsight as unknown as Record<string, unknown> | null,
-                        btcContext
-                    })
-                );
-                const tritonWaves = buildTritonElliottUpserts(tritonMtf, nowIso);
-                if (tritonWaves.waveRow) waveUpserts.push(tritonWaves.waveRow);
-                if (tritonWaves.waveEvents.length > 0) waveEventUpserts.push(...tritonWaves.waveEvents);
+                let elliottAiInsight: CloudElliottWaveAiInsight | null = null;
+                try {
+                    elliottAiInsight = deriveElliottInsightFromInstitutional(tritonMtf, review, startedMs);
+                } catch (insightErr) {
+                    logger.warn("triton_elliott_insight", "TRITON_ELLIOTT_INSIGHT_WARN", `${sym}: ${sanitizeLogMessage(insightErr)}`);
+                }
+                try {
+                    tritonSignalRows.push(
+                        mapTritonMtfResultToTradingSignalRow({
+                            analysis: tritonMtf,
+                            selectionRevision: tritonJobRevision,
+                            nowIso,
+                            exchange: "BINANCE",
+                            aiDisplayStatus: review?.decisionValidation.aiDisplayStatus ?? "AI NOT REVIEWED",
+                            aiFinalDecision: review?.decisionValidation.finalDecision ?? "TRADE",
+                            elliottAiInsight: elliottAiInsight as unknown as Record<string, unknown> | null,
+                            btcContext
+                        })
+                    );
+                } catch (mapErr) {
+                    tritonErrorCount++;
+                    logger.warn("triton_signal_map", "TRITON_SIGNAL_MAP_WARN", `${sym}: ${sanitizeLogMessage(mapErr)}`);
+                    continue;
+                }
+                try {
+                    const tritonWaves = buildTritonElliottUpserts(tritonMtf, nowIso);
+                    if (tritonWaves.waveRow) waveUpserts.push(tritonWaves.waveRow);
+                    if (tritonWaves.waveEvents.length > 0) waveEventUpserts.push(...tritonWaves.waveEvents);
+                } catch (waveBuildErr) {
+                    logger.warn("triton_elliott_upsert", "TRITON_ELLIOTT_UPSERT_BUILD_WARN", `${sym}: ${sanitizeLogMessage(waveBuildErr)}`);
+                }
             }
         }
 

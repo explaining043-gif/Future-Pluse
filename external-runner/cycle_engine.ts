@@ -33,6 +33,14 @@ import {
     type UpstashLoadStats
 } from "../supabase/functions/_shared/upstashHtfCache.ts";
 import { expectedLatestClosedTimeMs } from "../supabase/functions/_shared/validator.ts";
+import {
+    buildTritonElliottUpserts,
+    checkTritonMtfPublishEligibility,
+    mapTritonMtfResultToTradingSignalRow,
+    resolveActiveEngineGroups,
+    resolveCycleEngineVersionLabel,
+    runTritonDec13MtfEvaluation
+} from "../supabase/functions/_shared/engineRouter.ts";
 import { ThinSupabaseRestClient } from "./thin_supabase.ts";
 
 const COOLDOWN_MS = 30 * 60 * 1000;
@@ -198,7 +206,8 @@ async function analyzeSymbolWithExternalCache(
         symbol,
         analysis,
         reusedHtfCount,
-        candles15m
+        candles15m,
+        htfSources
     };
 }
 
@@ -326,28 +335,53 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
             }
         }
 
+        // Resolve active engines (Active-Engine-Driven Cloud Scanning) so TRITON runs reliably via external runner too
+        const initialGroups = await resolveActiveEngineGroups(options.supabase);
+        const runAtlas = initialGroups.activeEngines.includes("ATLAS");
+        const runTriton = initialGroups.activeEngines.includes("TRITON");
+        const tritonJobRevision = initialGroups.engineJobs.find((j) => j.engine_id === "TRITON")?.selection_revision
+            ?? initialGroups.maxTritonRevision
+            ?? 1;
+        const cycleEngineVersion = resolveCycleEngineVersionLabel(
+            initialGroups.activeEngines,
+            initialGroups.engineJobs
+        );
+
         // Record cycle start in canonical scanner_cycles (single thin row)
         const totalBatches = Math.max(1, Math.ceil(perps.length / SYMBOL_BATCH_DISPLAY_SIZE));
         if (!options.dryRun) {
-            const { data: createdCycle, error: cycleInsErr } = await options.supabase
+            const baseCycleRow = {
+                total_symbols: perps.length,
+                universe_count: perps.length,
+                total_batches: totalBatches,
+                pending_batches: totalBatches,
+                completed_batches: 0,
+                failed_batches: 0,
+                completed_symbols: 0,
+                failed_symbols: 0,
+                heartbeat_at: nowIso,
+                expires_at: new Date(startedMs + 6 * 60 * 1000).toISOString(),
+                trigger_source: triggerSource,
+                engine_version: cycleEngineVersion,
+                status: "PROCESSING"
+            };
+            let { data: createdCycle, error: cycleInsErr } = await options.supabase
                 .from("scanner_cycles")
                 .insert({
-                    total_symbols: perps.length,
-                    universe_count: perps.length,
-                    total_batches: totalBatches,
-                    pending_batches: totalBatches,
-                    completed_batches: 0,
-                    failed_batches: 0,
-                    completed_symbols: 0,
-                    failed_symbols: 0,
-                    heartbeat_at: nowIso,
-                    expires_at: new Date(startedMs + 6 * 60 * 1000).toISOString(),
-                    trigger_source: triggerSource,
-                    engine_version: "v4-deno-offload",
-                    status: "PROCESSING"
+                    ...baseCycleRow,
+                    active_engines: initialGroups.activeEngines
                 })
                 .select("cycle_id")
                 .single();
+            if (cycleInsErr && /column .*active_engines.* does not exist/i.test(cycleInsErr.message)) {
+                const retry = await options.supabase
+                    .from("scanner_cycles")
+                    .insert(baseCycleRow)
+                    .select("cycle_id")
+                    .single();
+                createdCycle = retry.data;
+                cycleInsErr = retry.error;
+            }
             if (cycleInsErr) {
                 logger.warn("create_cycle", "CYCLE_INSERT_WARN", cycleInsErr.message);
             } else if (createdCycle?.cycle_id) {
@@ -384,7 +418,13 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
             analysis: CloudAnalysisResult;
             reusedHtfCount: number;
             candles15m: MonitoringCandleBar[];
+            htfSources: Partial<Record<HtfTimeframe, HtfEvaluationSource>>;
         }> = [];
+        const tritonSignalRows: Array<Record<string, unknown>> = [];
+        const tritonEligibleAnalyses: Array<{ symbol: string; analysis: any }> = [];
+        let tritonEvaluatedCount = 0;
+        let tritonConfirmedCount = 0;
+        let tritonErrorCount = 0;
         const symbolUpdates: any[] = [];
         let completedSymbols = 0;
         let failedSymbols = 0;
@@ -421,6 +461,28 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
                 completedSymbols++;
                 reusedHtfEntries += res.value.reusedHtfCount;
                 analyzedItems.push(res.value);
+
+                // Independent TRITON Dec. 13 4-TF execution (strictly > 75% confidence gate)
+                if (runTriton) {
+                    try {
+                        tritonEvaluatedCount++;
+                        const tritonMtf = runTritonDec13MtfEvaluation({
+                            symbol: perp.symbol,
+                            candles15m: res.value.candles15m as Candle[],
+                            htfSources: res.value.htfSources,
+                            fundingRate: Number.isFinite(perp.fundingRate) ? perp.fundingRate : null,
+                            nowMs: startedMs
+                        });
+                        const tritonEligibility = checkTritonMtfPublishEligibility(tritonMtf);
+                        if (tritonEligibility.eligible) {
+                            tritonConfirmedCount++;
+                            tritonEligibleAnalyses.push({ symbol: perp.symbol, analysis: tritonMtf });
+                        }
+                    } catch (tritonErr) {
+                        tritonErrorCount++;
+                        errors.push(`TRITON eval error (${perp.symbol}): ${sanitizeLogMessage(tritonErr)}`);
+                    }
+                }
             }
         }
 
@@ -512,6 +574,84 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
         const insertedSignalIds: string[] = [];
         const lifecycleNotificationEvents: Array<{ signalId: string; eventType: string }> = [];
         let lifecycleTransitions = 0;
+
+        // 3b. TRITON Dec. 13 full post-processing: BTC macro context, Gemini AI review, & Elliott Wave upserts
+        if (runTriton && tritonEligibleAnalyses.length > 0) {
+            for (const item of tritonEligibleAnalyses) {
+                const { symbol: sym, analysis: tritonMtf } = item;
+                if (btcContext && tritonMtf.institutionalContext) {
+                    (tritonMtf.institutionalContext as any).btcContext = btcContext;
+                }
+                let review = aiReviewsBySymbol.get(sym) ?? null;
+                if (!review && !options.dryRun) {
+                    const remainingBudget = Math.max(0, maxCycleAiCalls - geminiCallsUsed);
+                    review = await analyzeCandidateWithInstitutionalGemini({
+                        analysis: tritonMtf,
+                        scanCycleId: cycleId ?? "external_cycle",
+                        batchCallsUsedSoFar: remainingBudget > 0 ? 0 : geminiConfig.maxCallsPerBatch,
+                        nowMs: startedMs,
+                        btcContext,
+                        cacheRepo: aiCacheRepo,
+                        budgetRepo: aiBudgetRepo
+                    });
+                    if (review.consumedLiveBudgetCall) geminiCallsUsed++;
+                    if (review.cacheHit) aiCacheHits++;
+                    aiReviewsBySymbol.set(sym, review);
+                    aiReviewUpserts.push({
+                        symbol: sym,
+                        scan_cycle_id: cycleId ?? "external_cycle",
+                        candle_confirmation_time_ms: tritonMtf.candleConfirmationTime,
+                        quantitative_decision: tritonMtf.decision,
+                        quantitative_score: tritonMtf.confluenceScore,
+                        quantitative_status: review.quantitativeStatus,
+                        gemini_decision: review.aiResult?.final_decision ?? "NONE",
+                        final_decision: review.decisionValidation.finalDecision,
+                        ai_display_status: review.decisionValidation.aiDisplayStatus,
+                        market_bias: review.summary.market_bias,
+                        trend_maturity: review.summary.trend_maturity,
+                        mtf_assessment_json: review.aiResult?.mtf_assessment ?? {},
+                        reversal_risk: review.summary.reversal_risk,
+                        entry_timing: review.summary.entry_timing,
+                        primary_scenario_json: review.aiResult?.primary_scenario ?? {},
+                        alternative_scenario_json: review.aiResult?.alternative_scenario ?? {},
+                        counter_argument_json: review.aiResult?.counter_argument ?? {},
+                        reason_codes: review.summary.reason_codes,
+                        explanation: review.summary.reasoning ?? "",
+                        model_name: review.modelUsed,
+                        prompt_version: review.summary.prompt_version,
+                        feature_hash: review.featureHash,
+                        prompt_tokens: review.promptTokens,
+                        output_tokens: review.outputTokens,
+                        cache_hit: review.cacheHit,
+                        ai_execution_status: review.aiExecutionStatus,
+                        analysis_payload_json: review.summary,
+                        updated_at: nowIso
+                    });
+                }
+                const aiRanCleanly = review !== null &&
+                    (review.aiExecutionStatus === "GEMINI_COMPLETED" || review.aiExecutionStatus === "CACHE_HIT");
+                if (aiRanCleanly && review!.decisionValidation.finalDecision !== "TRADE") {
+                    aiVetoed++;
+                    continue;
+                }
+                const elliottAiInsight = deriveElliottInsightFromInstitutional(tritonMtf, review, startedMs);
+                tritonSignalRows.push(
+                    mapTritonMtfResultToTradingSignalRow({
+                        analysis: tritonMtf,
+                        selectionRevision: tritonJobRevision,
+                        nowIso,
+                        exchange: "BINANCE",
+                        aiDisplayStatus: review?.decisionValidation.aiDisplayStatus ?? "AI NOT REVIEWED",
+                        aiFinalDecision: review?.decisionValidation.finalDecision ?? "TRADE",
+                        elliottAiInsight: elliottAiInsight as unknown as Record<string, unknown> | null,
+                        btcContext
+                    })
+                );
+                const tritonWaves = buildTritonElliottUpserts(tritonMtf, nowIso);
+                if (tritonWaves.waveRow) waveUpserts.push(tritonWaves.waveRow);
+                if (tritonWaves.waveEvents.length > 0) waveEventUpserts.push(...tritonWaves.waveEvents);
+            }
+        }
 
         for (const item of analyzedItems) {
             const { perp, symbol: sym, analysis, reusedHtfCount, candles15m } = item;
@@ -770,7 +910,7 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
                     createdAtMs: startedMs
                 };
 
-                if (!options.dryRun) {
+                if (!options.dryRun && runAtlas) {
                     const { data: insertedRows, error: sigErr } = await options.supabase
                         .from("trading_signals")
                         .upsert({
@@ -839,6 +979,7 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
                     : (h4Bias.includes("BEARISH") || h1Bias === "STRONG_BEARISH");
 
                 if (
+                    runAtlas &&
                     analysis.entryZoneLow &&
                     analysis.entryZoneHigh &&
                     analysis.decision === "NO_TRADE" &&
@@ -904,6 +1045,37 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
             logger.warn("upstash_flush", "UPSTASH_DEGRADED_FLUSH", upstashFlush.errorMessage);
         }
 
+        // Publish independent TRITON production decisions with stale-worker revision guard
+        let tritonPublishedCount = 0;
+        if (runTriton && !options.dryRun && tritonSignalRows.length > 0) {
+            const latestGroups = await resolveActiveEngineGroups(options.supabase);
+            if (!latestGroups.hasTritonUsers || tritonJobRevision < latestGroups.minTritonRevision) {
+                logger.warn("triton_stale_publish", "TRITON_STALE_WORKER_REJECTED",
+                    `Rejected ${tritonSignalRows.length} stale TRITON signal(s): jobRev=${tritonJobRevision}, minTritonRev=${latestGroups.minTritonRevision}`);
+            } else {
+                for (const row of tritonSignalRows) {
+                    const { data: tritonInserted, error: tritonPubErr } = await options.supabase
+                        .from("trading_signals")
+                        .upsert(row, { onConflict: "dedupe_key", ignoreDuplicates: true })
+                        .select("signal_id");
+                    if (tritonPubErr) {
+                        tritonErrorCount++;
+                        errors.push(`TRITON signal upsert failed (${String(row.symbol ?? "unknown")}): ${tritonPubErr.message}`);
+                    } else if (Array.isArray(tritonInserted)) {
+                        for (const r of tritonInserted) {
+                            if (r?.signal_id) {
+                                insertedSignalIds.push(String(r.signal_id));
+                                tritonPublishedCount++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (runTriton) {
+            logger.info("triton_cycle_summary", `TRITON external cycle: eval=${tritonEvaluatedCount}, confirmed=${tritonConfirmedCount}, published=${tritonPublishedCount}, errors=${tritonErrorCount}`);
+        }
+
         let entrySetupsInserted = 0;
         let outboxEnqueued = 0;
 
@@ -917,23 +1089,32 @@ export async function runExternalScanCycle(options: ExternalCycleOptions): Promi
             }
 
             if (waveUpserts.length > 0) {
+                const dedupedWaveUpserts = Array.from(
+                    new Map(waveUpserts.map((r) => [`${r.symbol}|${r.timeframe_code}|${r.closed_candle_time_ms}`, r])).values()
+                );
                 await options.supabase
                     .from("elliott_wave_analyses")
-                    .upsert(waveUpserts, { onConflict: "symbol,timeframe_code,closed_candle_time_ms", minimalReturn: true });
+                    .upsert(dedupedWaveUpserts, { onConflict: "symbol,timeframe_code,closed_candle_time_ms", minimalReturn: true });
             }
             if (waveEventUpserts.length > 0) {
+                const dedupedWaveEventUpserts = Array.from(
+                    new Map(waveEventUpserts.map((r) => [`${r.symbol}|${r.timeframe_code}|${r.event_type}|${r.closed_candle_time_ms}`, r])).values()
+                );
                 await options.supabase
                     .from("elliott_wave_events")
-                    .upsert(waveEventUpserts, {
+                    .upsert(dedupedWaveEventUpserts, {
                         onConflict: "symbol,timeframe_code,event_type,closed_candle_time_ms",
                         ignoreDuplicates: true,
                         minimalReturn: true
                     });
             }
             if (aiReviewUpserts.length > 0) {
+                const dedupedAiReviewUpserts = Array.from(
+                    new Map(aiReviewUpserts.map((r) => [`${r.symbol}|${r.candle_confirmation_time_ms}|${r.prompt_version}`, r])).values()
+                );
                 await options.supabase
                     .from("institutional_ai_reviews")
-                    .upsert(aiReviewUpserts, { onConflict: "symbol,candle_confirmation_time_ms,prompt_version", minimalReturn: true });
+                    .upsert(dedupedAiReviewUpserts, { onConflict: "symbol,candle_confirmation_time_ms,prompt_version", minimalReturn: true });
             }
 
             if (entrySetupInserts.length > 0) {

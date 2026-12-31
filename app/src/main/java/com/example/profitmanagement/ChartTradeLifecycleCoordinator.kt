@@ -86,6 +86,19 @@ object ChartTradeLifecycleCoordinator {
         val openOrders = (if ((item.exchangeStopLoss ?: 0.0) > 0.0) 1 else 0) +
             (if ((item.exchangeTakeProfit ?: 0.0) > 0.0) 1 else 0)
 
+        val resolvedTrendLifecycle = monitored?.trendHealth?.momentumState?.takeIf { it.isNotBlank() }
+            ?: item.trendBias?.takeIf { it.isNotBlank() }
+            ?: item.reversalState?.takeIf { it.isNotBlank() && !it.equals("NONE", true) }
+            ?: item.smartState?.takeIf { it.isNotBlank() }
+        val resolvedRegime = monitored?.trendHealth?.volatilityRegime?.takeIf { it.isNotBlank() }
+            ?: item.activeScenario?.takeIf { it.isNotBlank() }
+        val resolvedMtf = monitored?.trendHealth?.timeframeConditions
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { conds ->
+                val aligned = conds.count { it.isAlignedWithPosition }
+                "MTF $aligned/${conds.size} aligned"
+            } ?: item.trendSummary?.takeIf { it.isNotBlank() }?.take(48)
+
         return ExchangeVerifiedPositionSnapshot(
             positionKey = item.positionKey,
             exchange = item.exchange.name,
@@ -120,6 +133,9 @@ object ChartTradeLifecycleCoordinator {
             aiExplanation = aiExp,
             trendStrength = item.trendStrength ?: monitored?.trendHealth?.trendStrengthScore?.toDouble(),
             reversalRisk = item.reversalRisk ?: monitored?.reversalAssessment?.reversalRiskScore?.toDouble(),
+            trendLifecycle = resolvedTrendLifecycle,
+            marketRegime = resolvedRegime,
+            mtfSummary = resolvedMtf,
             syncedAtMs = item.lastReconciledAtMs ?: nowMs
         )
     }
@@ -142,6 +158,12 @@ object ChartTradeLifecycleCoordinator {
             pos.snapshot.exchangeStopLoss != null -> "SL SET"
             else -> "SL MISSING"
         }
+        val mtf = pos.trendHealth?.timeframeConditions
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { conds ->
+                val aligned = conds.count { it.isAlignedWithPosition }
+                "MTF $aligned/${conds.size} aligned"
+            }
         return ExchangeVerifiedPositionSnapshot(
             positionKey = pos.positionKey,
             exchange = exchangeLabel.uppercase(),
@@ -176,6 +198,9 @@ object ChartTradeLifecycleCoordinator {
             aiExplanation = pos.exitDecision.explanation,
             trendStrength = pos.trendHealth?.trendStrengthScore?.toDouble(),
             reversalRisk = pos.reversalAssessment?.reversalRiskScore?.toDouble(),
+            trendLifecycle = pos.trendHealth?.momentumState?.takeIf { it.isNotBlank() },
+            marketRegime = pos.trendHealth?.volatilityRegime?.takeIf { it.isNotBlank() },
+            mtfSummary = mtf,
             syncedAtMs = nowMs
         )
     }
@@ -187,11 +212,15 @@ object ChartTradeLifecycleCoordinator {
     ): ChartLiveTradeRecord {
         if (analysis == null && monitored == null) return record
         val adaptive = analysis?.highAccuracy?.adaptiveReport
-        val trendStage = adaptive?.lifecycleReport?.summary?.takeIf { it.isNotBlank() }?.take(28)
+        val trendStage = adaptive?.lifecycleReport?.stage?.label?.takeIf { it.isNotBlank() }
+            ?: adaptive?.lifecycleReport?.summary?.takeIf { it.isNotBlank() }?.take(28)
+            ?: monitored?.trendHealth?.momentumState?.takeIf { it.isNotBlank() }
+            ?: monitored?.trendHealth?.summary?.takeIf { it.isNotBlank() }?.take(28)
+            ?: analysis?.marketRegime?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }?.take(28)
             ?: record.trendLifecycle
         val regime = adaptive?.regime?.name?.replace("_", " ")
-            ?: analysis?.marketRegime
-            ?: monitored?.trendHealth?.volatilityRegime
+            ?: analysis?.marketRegime?.takeIf { it.isNotBlank() }
+            ?: monitored?.trendHealth?.volatilityRegime?.takeIf { it.isNotBlank() }
             ?: record.marketRegime
         val mtfSummary = monitored?.trendHealth?.timeframeConditions
             ?.takeIf { it.isNotEmpty() }
@@ -231,7 +260,7 @@ object ChartTradeLifecycleCoordinator {
                 ?: record.reversalRisk,
             aiRecommendation = monitored?.exitDecision?.primaryAction?.let { mapProfitExitAction(it) }
                 ?: record.aiRecommendation,
-            aiExplanation = monitored?.exitDecision?.explanation
+            aiExplanation = monitored?.exitDecision?.explanation?.takeIf { it.isNotBlank() }
                 ?: record.aiExplanation,
             aiEvidence = if (evidence.isNotEmpty()) evidence else record.aiEvidence,
             tpLegs = legsWithTouchHint

@@ -298,8 +298,8 @@ class OrionCloudRepository(
         explicitUserApproval: Boolean
     ): Result<OrionEnginePreferences> = withContext(Dispatchers.IO) {
         val normalized = targetEngine.trim().uppercase()
-        if (normalized != "ATLAS" && normalized != "ORION") {
-            return@withContext Result.failure(IllegalArgumentException("Engine must be ATLAS or ORION"))
+        if (normalized != "ATLAS" && normalized != "ORION" && normalized != "TRITON") {
+            return@withContext Result.failure(IllegalArgumentException("Engine must be ATLAS, ORION, or TRITON"))
         }
         val url = functionUrl() ?: return@withContext Result.failure(IllegalStateException("Supabase URL not configured."))
         val builder = authorizedBuilder(url).getOrElse { return@withContext Result.failure(it) }

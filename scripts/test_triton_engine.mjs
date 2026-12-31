@@ -8,6 +8,7 @@ import {
     TRITON_SIGNAL_EXPIRY_MS
 } from "../supabase/functions/_shared/triton/tritonTypes.ts";
 import {
+    buildTritonElliottUpserts,
     checkTritonMtfPublishEligibility,
     checkTritonProductionPublishEligibility,
     defaultEngineSelection,
@@ -16,9 +17,11 @@ import {
     mapTritonDecisionToTradingSignalRow,
     mapTritonMtfResultToTradingSignalRow,
     normalizeEngineId,
+    resolveCycleEngineVersionLabel,
     runTritonDec13MtfEvaluation,
     validateJobSelectionFreshness
 } from "../supabase/functions/_shared/engineRouter.ts";
+import { buildHighPriorityDataFcmPayload } from "../supabase/functions/_shared/fcmPayload.ts";
 
 function makeCandles(count, trend = "UP", startPrice = 50000, nowMs = Date.now()) {
     const stepMs = 15 * 60 * 1000;
@@ -323,6 +326,179 @@ test("TRITON strictly requires confidence > 75% to confirm or publish signals", 
         checkTritonMtfPublishEligibility({ allGatesPassed: false, decision: "NO_TRADE", confluenceScore: 90 }).eligible,
         false
     );
+});
+
+test("FCM payload preserves TRITON, ORION, and ATLAS engine identity without mislabeling", () => {
+    const baseSig = {
+        signal_id: "sig-1",
+        symbol: "BTCUSDT",
+        direction: "CONFIRMED_LONG",
+        entry_timeframe: "15m",
+        entry_price: 90000,
+        stop_loss: 89000,
+        tp1: 92000,
+        confidence_score: 82,
+        expires_at_ms: nowMs + 3600_000
+    };
+    const tritonPayload = buildHighPriorityDataFcmPayload({
+        token: "tok-1",
+        eventId: "ev-1",
+        sig: { ...baseSig, engine_id: "TRITON", engine_version: TRITON_ENGINE_VERSION }
+    });
+    assert.equal(tritonPayload.message.notification.title.startsWith("[TRITON]"), true);
+    assert.equal(tritonPayload.message.data.engine_id, "TRITON");
+
+    const orionPayload = buildHighPriorityDataFcmPayload({
+        token: "tok-1",
+        eventId: "ev-2",
+        sig: { ...baseSig, engine_id: "ORION" }
+    });
+    assert.equal(orionPayload.message.notification.title.startsWith("[ORION]"), true);
+    assert.equal(orionPayload.message.data.engine_id, "ORION");
+
+    const atlasPayload = buildHighPriorityDataFcmPayload({
+        token: "tok-1",
+        eventId: "ev-3",
+        sig: { ...baseSig, engine_id: "ATLAS" }
+    });
+    assert.equal(atlasPayload.message.notification.title.startsWith("[ATLAS]"), true);
+    assert.equal(atlasPayload.message.data.engine_id, "ATLAS");
+});
+
+test("TRITON MTF accepts cached HTF payloads, rounds integer DB fields, and labels cycles accurately", () => {
+    const makeTfCandles = (count, stepMs) => {
+        const baseOpen = Math.floor((nowMs - (count + 2) * stepMs) / stepMs) * stepMs;
+        let price = 60000;
+        return Array.from({ length: count }, (_, i) => {
+            const openTime = baseOpen + i * stepMs;
+            const open = price;
+            const close = open + (i % 4 === 0 ? -30 : 85);
+            price = close;
+            return {
+                openTime,
+                open,
+                high: Math.max(open, close) * 1.002,
+                low: Math.min(open, close) * 0.998,
+                close,
+                volume: 1500,
+                closeTime: openTime + stepMs - 1,
+                quoteVolume: 1500 * close,
+                trades: 200
+            };
+        });
+    };
+
+    const firstPass = runTritonDec13MtfEvaluation({
+        symbol: "ETHUSDT",
+        candles15m: makeTfCandles(90, 15 * 60 * 1000),
+        htfSources: {
+            "1h": { kind: "candles", candles: makeTfCandles(90, 60 * 60 * 1000) },
+            "4h": { kind: "candles", candles: makeTfCandles(90, 4 * 60 * 60 * 1000) },
+            "1d": { kind: "candles", candles: makeTfCandles(60, 24 * 60 * 60 * 1000) }
+        },
+        fundingRate: 0.0001,
+        nowMs
+    });
+    const secondPass = runTritonDec13MtfEvaluation({
+        symbol: "ETHUSDT",
+        candles15m: makeTfCandles(90, 15 * 60 * 1000),
+        htfSources: {
+            "1h": { kind: "cached", payload: firstPass.tfCachePayloads["1h"] },
+            "4h": { kind: "cached", payload: firstPass.tfCachePayloads["4h"] },
+            "1d": { kind: "cached", payload: firstPass.tfCachePayloads["1d"] }
+        },
+        fundingRate: 0.0001,
+        nowMs
+    });
+    assert.equal(secondPass.symbol, "ETHUSDT");
+    assert.equal(Number.isFinite(secondPass.confluenceScore), true);
+
+    const row = mapTritonMtfResultToTradingSignalRow({
+        analysis: { ...secondPass, decision: "CONFIRMED_LONG", confluenceScore: 81.6, candleConfirmationTime: nowMs + 0.4 },
+        selectionRevision: 9,
+        nowIso: new Date(nowMs).toISOString(),
+        exchange: "BINANCE"
+    });
+    assert.equal(Number.isInteger(row.confidence_score), true);
+    assert.equal(row.confidence_score, 82);
+    assert.equal(Number.isInteger(row.candle_confirmation_time_ms), true);
+    assert.equal(Number.isInteger(row.expires_at_ms), true);
+
+    assert.equal(
+        resolveCycleEngineVersionLabel(["TRITON"], [
+            { engine_id: "TRITON", engine_version: TRITON_ENGINE_VERSION, configuration_version: TRITON_CONFIG_VERSION, selection_revision: 9 }
+        ]),
+        TRITON_ENGINE_VERSION
+    );
+    assert.equal(
+        resolveCycleEngineVersionLabel(["ATLAS", "TRITON"], []),
+        "multi-atlas-triton"
+    );
+});
+
+test("TRITON Dec. 13 full context forwards BTC macro context, AI review metadata, and Elliott Wave upserts", () => {
+    const makeTfCandles = (count, stepMs) => {
+        const baseOpen = Math.floor((nowMs - (count + 2) * stepMs) / stepMs) * stepMs;
+        let price = 60000;
+        return Array.from({ length: count }, (_, i) => {
+            const openTime = baseOpen + i * stepMs;
+            const open = price;
+            const close = open + (i % 5 === 0 ? -25 : 95);
+            price = close;
+            return {
+                openTime,
+                open,
+                high: Math.max(open, close) * 1.003,
+                low: Math.min(open, close) * 0.997,
+                close,
+                volume: 1800,
+                closeTime: openTime + stepMs - 1,
+                quoteVolume: 1800 * close,
+                trades: 240
+            };
+        });
+    };
+    const btcContext = { trendBias: "BULLISH", regime: "BULLISH_EXPANSION", rsi14: 61.2 };
+    const evalOut = runTritonDec13MtfEvaluation({
+        symbol: "SOLUSDT",
+        candles15m: makeTfCandles(90, 15 * 60 * 1000),
+        htfSources: {
+            "1h": { kind: "candles", candles: makeTfCandles(90, 60 * 60 * 1000) },
+            "4h": { kind: "candles", candles: makeTfCandles(90, 4 * 60 * 60 * 1000) },
+            "1d": { kind: "candles", candles: makeTfCandles(60, 24 * 60 * 60 * 1000) }
+        },
+        fundingRate: 0.0001,
+        nowMs,
+        openInterest: 123456.7,
+        btcContext
+    });
+    assert.deepEqual(evalOut.institutionalContext.btcContext, btcContext);
+    assert.equal(evalOut.institutionalContext.openInterest.latestOi, 123456.7);
+
+    const row = mapTritonMtfResultToTradingSignalRow({
+        analysis: { ...evalOut, decision: "CONFIRMED_LONG", confluenceScore: 84, candleConfirmationTime: nowMs },
+        selectionRevision: 10,
+        nowIso: new Date(nowMs).toISOString(),
+        exchange: "BINANCE",
+        aiDisplayStatus: "AI CONFIRMED",
+        aiFinalDecision: "TRADE",
+        elliottAiInsight: { narrative_summary: "Wave 3 expansion" },
+        btcContext
+    });
+    assert.equal(row.ai_decision_status, "AI CONFIRMED");
+    assert.equal(row.ai_final_decision, "TRADE");
+    assert.deepEqual(row.elliott_ai_insight, { narrative_summary: "Wave 3 expansion" });
+    assert.deepEqual(row.timeframe_summary.triton.btcContext, btcContext);
+
+    const emptyWaves = buildTritonElliottUpserts({ ...evalOut, decision: "NO_TRADE" }, new Date(nowMs).toISOString());
+    if (evalOut.elliottWave?.reversalSignal?.state !== "CONFIRMED") {
+        assert.equal(emptyWaves.waveRow, null);
+    }
+    const activeWaves = buildTritonElliottUpserts({ ...evalOut, decision: "CONFIRMED_LONG" }, new Date(nowMs).toISOString());
+    if (evalOut.elliottWave?.primaryCount) {
+        assert.equal(activeWaves.waveRow.symbol, "SOLUSDT");
+        assert.equal(activeWaves.waveRow.timeframe_code, "15m");
+    }
 });
 
 console.log(`\nALL ${passed} TRITON CLOUD & ROUTER TESTS PASSED`);

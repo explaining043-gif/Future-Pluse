@@ -192,7 +192,10 @@ fun ChartAnalysisScreen(
     var showPairPicker by remember { mutableStateOf(false) }
     val matchingCloudSignal = remember(cloudSignals, selectedCloudSignalId, config.selectedSymbol, config.timeframe) {
         if (!selectedCloudSignalId.isNullOrBlank()) {
-            cloudSignals.firstOrNull { it.signalId == selectedCloudSignalId }
+            cloudSignals.firstOrNull {
+                it.signalId == selectedCloudSignalId &&
+                    it.symbol.equals(config.selectedSymbol, ignoreCase = true)
+            }
         } else {
             cloudSignals.firstOrNull {
                 it.symbol.equals(config.selectedSymbol, ignoreCase = true) &&
@@ -670,13 +673,18 @@ fun ChartAnalysisScreen(
                         val showGatesTech = chartWorkspaceTab == 2 || chartWorkspaceTab == 3
 
                         if (showPlanAi) {
-                            val activeChartTrade = chartTradeLifecycleState.activeTrade
+                            val activeChartTrade = chartTradeLifecycleState.tradeForSymbol(analysis.symbol)
                             if (activeChartTrade != null) {
-                                item(key = "live_trade_companion_inplace", contentType = "live_trade_companion") {
+                                item(
+                                    key = "live_trade_companion_inplace_${activeChartTrade.symbol}",
+                                    contentType = "live_trade_companion"
+                                ) {
                                     ChartLiveTradeCompanionCard(
                                         trade = activeChartTrade,
                                         isSyncing = isChartTradeSyncing,
-                                        archivedCount = chartTradeLifecycleState.archivedTrades.size,
+                                        archivedCount = chartTradeLifecycleState.archivedTrades.count {
+                                            it.symbol.equals(analysis.symbol, ignoreCase = true)
+                                        },
                                         onRefreshSync = onRefreshActiveChartTrade,
                                         onRequestExit = onRequestExitChartTrade,
                                         onCloseRemainingAuthorized = onCloseResidualChartTrade,

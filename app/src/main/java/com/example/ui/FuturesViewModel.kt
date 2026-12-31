@@ -310,8 +310,14 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private val chartTradeLifecycleStore = com.example.data.ChartTradeLifecycleStore(application)
     private val _chartTradeLifecycleState = MutableStateFlow(com.example.model.ChartTradeLifecycleSnapshot())
     val chartTradeLifecycleState: StateFlow<com.example.model.ChartTradeLifecycleSnapshot> = _chartTradeLifecycleState.asStateFlow()
+    private val syncingChartSymbols = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val _isChartTradeSyncing = MutableStateFlow(false)
     val isChartTradeSyncing: StateFlow<Boolean> = _isChartTradeSyncing.asStateFlow()
+
+    private fun updateChartTradeSyncingUiState() {
+        val activeSym = _config.value.selectedSymbol.trim().uppercase()
+        _isChartTradeSyncing.value = syncingChartSymbols.contains(activeSym)
+    }
 
     private var cooldownsCache: Map<String, Long> = emptyMap()
     private var activeChartJob: Job? = null
@@ -412,8 +418,8 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             launch {
                 val restored = chartTradeLifecycleStore.getSnapshot()
                 _chartTradeLifecycleState.value = restored
-                if (restored.activeTrade?.isLiveOpen == true) {
-                    syncActiveChartTradeLifecycle()
+                restored.allActiveTrades().filter { it.isLiveOpen }.forEachIndexed { idx, trade ->
+                    syncActiveChartTradeLifecycle(symbol = trade.symbol, allowReconcileCall = idx == 0)
                 }
             }
 
@@ -422,8 +428,10 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     CloudSignalSyncWorker.enqueueReconnectSync(appContext, "connectivity_restored")
                     syncFcmToken()
                     launchCloudScannerSync(force = false)
-                    if (_chartTradeLifecycleState.value.activeTrade != null) {
-                        syncActiveChartTradeLifecycle()
+                    _chartTradeLifecycleState.value.allActiveTrades().forEachIndexed { idx, trade ->
+                        if (trade.isLiveOpen) {
+                            syncActiveChartTradeLifecycle(symbol = trade.symbol, allowReconcileCall = idx == 0)
+                        }
                     }
                 }
             }
@@ -647,6 +655,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 _chartState.value = ChartUiState.Success(analysis)
                 evaluateSignalsAndNotify(listOf(analysis))
                 triggerGeminiAnalysisIfNeeded(analysis, forceRefresh = false)
+                enrichActiveChartTradeFromAnalysis(analysis)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -873,6 +882,11 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 _profitGuidanceChartAnalyses.value = analysesMap
+                _chartTradeLifecycleState.value.allActiveTrades()
+                    .filter { it.isLiveOpen }
+                    .forEach { trade ->
+                        syncActiveChartTradeLifecycle(symbol = trade.symbol, allowReconcileCall = false)
+                    }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1522,6 +1536,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         _chartState.value = ChartUiState.Loading
         _geminiAiState.value = GeminiAiUiState.Loading(clean, nextTf)
         _secondsUntilNextRefresh.value = _config.value.scanIntervalSeconds
+        updateChartTradeSyncingUiState()
 
         viewModelScope.launch {
             prefsStore.updateConfig { cfg ->
@@ -2178,17 +2193,18 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     // ---- Chart Bot In-Place Live Trade Lifecycle (No Entry Orders Placed!) ----
 
     fun enterTradeFromChartSignal(draft: ManualPositionDraft) {
-        if (_isChartTradeSyncing.value) return
+        val cleanSym = draft.symbol.trim().uppercase()
+        if (cleanSym.isBlank() || syncingChartSymbols.contains(cleanSym)) return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val nowMs = System.currentTimeMillis()
             val cfg = prefsStore.getConfigSnapshot()
             val preferredExchange = if (cfg.exchangeType.contains("BINANCE", ignoreCase = true)) "BINANCE" else "BYBIT"
             val envLabel = _autoManagementState.value.settings.environment.label
-            val current = _chartTradeLifecycleState.value.activeTrade
+            val current = _chartTradeLifecycleState.value.tradeForSymbol(cleanSym)
 
             val liveAnalysis = (_chartState.value as? ChartUiState.Success)
                 ?.analysis
-                ?.takeIf { it.symbol.equals(draft.symbol.trim(), ignoreCase = true) }
+                ?.takeIf { it.symbol.equals(cleanSym, ignoreCase = true) }
             val plan = liveAnalysis?.tradePlan
             val tpTargets = liveAnalysis?.highAccuracy?.explainableReport?.takeProfitTargets.orEmpty()
             val tp1 = tpTargets.getOrNull(0)?.price ?: plan?.takeProfit1 ?: draft.takeProfit
@@ -2198,7 +2214,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             val beginResult = com.example.model.ChartTradeLifecycleMachine.beginEnterTrade(
                 current = current,
                 lifecycleId = java.util.UUID.randomUUID().toString(),
-                symbol = draft.symbol,
+                symbol = cleanSym,
                 side = draft.side.name,
                 exchange = preferredExchange,
                 environment = envLabel,
@@ -2216,17 +2232,48 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
-                it.copy(activeTrade = pendingRecord, lastUpdatedMs = nowMs)
+                it.withTradeForSymbol(pendingRecord, nowMs)
             }
-            syncActiveChartTradeLifecycle(allowReconcileCall = true)
+            syncActiveChartTradeLifecycle(symbol = cleanSym, allowReconcileCall = true)
         }
     }
 
-    fun syncActiveChartTradeLifecycle(allowReconcileCall: Boolean = true) {
-        if (_isChartTradeSyncing.value) return
-        val active = _chartTradeLifecycleState.value.activeTrade ?: return
+    private fun enrichActiveChartTradeFromAnalysis(analysis: ChartAnalysis) {
+        val cleanSym = analysis.symbol.trim().uppercase()
+        val existing = _chartTradeLifecycleState.value.tradeForSymbol(cleanSym) ?: return
+        if (!existing.isLiveOpen) return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            _isChartTradeSyncing.value = true
+            val monitoredPos = com.example.profitmanagement.ChartTradeLifecycleCoordinator.matchMonitoredPosition(
+                symbol = existing.symbol,
+                side = existing.side,
+                activePositions = _profitGuidanceSnapshot.value.activePositions,
+                closedPositions = _profitGuidanceSnapshot.value.closedPositions,
+                positionKey = existing.positionKey
+            )
+            val enriched = com.example.profitmanagement.ChartTradeLifecycleCoordinator.enrichWithContinuousChartAnalysis(
+                record = existing,
+                analysis = analysis,
+                monitored = monitoredPos
+            )
+            if (enriched != existing) {
+                val nowMs = System.currentTimeMillis()
+                _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
+                    it.withTradeForSymbol(enriched, nowMs)
+                }
+            }
+        }
+    }
+
+    fun syncActiveChartTradeLifecycle(
+        symbol: String = _config.value.selectedSymbol,
+        allowReconcileCall: Boolean = true
+    ) {
+        val targetSym = symbol.trim().uppercase()
+        if (targetSym.isBlank()) return
+        val active = _chartTradeLifecycleState.value.tradeForSymbol(targetSym) ?: return
+        if (!syncingChartSymbols.add(targetSym)) return
+        updateChartTradeSyncingUiState()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val nowMs = System.currentTimeMillis()
                 val cfg = prefsStore.getConfigSnapshot()
@@ -2296,7 +2343,7 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
-                    it.copy(activeTrade = updated, lastUpdatedMs = nowMs)
+                    it.withTradeForSymbol(updated, nowMs)
                 }
                 if (updated.isLiveOpen && cfg.selectedSymbol.equals(updated.symbol, ignoreCase = true)) {
                     ensureBackgroundMonitorSynced(_profitGuidanceSnapshot.value.activePositions)
@@ -2311,19 +2358,22 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     nowMs = nowMs
                 )
                 _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
-                    it.copy(activeTrade = errRec, lastUpdatedMs = nowMs)
+                    it.withTradeForSymbol(errRec, nowMs)
                 }
             } finally {
-                _isChartTradeSyncing.value = false
+                syncingChartSymbols.remove(targetSym)
+                updateChartTradeSyncingUiState()
             }
         }
     }
 
-    fun requestExitChartTrade() {
-        if (_isChartTradeSyncing.value) return
-        val active = _chartTradeLifecycleState.value.activeTrade ?: return
+    fun requestExitChartTrade(symbol: String = _config.value.selectedSymbol) {
+        val targetSym = symbol.trim().uppercase()
+        if (targetSym.isBlank()) return
+        val active = _chartTradeLifecycleState.value.tradeForSymbol(targetSym) ?: return
+        if (!syncingChartSymbols.add(targetSym)) return
+        updateChartTradeSyncingUiState()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            _isChartTradeSyncing.value = true
             try {
                 val nowMs = System.currentTimeMillis()
                 if (authState.value.isSignedIn) {
@@ -2351,9 +2401,9 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     latestExchangePos = latestSnapshot,
                     nowMs = nowMs
                 )
-                val currentSnap = chartTradeLifecycleStore.getSnapshot().copy(activeTrade = checked, lastUpdatedMs = nowMs)
+                val currentSnap = chartTradeLifecycleStore.getSnapshot().withTradeForSymbol(checked, nowMs)
                 val finalSnap = if (checked.state == com.example.model.ChartTradeLifecycleState.EXCHANGE_POSITION_CLOSED) {
-                    com.example.model.ChartTradeLifecycleMachine.finalizeAndArchive(currentSnap, nowMs)
+                    com.example.model.ChartTradeLifecycleMachine.finalizeAndArchiveForSymbol(currentSnap, targetSym, nowMs)
                         .getOrDefault(currentSnap)
                 } else {
                     currentSnap
@@ -2361,13 +2411,15 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                 chartTradeLifecycleStore.saveSnapshot(finalSnap)
                 _chartTradeLifecycleState.value = finalSnap
             } finally {
-                _isChartTradeSyncing.value = false
+                syncingChartSymbols.remove(targetSym)
+                updateChartTradeSyncingUiState()
             }
         }
     }
 
-    fun keepMonitoringActiveChartTrade() {
-        val active = _chartTradeLifecycleState.value.activeTrade ?: return
+    fun keepMonitoringActiveChartTrade(symbol: String = _config.value.selectedSymbol) {
+        val targetSym = symbol.trim().uppercase()
+        val active = _chartTradeLifecycleState.value.tradeForSymbol(targetSym) ?: return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val nowMs = System.currentTimeMillis()
             val targetState = if (active.hasAnyTpFill) {
@@ -2377,16 +2429,17 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             }
             val updated = active.copy(state = targetState, residualPositionWarning = null, lastSyncedAtMs = nowMs)
             _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
-                it.copy(activeTrade = updated, lastUpdatedMs = nowMs)
+                it.withTradeForSymbol(updated, nowMs)
             }
         }
     }
 
-    fun closeResidualChartTradeAuthorized() {
-        val active = _chartTradeLifecycleState.value.activeTrade ?: return
+    fun closeResidualChartTradeAuthorized(symbol: String = _config.value.selectedSymbol) {
+        val targetSym = symbol.trim().uppercase()
+        val active = _chartTradeLifecycleState.value.tradeForSymbol(targetSym) ?: return
         val key = active.positionKey
         if (key.isNullOrBlank()) {
-            requestExitChartTrade()
+            requestExitChartTrade(targetSym)
             return
         }
         val monitoredMatch = _profitGuidanceSnapshot.value.activePositions.firstOrNull { it.positionKey == key }
@@ -2397,17 +2450,18 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
             )
         } else {
             // Re-check cloud position & guide user transparently instead of sending blind orders
-            requestExitChartTrade()
+            requestExitChartTrade(targetSym)
             _profitGuidanceError.value = "Close the remaining ${active.remainingQuantity} ${active.symbol} on ${active.exchange} (or authorize Full Exit in Auto Management), then tap Re-Check Exchange."
         }
     }
 
-    fun dismissUnverifiedChartTradeError() {
-        val active = _chartTradeLifecycleState.value.activeTrade ?: return
+    fun dismissUnverifiedChartTradeError(symbol: String = _config.value.selectedSymbol) {
+        val targetSym = symbol.trim().uppercase()
+        val active = _chartTradeLifecycleState.value.tradeForSymbol(targetSym) ?: return
         if (!com.example.model.ChartTradeLifecycleMachine.isResetAllowed(active)) return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
-                it.copy(activeTrade = null, lastUpdatedMs = System.currentTimeMillis())
+                it.withoutSymbol(targetSym, System.currentTimeMillis())
             }
         }
     }

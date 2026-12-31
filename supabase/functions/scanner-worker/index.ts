@@ -13,6 +13,7 @@ import {
     ATLAS_ENGINE_ID,
     ATLAS_ENGINE_VERSION,
     buildSharedOrionBundleFromBinanceCandles,
+    buildTritonElliottUpserts,
     checkOrionProductionPublishEligibility,
     checkTritonMtfPublishEligibility,
     checkTritonProductionPublishEligibility,
@@ -715,6 +716,7 @@ Deno.serve(async (req) => {
         let orionDataPendingCount = 0;
         let orionErrorCount = 0;
         const tritonSignalRows: Array<Record<string, unknown>> = [];
+        const tritonEligibleAnalyses: Array<{ symbol: string; analysis: any }> = [];
         let tritonEvaluatedCount = 0;
         let tritonConfirmedCount = 0;
         let tritonRejectedCount = 0;
@@ -833,19 +835,13 @@ Deno.serve(async (req) => {
                             candles15m,
                             htfSources,
                             fundingRate: fundingMap.get(sym) ?? null,
-                            nowMs
+                            nowMs,
+                            btcContext
                         });
                         const tritonEligibility = checkTritonMtfPublishEligibility(tritonMtf);
                         if (tritonEligibility.eligible) {
                             tritonConfirmedCount++;
-                            tritonSignalRows.push(
-                                mapTritonMtfResultToTradingSignalRow({
-                                    analysis: tritonMtf,
-                                    selectionRevision: tritonJobRevision,
-                                    nowIso,
-                                    exchange: "BINANCE"
-                                })
-                            );
+                            tritonEligibleAnalyses.push({ symbol: sym, analysis: tritonMtf });
                         } else if (!tritonMtf.allGatesPassed || tritonMtf.decision !== "NO_TRADE") {
                             tritonRejectedCount++;
                         }
@@ -932,6 +928,96 @@ Deno.serve(async (req) => {
                 analysis_payload_json: review.summary,
                 updated_at: nowIso
             });
+        }
+
+        // 5b. TRITON Dec. 13 Institutional Gemini AI review & Elliott Wave persistence (reusing shared review cache/budget)
+        if (runTriton && tritonEligibleAnalyses.length > 0) {
+            const tritonWaveSymbolsQueued = new Set<string>();
+            for (const item of tritonEligibleAnalyses) {
+                const { symbol: sym, analysis: tritonMtf } = item;
+                let review = aiReviewsBySymbol.get(sym) ?? null;
+                if (!review) {
+                    const remainingBatchMs = AI_CALL_CUTOFF_MS - (Date.now() - batchStartedMs);
+                    const remainingWorkerMs = WORKER_SOFT_BUDGET_MS - (Date.now() - startedMs);
+                    const effectiveBatchCallsUsed = Math.min(remainingBatchMs, remainingWorkerMs) < 3500
+                        ? geminiConfig.maxCallsPerBatch
+                        : geminiCallsUsed;
+                    review = await analyzeCandidateWithInstitutionalGemini({
+                        analysis: tritonMtf,
+                        scanCycleId: cycleId ?? "unknown_cycle",
+                        batchCallsUsedSoFar: effectiveBatchCallsUsed,
+                        nowMs,
+                        btcContext,
+                        cacheRepo: aiCacheRepo,
+                        budgetRepo: aiBudgetRepo
+                    });
+                    if (review.consumedLiveBudgetCall) geminiCallsUsed++;
+                    if (review.cacheHit) aiCacheHits++;
+                    aiReviewsBySymbol.set(sym, review);
+                    aiReviewUpserts.push({
+                        symbol: sym,
+                        scan_cycle_id: cycleId ?? "unknown_cycle",
+                        candle_confirmation_time_ms: tritonMtf.candleConfirmationTime,
+                        quantitative_decision: tritonMtf.decision,
+                        quantitative_score: tritonMtf.confluenceScore,
+                        quantitative_status: review.quantitativeStatus,
+                        gemini_decision: review.aiResult?.final_decision ?? "NONE",
+                        final_decision: review.decisionValidation.finalDecision,
+                        ai_display_status: review.decisionValidation.aiDisplayStatus,
+                        market_bias: review.summary.market_bias,
+                        trend_maturity: review.summary.trend_maturity,
+                        mtf_assessment_json: review.aiResult?.mtf_assessment ?? {},
+                        reversal_risk: review.summary.reversal_risk,
+                        entry_timing: review.summary.entry_timing,
+                        primary_scenario_json: review.aiResult?.primary_scenario ?? {},
+                        alternative_scenario_json: review.aiResult?.alternative_scenario ?? {},
+                        counter_argument_json: review.aiResult?.counter_argument ?? {},
+                        reason_codes: review.summary.reason_codes,
+                        explanation: review.summary.reasoning ?? "",
+                        model_name: review.modelUsed,
+                        prompt_version: review.summary.prompt_version,
+                        feature_hash: review.featureHash,
+                        prompt_tokens: review.promptTokens,
+                        output_tokens: review.outputTokens,
+                        cache_hit: review.cacheHit,
+                        ai_execution_status: review.aiExecutionStatus,
+                        analysis_payload_json: review.summary,
+                        updated_at: nowIso
+                    });
+                }
+
+                const aiRanCleanly = review.aiExecutionStatus === "GEMINI_COMPLETED" || review.aiExecutionStatus === "CACHE_HIT";
+                if (aiRanCleanly && review.decisionValidation.finalDecision !== "TRADE") {
+                    aiVetoedCount++;
+                    tritonRejectedCount++;
+                    continue;
+                }
+
+                const elliottAiInsight = deriveElliottInsightFromInstitutional(tritonMtf, review, nowMs);
+                tritonSignalRows.push(
+                    mapTritonMtfResultToTradingSignalRow({
+                        analysis: tritonMtf,
+                        selectionRevision: tritonJobRevision,
+                        nowIso,
+                        exchange: "BINANCE",
+                        aiDisplayStatus: review.decisionValidation.aiDisplayStatus ?? "AI NOT REVIEWED",
+                        aiFinalDecision: review.decisionValidation.finalDecision ?? "TRADE",
+                        elliottAiInsight: elliottAiInsight as unknown as Record<string, unknown> | null,
+                        btcContext
+                    })
+                );
+
+                if (!tritonWaveSymbolsQueued.has(sym)) {
+                    const tritonWaves = buildTritonElliottUpserts(tritonMtf, nowIso);
+                    if (tritonWaves.waveRow) {
+                        waveUpserts.push(tritonWaves.waveRow);
+                        tritonWaveSymbolsQueued.add(sym);
+                    }
+                    if (tritonWaves.waveEvents.length > 0) {
+                        waveEventUpserts.push(...tritonWaves.waveEvents);
+                    }
+                }
+            }
         }
 
         // 6. Prepare DB updates & persist confirmed signals gated by InstitutionalDecisionValidator
@@ -1365,8 +1451,19 @@ Deno.serve(async (req) => {
                             .upsert(row, { onConflict: "dedupe_key", ignoreDuplicates: true })
                             .select("signal_id");
                         if (tritonPubErr) {
-                            const entry = logger.warn("triton_publish", "TRITON_SIGNAL_UPSERT_WARN", tritonPubErr.message);
-                            await persistExecutionLog(supabase, { cycleId, level: "WARN", entry });
+                            tritonErrorCount++;
+                            lastError = `TRITON signal upsert failed (${String(row.symbol ?? "unknown")}): ${tritonPubErr.message}`;
+                            const entry = logger.error("triton_publish", "TRITON_SIGNAL_UPSERT_FAILED", lastError, {
+                                httpStatus: 500,
+                                details: {
+                                    cycleId,
+                                    batchId: claimedBatchId,
+                                    symbol: row.symbol ?? null,
+                                    engine_id: row.engine_id ?? "TRITON",
+                                    pgCode: (tritonPubErr as any)?.code ?? null
+                                }
+                            });
+                            await persistExecutionLog(supabase, { cycleId, level: "ERROR", entry });
                         } else if (Array.isArray(tritonInserted)) {
                             for (const r of tritonInserted) {
                                 if (r?.signal_id) {
@@ -1424,9 +1521,12 @@ Deno.serve(async (req) => {
         }
 
         if (waveUpserts.length > 0) {
+            const dedupedWaveUpserts = Array.from(
+                new Map(waveUpserts.map((r) => [`${r.symbol}|${r.timeframe_code}|${r.closed_candle_time_ms}`, r])).values()
+            );
             const { error: waveErr } = await supabase
                 .from("elliott_wave_analyses")
-                .upsert(waveUpserts, { onConflict: "symbol,timeframe_code,closed_candle_time_ms" });
+                .upsert(dedupedWaveUpserts, { onConflict: "symbol,timeframe_code,closed_candle_time_ms" });
             if (waveErr) {
                 logger.warn("upsert_elliott_wave", "ELLIOTT_UPSERT_WARN", waveErr.message, {
                     retryCount: batchRetryCount,
@@ -1436,9 +1536,12 @@ Deno.serve(async (req) => {
         }
 
         if (waveEventUpserts.length > 0) {
+            const dedupedWaveEventUpserts = Array.from(
+                new Map(waveEventUpserts.map((r) => [`${r.symbol}|${r.timeframe_code}|${r.event_type}|${r.closed_candle_time_ms}`, r])).values()
+            );
             const { error: waveEvtErr } = await supabase
                 .from("elliott_wave_events")
-                .upsert(waveEventUpserts, { onConflict: "symbol,timeframe_code,event_type,closed_candle_time_ms", ignoreDuplicates: true });
+                .upsert(dedupedWaveEventUpserts, { onConflict: "symbol,timeframe_code,event_type,closed_candle_time_ms", ignoreDuplicates: true });
             if (waveEvtErr) {
                 logger.warn("upsert_elliott_events", "ELLIOTT_EVENT_UPSERT_WARN", waveEvtErr.message, {
                     retryCount: batchRetryCount,
@@ -1448,9 +1551,12 @@ Deno.serve(async (req) => {
         }
 
         if (aiReviewUpserts.length > 0) {
+            const dedupedAiReviewUpserts = Array.from(
+                new Map(aiReviewUpserts.map((r) => [`${r.symbol}|${r.candle_confirmation_time_ms}|${r.prompt_version}`, r])).values()
+            );
             const { error: aiRevErr } = await supabase
                 .from("institutional_ai_reviews")
-                .upsert(aiReviewUpserts, { onConflict: "symbol,candle_confirmation_time_ms,prompt_version" });
+                .upsert(dedupedAiReviewUpserts, { onConflict: "symbol,candle_confirmation_time_ms,prompt_version" });
             if (aiRevErr) {
                 logger.warn("upsert_ai_reviews", "AI_REVIEW_UPSERT_WARN", aiRevErr.message, {
                     retryCount: batchRetryCount,

@@ -258,7 +258,11 @@ data class CloudTradingSignalDto(
     fun toTriggeredAlertEvent(isMissedSync: Boolean = false): TriggeredAlertEvent {
         val mappedDir = resolvedDirection()
         val dirShort = if (mappedDir == SignalDirection.LONG || mappedDir == SignalDirection.STRONG_LONG) "LONG" else "SHORT"
-        val resolvedEngineId = if (engineId.equals("ORION", ignoreCase = true)) "ORION" else "ATLAS"
+        val resolvedEngineId = when (engineId?.trim()?.uppercase()) {
+            "ORION" -> "ORION"
+            "TRITON" -> "TRITON"
+            else -> "ATLAS"
+        }
         val prefix = if (isMissedSync) "[MISSED SYNC] " else ""
         return TriggeredAlertEvent(
             id = "cloud_$signalId",
@@ -289,8 +293,16 @@ data class CloudTradingSignalDto(
             eventVersion = 1,
             exchange = "Bybit",
             engineId = resolvedEngineId,
-            engineVersion = engineVersion ?: if (resolvedEngineId == "ORION") "orion-1.0.0" else "v4-adaptive-persistence",
-            configurationVersion = configurationVersion ?: if (resolvedEngineId == "ORION") "orion-cfg-1.0.0" else "atlas-cfg-1.0.0",
+            engineVersion = engineVersion ?: when (resolvedEngineId) {
+                "ORION" -> "orion-1.0.0"
+                "TRITON" -> "triton-dec13-verified-1.0.0"
+                else -> "v4-adaptive-persistence"
+            },
+            configurationVersion = configurationVersion ?: when (resolvedEngineId) {
+                "ORION" -> "orion-cfg-1.0.0"
+                "TRITON" -> "triton-cfg-1.0.0"
+                else -> "atlas-cfg-1.0.0"
+            },
             selectionRevision = selectionRevision ?: 1L
         )
     }

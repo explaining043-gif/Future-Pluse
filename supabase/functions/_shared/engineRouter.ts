@@ -138,6 +138,19 @@ export function normalizeEngineId(raw: unknown): EngineId {
     return "ATLAS";
 }
 
+export function resolveCycleEngineVersionLabel(
+    activeEngines: EngineId[],
+    engineJobs: EngineJobDescriptor[]
+): string {
+    if (activeEngines.length > 1) {
+        return `multi-${activeEngines.map((e) => e.toLowerCase()).join("-")}`;
+    }
+    const onlyEngine = activeEngines[0];
+    return engineJobs.find((j) => j.engine_id === onlyEngine)?.engine_version
+        ?? engineJobs[0]?.engine_version
+        ?? "v2-parity";
+}
+
 export function defaultVersionForEngine(engineId: EngineId): {
     engineVersion: string;
     configVersion: string;
@@ -946,32 +959,122 @@ export function runTritonDec13MtfEvaluation(params: {
     fundingRate: number | null;
     nowMs: number;
     feedSource?: "BINANCE_FUTURES" | "BINANCE_VISION_MIRROR";
+    openInterest?: number | null;
+    previousReversalState?: any | null;
+    optionalCandles5m?: Candle[] | null;
+    btcContext?: { trendBias: string; regime: string; rsi14: number } | null;
 }): TritonDec13CloudResult {
-    return evaluateDec13CloudSymbolWithCache(
+    const result = evaluateDec13CloudSymbolWithCache(
         params.symbol,
         params.candles15m,
         params.htfSources as Partial<Record<"1h" | "4h" | "1d", TritonHtfSource>>,
         params.fundingRate,
         params.nowMs,
         false,
-        null,
-        params.feedSource ?? "BINANCE_FUTURES"
+        params.openInterest ?? null,
+        params.feedSource ?? "BINANCE_FUTURES",
+        params.previousReversalState ?? null,
+        params.optionalCandles5m ?? null
     );
+    if (params.btcContext && result.institutionalContext) {
+        (result.institutionalContext as any).btcContext = params.btcContext;
+    }
+    return result;
+}
+
+/**
+ * Builds Dec. 13 `elliott_wave_analyses` and `elliott_wave_events` upsert payloads for a TRITON
+ * 4-TF analysis so Cloud TRITON persists full Elliott Wave telemetry alongside ATLAS.
+ */
+export function buildTritonElliottUpserts(
+    analysis: TritonDec13CloudResult,
+    nowIso: string
+): { waveRow: Record<string, unknown> | null; waveEvents: Array<Record<string, unknown>> } {
+    const primaryWave = analysis.elliottWave?.primaryCount ?? null;
+    if (!analysis.elliottWave || !primaryWave) {
+        return { waveRow: null, waveEvents: [] };
+    }
+    const revState = analysis.elliottWave.reversalSignal.state;
+    if (analysis.decision === "NO_TRADE" && revState !== "CONFIRMED") {
+        return { waveRow: null, waveEvents: [] };
+    }
+    const waveRow: Record<string, unknown> = {
+        symbol: analysis.symbol,
+        timeframe_code: analysis.timeframe,
+        direction: primaryWave.direction,
+        pattern_type: primaryWave.patternType,
+        current_wave: primaryWave.currentWaveLabel,
+        degree: primaryWave.degree,
+        validity_state: analysis.elliottWave.validityState,
+        wave_score: primaryWave.waveScore,
+        invalidation_level: primaryWave.invalidationLevel,
+        mtf_alignment: analysis.elliottWave.mtfAlignment.nestingSummary,
+        reversal_state: revState,
+        primary_count_json: {
+            id: primaryWave.id,
+            summary: primaryWave.summary,
+            fib_extensions: primaryWave.fibExtensions.slice(0, 4),
+            rule_checks: primaryWave.ruleChecks
+        },
+        alternatives_json: analysis.elliottWave.alternativeCounts.slice(0, 2).map((alt) => ({
+            id: alt.id,
+            pattern: alt.patternType,
+            direction: alt.direction,
+            current_wave: alt.currentWaveLabel,
+            wave_score: alt.waveScore,
+            invalidation_level: alt.invalidationLevel
+        })),
+        signal_impact_json: analysis.elliottWave.signalImpact,
+        closed_candle_time_ms: Math.round(analysis.candleConfirmationTime),
+        updated_at: nowIso
+    };
+    const waveEvents: Array<Record<string, unknown>> = [];
+    if (revState === "CONFIRMED" || revState === "POTENTIAL") {
+        waveEvents.push({
+            symbol: analysis.symbol,
+            timeframe_code: analysis.timeframe,
+            event_type: revState === "CONFIRMED" ? "REVERSAL_CONFIRMED" : "REVERSAL_POTENTIAL",
+            new_count_id: primaryWave.id,
+            wave_label: primaryWave.currentWaveLabel,
+            trigger_price: analysis.elliottWave.reversalSignal.confirmationTriggerPrice ?? analysis.entryPrice,
+            reason: analysis.elliottWave.reversalSignal.reason,
+            closed_candle_time_ms: Math.round(analysis.candleConfirmationTime)
+        });
+    }
+    if (primaryWave.isAutoInvalidated || analysis.elliottWave.validityState === "INVALID") {
+        waveEvents.push({
+            symbol: analysis.symbol,
+            timeframe_code: analysis.timeframe,
+            event_type: "INVALIDATED",
+            previous_count_id: primaryWave.id,
+            wave_label: primaryWave.currentWaveLabel,
+            trigger_price: primaryWave.invalidationLevel,
+            reason: primaryWave.invalidationReason,
+            closed_candle_time_ms: Math.round(analysis.candleConfirmationTime)
+        });
+    }
+    return { waveRow, waveEvents };
 }
 
 /**
  * Maps a confirmed Dec. 13 TRITON 4-TF cloud analysis into a strictly isolated `trading_signals` row
- * preserving exact Dec. 13 1-hour expiry (`4 * 15 * 60 * 1000`) and TRITON engine identity.
+ * preserving exact Dec. 13 1-hour expiry (`4 * 15 * 60 * 1000`), Elliott summaries, AI review status,
+ * BTC macro context, and TRITON engine identity.
  */
 export function mapTritonMtfResultToTradingSignalRow(params: {
     analysis: TritonDec13CloudResult;
     selectionRevision: number;
     nowIso: string;
     exchange?: TritonExchange;
+    aiDisplayStatus?: string | null;
+    aiFinalDecision?: string | null;
+    elliottAiInsight?: Record<string, unknown> | null;
+    btcContext?: { trendBias: string; regime: string; rsi14: number } | null;
 }): Record<string, unknown> {
     const { analysis, selectionRevision, nowIso } = params;
     const exchange: TritonExchange = params.exchange ?? "BINANCE";
     const dedupeKey = `TRITON_MTF_${exchange}_${analysis.symbol}_${analysis.timeframe}_${analysis.decision}_${analysis.candleConfirmationTime}`;
+    const effectiveBtcContext = params.btcContext ?? (analysis.institutionalContext as any)?.btcContext ?? null;
     return {
         symbol: analysis.symbol,
         direction: analysis.decision,
@@ -985,7 +1088,7 @@ export function mapTritonMtfResultToTradingSignalRow(params: {
         tp3: analysis.tp3,
         net_rr_tp1: analysis.netRrTp1,
         net_rr_tp2: analysis.netRrTp2,
-        confidence_score: analysis.confluenceScore,
+        confidence_score: Math.max(0, Math.min(100, Math.round(analysis.confluenceScore))),
         signal_quality: analysis.signalQuality,
         regime: analysis.regime,
         engine_id: TRITON_ENGINE_ID,
@@ -1002,19 +1105,23 @@ export function mapTritonMtfResultToTradingSignalRow(params: {
             triton: {
                 exchange,
                 mode: "DEC13_4TF_MTF",
-                sourceArchiveStatus: TRITON_ARCHIVE_STATUS
+                sourceArchiveStatus: TRITON_ARCHIVE_STATUS,
+                btcContext: effectiveBtcContext
             }
         },
-        ai_decision_status: "AI NOT REVIEWED",
-        ai_final_decision: "TRADE",
-        candle_confirmation_time_ms: analysis.candleConfirmationTime,
-        expires_at_ms: analysis.candleConfirmationTime + TRITON_SIGNAL_EXPIRY_MS,
+        elliott_wave_summary: analysis.elliottWaveSummary ?? null,
+        elliott_ai_insight: params.elliottAiInsight ?? null,
+        ai_decision_status: params.aiDisplayStatus ?? "AI NOT REVIEWED",
+        ai_final_decision: params.aiFinalDecision ?? "TRADE",
+        candle_confirmation_time_ms: Math.round(analysis.candleConfirmationTime),
+        expires_at_ms: Math.round(analysis.candleConfirmationTime + TRITON_SIGNAL_EXPIRY_MS),
         lifecycle_status: "ACTIVE",
-        setup_fingerprint: `TRITON_MTF:${exchange}:${analysis.symbol}:${analysis.timeframe}:${analysis.candleConfirmationTime}`,
+        setup_fingerprint: `TRITON_MTF:${exchange}:${analysis.symbol}:${analysis.timeframe}:${Math.round(analysis.candleConfirmationTime)}`,
         last_monitored_at: nowIso,
         monitoring_status: "MONITORING_HEALTHY",
         dedupe_key: dedupeKey
     };
 }
+
 
 

@@ -638,11 +638,16 @@ fun FuturesPulseApp(
                             chartTradeLifecycleState = chartTradeLifecycleState,
                             isChartTradeSyncing = isChartTradeSyncing,
                             onEnterTradeFromSignal = { draft -> viewModel.enterTradeFromChartSignal(draft) },
-                            onRefreshActiveChartTrade = { viewModel.syncActiveChartTradeLifecycle(allowReconcileCall = true) },
-                            onRequestExitChartTrade = { viewModel.requestExitChartTrade() },
-                            onCloseResidualChartTrade = { viewModel.closeResidualChartTradeAuthorized() },
-                            onKeepMonitoringChartTrade = { viewModel.keepMonitoringActiveChartTrade() },
-                            onDismissChartTradeSyncError = { viewModel.dismissUnverifiedChartTradeError() },
+                            onRefreshActiveChartTrade = {
+                                viewModel.syncActiveChartTradeLifecycle(
+                                    symbol = config.selectedSymbol,
+                                    allowReconcileCall = true
+                                )
+                            },
+                            onRequestExitChartTrade = { viewModel.requestExitChartTrade(config.selectedSymbol) },
+                            onCloseResidualChartTrade = { viewModel.closeResidualChartTradeAuthorized(config.selectedSymbol) },
+                            onKeepMonitoringChartTrade = { viewModel.keepMonitoringActiveChartTrade(config.selectedSymbol) },
+                            onDismissChartTradeSyncError = { viewModel.dismissUnverifiedChartTradeError(config.selectedSymbol) },
                             onToggleElliottWave = {
                                 viewModel.updateBotSettings { cfg ->
                                     cfg.copy(showElliottWave = !cfg.showElliottWave)

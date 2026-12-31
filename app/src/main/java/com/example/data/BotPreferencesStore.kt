@@ -514,17 +514,21 @@ class BotPreferencesStore(private val context: Context) {
     suspend fun saveCloudSyncCursor(cursor: CloudSyncCursor) = saveCloudSyncCursorForEngine("ATLAS", cursor)
 
     suspend fun getCloudSyncCursorForEngine(engineId: String): CloudSyncCursor? {
-        val norm = if (engineId.equals("ORION", ignoreCase = true)) "ORION" else "ATLAS"
-        val prefs = context.botDataStore.data.first()
-        val createdKey = if (norm == "ORION") {
-            androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_created_at_orion")
-        } else {
-            Keys.CLOUD_SYNC_LAST_CREATED_AT
+        val norm = when (engineId.trim().uppercase()) {
+            "ORION" -> "ORION"
+            "TRITON" -> "TRITON"
+            else -> "ATLAS"
         }
-        val signalKey = if (norm == "ORION") {
-            androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_signal_id_orion")
-        } else {
-            Keys.CLOUD_SYNC_LAST_SIGNAL_ID
+        val prefs = context.botDataStore.data.first()
+        val createdKey = when (norm) {
+            "ORION" -> androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_created_at_orion")
+            "TRITON" -> androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_created_at_triton")
+            else -> Keys.CLOUD_SYNC_LAST_CREATED_AT
+        }
+        val signalKey = when (norm) {
+            "ORION" -> androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_signal_id_orion")
+            "TRITON" -> androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_signal_id_triton")
+            else -> Keys.CLOUD_SYNC_LAST_SIGNAL_ID
         }
         val createdAt = prefs[createdKey]?.takeIf { it.isNotBlank() } ?: return null
         val signalId = prefs[signalKey]?.takeIf { it.isNotBlank() } ?: return null
@@ -532,16 +536,20 @@ class BotPreferencesStore(private val context: Context) {
     }
 
     suspend fun saveCloudSyncCursorForEngine(engineId: String, cursor: CloudSyncCursor) {
-        val norm = if (engineId.equals("ORION", ignoreCase = true)) "ORION" else "ATLAS"
-        val createdKey = if (norm == "ORION") {
-            androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_created_at_orion")
-        } else {
-            Keys.CLOUD_SYNC_LAST_CREATED_AT
+        val norm = when (engineId.trim().uppercase()) {
+            "ORION" -> "ORION"
+            "TRITON" -> "TRITON"
+            else -> "ATLAS"
         }
-        val signalKey = if (norm == "ORION") {
-            androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_signal_id_orion")
-        } else {
-            Keys.CLOUD_SYNC_LAST_SIGNAL_ID
+        val createdKey = when (norm) {
+            "ORION" -> androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_created_at_orion")
+            "TRITON" -> androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_created_at_triton")
+            else -> Keys.CLOUD_SYNC_LAST_CREATED_AT
+        }
+        val signalKey = when (norm) {
+            "ORION" -> androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_signal_id_orion")
+            "TRITON" -> androidx.datastore.preferences.core.stringPreferencesKey("cloud_sync_last_signal_id_triton")
+            else -> Keys.CLOUD_SYNC_LAST_SIGNAL_ID
         }
         context.botDataStore.edit { prefs ->
             prefs[createdKey] = cursor.lastCreatedAt

@@ -130,7 +130,10 @@ data class TritonDecision(
     val candleCloseTimeMs: Long,
     val createdAtMs: Long,
     val droppedUnclosedCandle: Boolean,
-    val sourceArchiveStatus: String = TritonConfiguration.ARCHIVE_STATUS_PENDING
+    val sourceArchiveStatus: String = TritonConfiguration.ARCHIVE_STATUS_PENDING,
+    val calibratedWinProbabilityPct: Int? = null,
+    val calibrationSampleCount: Int = 0,
+    val calibrationStatus: String? = null
 )
 
 data class TritonRiskRejectionRecord(

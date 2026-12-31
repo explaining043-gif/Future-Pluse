@@ -236,6 +236,7 @@ class CloudScannerRepository(
         var lastError: String? = null
 
         var usedCursorRpc = false
+        var cursorReturnedMismatchedEngine = false
         if (!isCursorRpcUnavailable) {
             for (pageIdx in 0 until 25) {
                 val pageRes = runCatching {
@@ -263,8 +264,15 @@ class CloudScannerRepository(
                 val page = pageRes.getOrThrow()
                 if (page.isEmpty()) break
 
-                fetchedAllNew.addAll(page)
-                val tail = page.last()
+                val matchingPage = page.filterForEngine(targetEngine)
+                if (matchingPage.isEmpty()) {
+                    // Older deployed RPCs ignored TRITON and returned ATLAS rows; never advance cursor past foreign rows
+                    cursorReturnedMismatchedEngine = true
+                    break
+                }
+
+                fetchedAllNew.addAll(matchingPage)
+                val tail = matchingPage.last()
                 cursorCreatedAt = tail.createdAt
                 cursorSignalId = tail.signalId
                 prefsStore.saveCloudSyncCursorForEngine(targetEngine, CloudSyncCursor(tail.createdAt, tail.signalId))
@@ -273,11 +281,17 @@ class CloudScannerRepository(
             }
         }
 
-        // Fallback if RPC wasn't migrated yet, failed, or ORION cache/sync is empty behind an older cursor
-        val orionCacheEmpty = targetEngine == "ORION" &&
-            cachedBefore.filterForEngine("ORION").isEmpty() &&
+        // Fallback if RPC wasn't migrated yet, returned wrong engine rows, failed, or ORION/TRITON cache/sync is empty behind an older cursor
+        val nonAtlasCacheEmpty = (targetEngine == "ORION" || targetEngine == "TRITON") &&
+            cachedBefore.filterForEngine(targetEngine).isEmpty() &&
             fetchedAllNew.isEmpty()
-        if (isCursorRpcUnavailable || lastError?.contains("HTTP 404") == true || (!usedCursorRpc && fetchedAllNew.isEmpty()) || orionCacheEmpty) {
+        if (
+            isCursorRpcUnavailable ||
+            cursorReturnedMismatchedEngine ||
+            lastError?.contains("HTTP 404") == true ||
+            (!usedCursorRpc && fetchedAllNew.isEmpty()) ||
+            nonAtlasCacheEmpty
+        ) {
             val fallbackRes = runCatching {
                 api.getTradingSignals(
                     apiKey = anonKey,

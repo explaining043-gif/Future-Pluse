@@ -149,9 +149,75 @@ data class ArchivedChartTradeRecord(
 
 data class ChartTradeLifecycleSnapshot(
     val activeTrade: ChartLiveTradeRecord? = null,
+    val activeTradesBySymbol: Map<String, ChartLiveTradeRecord> = emptyMap(),
     val archivedTrades: List<ArchivedChartTradeRecord> = emptyList(),
     val lastUpdatedMs: Long = 0L
-)
+) {
+    fun tradeForSymbol(symbol: String): ChartLiveTradeRecord? {
+        val clean = symbol.trim().uppercase()
+        if (clean.isBlank()) return null
+        return activeTradesBySymbol[clean]
+            ?: activeTrade?.takeIf { it.symbol.equals(clean, ignoreCase = true) }
+    }
+
+    fun allActiveTrades(): List<ChartLiveTradeRecord> {
+        val merged = linkedMapOf<String, ChartLiveTradeRecord>()
+        activeTrade?.let { merged[it.symbol.trim().uppercase()] = it }
+        activeTradesBySymbol.forEach { (key, value) ->
+            val clean = key.trim().uppercase().ifBlank { value.symbol.trim().uppercase() }
+            merged[clean] = value
+        }
+        return merged.values.toList()
+    }
+
+    fun withTradeForSymbol(record: ChartLiveTradeRecord, nowMs: Long = System.currentTimeMillis()): ChartTradeLifecycleSnapshot {
+        val clean = record.symbol.trim().uppercase()
+        val updatedMap = LinkedHashMap<String, ChartLiveTradeRecord>()
+        activeTrade?.let {
+            val legacyKey = it.symbol.trim().uppercase()
+            if (legacyKey.isNotBlank() && legacyKey != clean) {
+                updatedMap[legacyKey] = it
+            }
+        }
+        activeTradesBySymbol.forEach { (k, v) ->
+            val kNorm = k.trim().uppercase().ifBlank { v.symbol.trim().uppercase() }
+            if (kNorm.isNotBlank()) updatedMap[kNorm] = v
+        }
+        updatedMap[clean] = record.copy(symbol = clean)
+        return copy(
+            activeTrade = record.copy(symbol = clean),
+            activeTradesBySymbol = updatedMap,
+            lastUpdatedMs = nowMs
+        )
+    }
+
+    fun withoutSymbol(symbol: String, nowMs: Long = System.currentTimeMillis()): ChartTradeLifecycleSnapshot {
+        val clean = symbol.trim().uppercase()
+        val updatedMap = LinkedHashMap<String, ChartLiveTradeRecord>()
+        activeTrade?.let {
+            val legacyKey = it.symbol.trim().uppercase()
+            if (legacyKey.isNotBlank() && legacyKey != clean) {
+                updatedMap[legacyKey] = it
+            }
+        }
+        activeTradesBySymbol.forEach { (k, v) ->
+            val kNorm = k.trim().uppercase().ifBlank { v.symbol.trim().uppercase() }
+            if (kNorm.isNotBlank() && kNorm != clean) {
+                updatedMap[kNorm] = v
+            }
+        }
+        val nextActive = if (activeTrade?.symbol?.equals(clean, ignoreCase = true) == false) {
+            activeTrade
+        } else {
+            updatedMap.values.firstOrNull()
+        }
+        return copy(
+            activeTrade = nextActive,
+            activeTradesBySymbol = updatedMap,
+            lastUpdatedMs = nowMs
+        )
+    }
+}
 
 data class ExchangeVerifiedPositionSnapshot(
     val positionKey: String,
@@ -187,6 +253,9 @@ data class ExchangeVerifiedPositionSnapshot(
     val aiExplanation: String? = null,
     val trendStrength: Double? = null,
     val reversalRisk: Double? = null,
+    val trendLifecycle: String? = null,
+    val marketRegime: String? = null,
+    val mtfSummary: String? = null,
     val syncedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -307,6 +376,14 @@ object ChartTradeLifecycleMachine {
             )
         }
 
+        val resolvedSl = if (exchangePos.exchangeSyncStatus.equals("VERIFIED", ignoreCase = true) ||
+            exchangePos.profitProtectionStatus.equals("SL MISSING", ignoreCase = true)
+        ) {
+            exchangePos.currentStopLoss
+        } else {
+            exchangePos.currentStopLoss ?: current.currentStopLoss
+        }
+
         return current.copy(
             positionKey = exchangePos.positionKey,
             state = nextState,
@@ -326,7 +403,7 @@ object ChartTradeLifecycleMachine {
             feesUsd = exchangePos.feesUsd,
             fundingUsd = exchangePos.fundingUsd,
             netPnlUsd = netPnl,
-            currentStopLoss = exchangePos.currentStopLoss ?: current.currentStopLoss,
+            currentStopLoss = resolvedSl,
             tpLegs = updatedLegs,
             exchangeSyncStatus = exchangePos.exchangeSyncStatus,
             autoManagementStatus = if (exchangePos.autoManageEnabled) "ON" else "OFF",
@@ -336,6 +413,9 @@ object ChartTradeLifecycleMachine {
             aiExplanation = exchangePos.aiExplanation ?: current.aiExplanation,
             trendStrength = exchangePos.trendStrength ?: current.trendStrength,
             reversalRisk = exchangePos.reversalRisk ?: current.reversalRisk,
+            trendLifecycle = exchangePos.trendLifecycle?.takeIf { it.isNotBlank() } ?: current.trendLifecycle,
+            marketRegime = exchangePos.marketRegime?.takeIf { it.isNotBlank() } ?: current.marketRegime,
+            mtfSummary = exchangePos.mtfSummary?.takeIf { it.isNotBlank() } ?: current.mtfSummary,
             openOrdersCount = exchangePos.openOrdersCount,
             residualPositionWarning = if (nextState == ChartTradeLifecycleState.EXIT_CONFIRMATION && exchangePos.remainingQuantity > 0.0) {
                 "Residual position still open on ${exchangePos.exchange}: ${exchangePos.remainingQuantity} ${exchangePos.symbol}."
@@ -435,7 +515,16 @@ object ChartTradeLifecycleMachine {
         snapshot: ChartTradeLifecycleSnapshot,
         nowMs: Long
     ): Result<ChartTradeLifecycleSnapshot> {
-        val current = snapshot.activeTrade ?: return Result.success(snapshot)
+        val current = snapshot.activeTrade ?: snapshot.allActiveTrades().firstOrNull() ?: return Result.success(snapshot)
+        return finalizeAndArchiveForSymbol(snapshot, current.symbol, nowMs)
+    }
+
+    fun finalizeAndArchiveForSymbol(
+        snapshot: ChartTradeLifecycleSnapshot,
+        symbol: String,
+        nowMs: Long
+    ): Result<ChartTradeLifecycleSnapshot> {
+        val current = snapshot.tradeForSymbol(symbol) ?: return Result.success(snapshot)
         if (current.remainingQuantity > 0.0 && current.state != ChartTradeLifecycleState.EXCHANGE_POSITION_CLOSED) {
             return Result.failure(
                 IllegalStateException("Cannot reset while ${current.remainingQuantity} ${current.symbol} remains open on ${current.exchange}.")
@@ -483,9 +572,9 @@ object ChartTradeLifecycleMachine {
             enteredAtMs = current.enteredAtMs,
             closedAtMs = current.closedAtMs ?: nowMs
         )
+        val cleaned = snapshot.withoutSymbol(current.symbol, nowMs)
         return Result.success(
-            ChartTradeLifecycleSnapshot(
-                activeTrade = null,
+            cleaned.copy(
                 archivedTrades = listOf(archived) + snapshot.archivedTrades.take(199),
                 lastUpdatedMs = nowMs
             )

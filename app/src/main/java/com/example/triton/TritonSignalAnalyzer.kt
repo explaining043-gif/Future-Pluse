@@ -1,7 +1,9 @@
 package com.example.triton
 
+import com.example.analysis.TechnicalAnalyzer
 import com.example.model.AnalysisFactor
 import com.example.model.BotConfig
+import com.example.model.CalibrationBucket
 import com.example.model.Candle
 import com.example.model.TickerSnapshot
 import com.example.model.Timeframe
@@ -32,7 +34,8 @@ object TritonSignalAnalyzer {
         botConfig: BotConfig,
         tritonConfig: TritonConfiguration = TritonConfiguration.DEFAULT,
         nowMillis: Long = System.currentTimeMillis(),
-        allowStaleHistorical: Boolean = false
+        allowStaleHistorical: Boolean = false,
+        calibrationBuckets: List<CalibrationBucket> = emptyList()
     ): TritonDecision {
         val (closedCandles, gate) = TritonEntryConfirmation.validateInput(
             symbol = symbol,
@@ -263,6 +266,10 @@ object TritonSignalAnalyzer {
             volumeRatio = ind.volumeRatio,
             divergence = ind.rsiDivergence
         )
+        val (calibratedProb, sampleCount, calibrationStatus) = TechnicalAnalyzer.calibrateWinProbability(
+            score = abs(clampedScore),
+            calibrationBuckets = calibrationBuckets
+        )
 
         val riskEval = TritonRiskAdapter.evaluate(
             direction = direction,
@@ -323,7 +330,10 @@ object TritonSignalAnalyzer {
             candleCloseTimeMs = candleCloseMs,
             createdAtMs = nowMillis,
             droppedUnclosedCandle = droppedUnclosed,
-            sourceArchiveStatus = tritonConfig.sourceArchiveStatus
+            sourceArchiveStatus = tritonConfig.sourceArchiveStatus,
+            calibratedWinProbabilityPct = calibratedProb,
+            calibrationSampleCount = sampleCount,
+            calibrationStatus = calibrationStatus
         )
     }
 }

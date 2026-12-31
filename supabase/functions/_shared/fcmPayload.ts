@@ -109,7 +109,8 @@ function formatSignalNotificationText(
     const dirLabel = isLong ? "LONG" : "SHORT";
     const symbol = asFcmStr(sig?.symbol, "MARKET");
     const tf = asFcmStr(sig?.entry_timeframe, "15m");
-    const engineId = asFcmStr(sig?.engine_id, "ATLAS").trim().toUpperCase() === "ORION" ? "ORION" : "ATLAS";
+    const rawEngine = asFcmStr(sig?.engine_id, "ATLAS").trim().toUpperCase();
+    const engineId = rawEngine === "ORION" ? "ORION" : rawEngine === "TRITON" ? "TRITON" : "ATLAS";
     const aiTag = aiStatus.toUpperCase() === "AI APPROVED" ? " • AI" : "";
     const normEvt = String(eventType || "SIGNAL_CONFIRMED").toUpperCase();
     const prefix =
@@ -251,7 +252,10 @@ export function buildHighPriorityDataFcmPayload(params: {
                 score_summary: asFcmStr(sig.score_summary).slice(0, 220),
                 candle_confirmation_time_ms: asFcmStr(sig.candle_confirmation_time_ms),
                 expires_at_ms: asFcmStr(sig.expires_at_ms),
-                engine_id: asFcmStr(sig?.engine_id, "ATLAS").trim().toUpperCase() === "ORION" ? "ORION" : "ATLAS",
+                engine_id: (() => {
+                    const rawEngine = asFcmStr(sig?.engine_id, "ATLAS").trim().toUpperCase();
+                    return rawEngine === "ORION" ? "ORION" : rawEngine === "TRITON" ? "TRITON" : "ATLAS";
+                })(),
                 engine_version: asFcmStr(sig?.engine_version, "v4-adaptive-persistence"),
                 configuration_version: asFcmStr(sig?.configuration_version, "atlas-cfg-1.0.0"),
                 selection_revision: asFcmStr(sig?.selection_revision, "1")

@@ -10,6 +10,7 @@ import {
 import { createFunctionLogger, persistExecutionLog, sanitizeLogMessage } from "../_shared/logger.ts";
 import {
     resolveActiveEngineGroups,
+    resolveCycleEngineVersionLabel,
     type EngineId,
     type EngineJobDescriptor
 } from "../_shared/engineRouter.ts";
@@ -292,26 +293,56 @@ Deno.serve(async (req) => {
         }
 
         // Prevent duplicate Supabase batch churn when an external runner already completed recently
+        // with all currently active engines (never skip if TRITON/ORION is active but missing from that cycle).
         if (!force && triggerSource === "pg_cron") {
             const externalGuardFloorIso = new Date(nowMs - 20 * 60 * 1000).toISOString();
-            const { data: recentExternalRows } = await supabase
-                .from("scanner_cycles")
-                .select("cycle_id,trigger_source,status,started_at")
-                .eq("status", "COMPLETED")
-                .or("trigger_source.like.deno_%,trigger_source.like.vercel_%,trigger_source.like.github_%,trigger_source.like.external_%")
-                .gte("started_at", externalGuardFloorIso)
-                .order("started_at", { ascending: false })
-                .limit(1);
+            const [recentExtRes, activeGroupCheck] = await Promise.all([
+                supabase
+                    .from("scanner_cycles")
+                    .select("cycle_id,trigger_source,status,started_at,active_engines")
+                    .eq("status", "COMPLETED")
+                    .or("trigger_source.like.deno_%,trigger_source.like.vercel_%,trigger_source.like.github_%,trigger_source.like.external_%")
+                    .gte("started_at", externalGuardFloorIso)
+                    .order("started_at", { ascending: false })
+                    .limit(1),
+                resolveActiveEngineGroups(supabase)
+            ]);
+            let recentExternalRows: any[] | null = recentExtRes.data as any[] | null;
+            if (recentExtRes.error && /column .*active_engines.* does not exist/i.test(recentExtRes.error.message)) {
+                const legacyExtRes = await supabase
+                    .from("scanner_cycles")
+                    .select("cycle_id,trigger_source,status,started_at")
+                    .eq("status", "COMPLETED")
+                    .or("trigger_source.like.deno_%,trigger_source.like.vercel_%,trigger_source.like.github_%,trigger_source.like.external_%")
+                    .gte("started_at", externalGuardFloorIso)
+                    .order("started_at", { ascending: false })
+                    .limit(1);
+                recentExternalRows = legacyExtRes.data as any[] | null;
+            }
 
-            if (Array.isArray(recentExternalRows) && recentExternalRows.length > 0) {
+            const recentCycle = Array.isArray(recentExternalRows) && recentExternalRows.length > 0
+                ? recentExternalRows[0]
+                : null;
+            const recentEngines = Array.isArray(recentCycle?.active_engines)
+                ? recentCycle.active_engines.map((e: unknown) => String(e).toUpperCase())
+                : [];
+            const coversAllActiveEngines = recentCycle !== null && activeGroupCheck.activeEngines.every((eng) =>
+                recentEngines.includes(eng)
+            );
+
+            if (recentCycle && coversAllActiveEngines) {
                 logger.info("dispatch_skipped", "Skipped pg_cron dispatch because external runner is active", {
                     httpStatus: 200,
-                    details: { recentExternalCycleId: recentExternalRows[0].cycle_id, recentTrigger: recentExternalRows[0].trigger_source }
+                    details: {
+                        recentExternalCycleId: recentCycle.cycle_id,
+                        recentTrigger: recentCycle.trigger_source,
+                        activeEngines: activeGroupCheck.activeEngines
+                    }
                 });
                 return new Response(JSON.stringify({
                     skipped: true,
                     action: "EXTERNAL_RUNNER_ACTIVE",
-                    cycleId: recentExternalRows[0].cycle_id,
+                    cycleId: recentCycle.cycle_id,
                     requestId: logger.requestId,
                     executionId: logger.executionId
                 }), { headers: logger.responseHeaders(), status: 200 });
@@ -359,11 +390,14 @@ Deno.serve(async (req) => {
         if (lockDecision.action === "RESUME_ACTIVE" && lockDecision.active_cycle_id) {
             const pendingCount = Number(lockDecision.queued_batches ?? 0) + Number(lockDecision.retry_batches ?? 0);
             const workersToWake = pendingCount > 0 ? Math.min(maxWorkers, pendingCount) : 0;
+            const resumeEngineGroups = await resolveActiveEngineGroups(supabase);
             const workerStats = await triggerWorkers({
                 supabaseUrl,
                 serviceKey: supabaseServiceKey,
                 workerCount: workersToWake,
                 cycleId: lockDecision.active_cycle_id,
+                activeEngines: resumeEngineGroups.activeEngines,
+                engineJobs: resumeEngineGroups.engineJobs,
                 logger,
                 supabase
             });
@@ -540,6 +574,11 @@ Deno.serve(async (req) => {
         const totalBatches = Math.ceil(symbols.length / BATCH_SIZE);
         const expiresAtIso = new Date(nowMs + 6 * 60 * 1000).toISOString();
 
+        const cycleEngineVersionLabel = resolveCycleEngineVersionLabel(
+            engineGroups.activeEngines,
+            engineGroups.engineJobs
+        );
+
         const baseCycleRow: Record<string, unknown> = {
             total_symbols: perps.length,
             universe_count: perps.length,
@@ -552,9 +591,7 @@ Deno.serve(async (req) => {
             heartbeat_at: nowIso,
             expires_at: expiresAtIso,
             trigger_source: triggerSource,
-            engine_version: engineGroups.activeEngines.length > 1
-                ? "dual-atlas-orion"
-                : engineGroups.engineJobs[0]?.engine_version ?? "v2-parity",
+            engine_version: cycleEngineVersionLabel,
             status: "PROCESSING"
         };
 
@@ -625,7 +662,8 @@ Deno.serve(async (req) => {
                 dispatcherId,
                 triggerSource,
                 callerRole: auth.role,
-                engineVersion: "v2-parity",
+                engineVersion: cycleEngineVersionLabel,
+                activeEngines: engineGroups.activeEngines,
                 totalSymbols: perps.length,
                 delistedMarkedInactive: delistedSymbols.length,
                 totalBatches,
@@ -698,7 +736,8 @@ Deno.serve(async (req) => {
                 error: entry.message,
                 action: "START_NEW",
                 cycleId: cycle.cycle_id,
-                engineVersion: "v2-parity",
+                engineVersion: cycleEngineVersionLabel,
+                activeEngines: engineGroups.activeEngines,
                 totalSymbols: perps.length,
                 totalBatches,
                 batchSize: BATCH_SIZE,
@@ -731,7 +770,8 @@ Deno.serve(async (req) => {
             success: true,
             action: "START_NEW",
             cycleId: cycle.cycle_id,
-            engineVersion: "v2-parity",
+            engineVersion: cycleEngineVersionLabel,
+            activeEngines: engineGroups.activeEngines,
             totalSymbols: perps.length,
             totalBatches,
             batchSize: BATCH_SIZE,

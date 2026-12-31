@@ -502,28 +502,98 @@ class FuturesRepository(
 
         // Route through authoritative AndroidEngineRouter (ATLAS untouched; ORION & TRITON strictly independent)
         if (engineSelection.activeEngineId == EngineId.TRITON) {
+            val (tritonMtfCandles, tritonOfInput, tritonOiInput) = coroutineScope {
+                val mtfDeferred = async {
+                    fetchMultiTimeframeCandles(
+                        symbol = cleanSymbol,
+                        entryTimeframe = timeframe,
+                        entryCandles = candles,
+                        config = config,
+                        expectedFeedSource = ticker.feedSource
+                    )
+                }
+                val ofDeferred = async {
+                    if (includeMicrostructure && ticker.feedSource == MarketFeedSource.BINANCE_FUTURES) {
+                        fetchOrderFlowInput(cleanSymbol)
+                    } else null
+                }
+                val oiDeferred = async {
+                    if (includeMicrostructure && ticker.feedSource == MarketFeedSource.BINANCE_FUTURES) {
+                        fetchOpenInterestInput(cleanSymbol, timeframe)
+                    } else null
+                }
+                Triple(mtfDeferred.await(), ofDeferred.await(), oiDeferred.await())
+            }
+
+            val tritonEffectiveTicker: TickerSnapshot
+            val tritonEffectiveOf: OrderFlowEngine.OrderFlowInput?
+            val tritonEffectiveOi: OpenInterestEngine.OpenInterestInput?
+            val tritonBaseAnalysis: ChartAnalysis
+            if (ticker.feedSource == MarketFeedSource.BINANCE_FUTURES && isUsingSpotFallback()) {
+                tritonEffectiveTicker = sanitizeSpotTicker(ticker)
+                tritonEffectiveOf = null
+                tritonEffectiveOi = null
+                tritonBaseAnalysis = withContext(Dispatchers.Default) {
+                    TechnicalAnalyzer.analyze(
+                        symbol = cleanSymbol,
+                        timeframe = timeframe,
+                        ticker = tritonEffectiveTicker,
+                        candles = candles,
+                        config = config,
+                        nowMillis = exchangeNow,
+                        calibrationBuckets = calibrationBuckets
+                    )
+                }
+            } else {
+                tritonEffectiveTicker = ticker
+                tritonEffectiveOf = tritonOfInput
+                tritonEffectiveOi = tritonOiInput
+                tritonBaseAnalysis = baseAnalysis
+            }
+
             val tritonEngine = com.example.triton.TritonEngine()
-            val ex = if (ticker.feedSource.name.contains("BYBIT", ignoreCase = true)) {
+            val ex = if (tritonEffectiveTicker.feedSource.name.contains("BYBIT", ignoreCase = true)) {
                 com.example.triton.TritonExchange.BYBIT
             } else {
                 com.example.triton.TritonExchange.BINANCE
             }
             return AndroidEngineRouter.routeAnalysis(
                 selection = engineSelection,
-                baseAnalysisProvider = { baseAnalysis },
-                atlasAnalyzer = { baseAnalysis },
+                baseAnalysisProvider = { tritonBaseAnalysis },
+                atlasAnalyzer = { tritonBaseAnalysis },
                 orionCloudAnalyzer = { Result.failure(IllegalStateException("ORION unused during TRITON execution.")) },
                 tritonAnalyzer = {
                     val decision = tritonEngine.analyze(
                         exchange = ex,
                         symbol = cleanSymbol,
                         timeframe = timeframe,
-                        ticker = ticker,
+                        ticker = tritonEffectiveTicker,
                         candles = candles,
                         botConfig = config,
-                        nowMillis = exchangeNow
+                        nowMillis = exchangeNow,
+                        calibrationBuckets = calibrationBuckets
                     )
-                    tritonEngine.toChartAnalysis(baseAnalysis, decision, engineSelection)
+                    // Full Dec. 13 4-TF MTF analysis (pre-HistoricalIntelligence) — strictly isolated from ATLAS trackers
+                    val tritonHa = HighAccuracySignalEngine.evaluate(
+                        symbol = cleanSymbol,
+                        entryTimeframe = timeframe,
+                        candlesByTimeframe = tritonMtfCandles,
+                        ticker = tritonEffectiveTicker,
+                        config = config,
+                        calibrationBuckets = calibrationBuckets,
+                        nowMillis = exchangeNow,
+                        orderFlowInput = tritonEffectiveOf,
+                        openInterestInput = tritonEffectiveOi,
+                        previousReversalState = null,
+                        historicalReport = null,
+                        includeHistoricalIntelligence = false
+                    )
+                    tritonEngine.toChartAnalysis(
+                        baseChart = tritonBaseAnalysis,
+                        decision = decision,
+                        selection = engineSelection,
+                        highAccuracy = tritonHa
+                    )
                 }
             ).also {
                 recordAnalysisRiskInputs(it)

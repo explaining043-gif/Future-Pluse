@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.analysis.HighAccuracySignalEngine
 import com.example.analysis.TechnicalAnalyzer
 import com.example.engine.AndroidEngineRouter
 import com.example.engine.EngineActivationStatus
@@ -12,9 +13,14 @@ import com.example.engine.EngineSelectionManager
 import com.example.engine.EngineSwitchResult
 import com.example.engine.VerifiedEngineSelection
 import com.example.model.BotConfig
+import com.example.model.CalibrationBucket
 import com.example.model.Candle
+import com.example.model.FinalSignalOutcome
+import com.example.model.HighAccuracyDecision
+import com.example.model.HighAccuracySignalState
 import com.example.model.MarketFeedSource
 import com.example.model.SignalDirection
+import com.example.model.SignalQuality
 import com.example.model.TickerSnapshot
 import com.example.model.Timeframe
 import com.example.orion.OrionConfidenceLevel
@@ -434,5 +440,100 @@ class TritonEngineAndIsolationTest {
         assertEquals(TritonSignalStatus.WAIT, blockedAt99.status)
         assertEquals(TritonDirection.NEUTRAL, blockedAt99.direction)
         assertNull(blockedAt99.tradeLevels)
+    }
+
+    @Test
+    fun triton_attaches_full_dec13_mtf_analysis_without_historical_intelligence_and_enforces_75_gate() {
+        val nowMs = 1_767_096_500_000L
+        val candles15m = buildCandles(90, "UP", 50_000.0, nowMs - 10_000L)
+        val candles1h = buildCandles(90, "UP", 48_000.0, nowMs - 10_000L)
+        val candles4h = buildCandles(90, "UP", 45_000.0, nowMs - 10_000L)
+        val candles1d = buildCandles(60, "UP", 40_000.0, nowMs - 10_000L)
+        val ticker = buildTicker("BTCUSDT", candles15m.last().close)
+        val config = BotConfig()
+        val buckets = listOf(
+            CalibrationBucket(minScore = 0, maxScore = 100, totalTrades = 25, wins = 18, calibratedProbabilityPct = 72)
+        )
+        val baseChart = TechnicalAnalyzer.analyze(
+            "BTCUSDT", Timeframe.M15, ticker, candles15m, config, nowMillis = nowMs, calibrationBuckets = buckets
+        )
+        val ha = HighAccuracySignalEngine.evaluate(
+            symbol = "BTCUSDT",
+            entryTimeframe = Timeframe.M15,
+            candlesByTimeframe = mapOf(
+                Timeframe.M15 to candles15m,
+                Timeframe.H1 to candles1h,
+                Timeframe.H4 to candles4h,
+                Timeframe.D1 to candles1d
+            ),
+            ticker = ticker,
+            config = config,
+            calibrationBuckets = buckets,
+            nowMillis = nowMs,
+            includeHistoricalIntelligence = false
+        )
+        assertNull("Dec. 13 TRITON must run pre-HistoricalIntelligence", ha.historicalIntelligence)
+
+        val tritonEngine = TritonEngine()
+        val decision = tritonEngine.analyze(
+            exchange = TritonExchange.BINANCE,
+            symbol = "BTCUSDT",
+            timeframe = Timeframe.M15,
+            ticker = ticker,
+            candles = candles15m,
+            botConfig = config,
+            nowMillis = nowMs,
+            calibrationBuckets = buckets
+        )
+        assertEquals(72, decision.calibratedWinProbabilityPct)
+
+        val selection = VerifiedEngineSelection(
+            userId = "u1",
+            activeEngineId = EngineId.TRITON,
+            engineVersion = EngineConstants.TRITON_ENGINE_VERSION,
+            configurationVersion = EngineConstants.TRITON_CONFIG_VERSION,
+            selectionRevision = 10L,
+            activationStatus = EngineActivationStatus.ACTIVE,
+            tritonProductionApproved = true,
+            cloudVerified = true
+        )
+
+        // Confirmed MTF signal with score 75 MUST be downgraded to WAIT
+        val blockedAt75 = tritonEngine.toChartAnalysis(
+            baseChart = baseChart,
+            decision = decision,
+            selection = selection,
+            highAccuracy = ha.copy(
+                decision = HighAccuracyDecision.CONFIRMED_LONG,
+                signalState = HighAccuracySignalState.CONFIRMED,
+                confluenceScore = 75,
+                finalOutcome = FinalSignalOutcome.CONFIRMED_LONG
+            )
+        )
+        assertEquals("TRITON", blockedAt75.engineId)
+        assertNotNull(blockedAt75.highAccuracy)
+        assertEquals(SignalDirection.NEUTRAL, blockedAt75.direction)
+        assertNull(blockedAt75.tradePlan)
+        assertEquals(HighAccuracyDecision.NO_TRADE, blockedAt75.highAccuracy?.decision)
+        assertEquals(FinalSignalOutcome.WAIT, blockedAt75.highAccuracy?.finalOutcome)
+        assertEquals(72, blockedAt75.calibratedWinProbabilityPct)
+
+        // Confirmed MTF signal with score 76 MUST pass and stay TRITON-tagged
+        val passedAt76 = tritonEngine.toChartAnalysis(
+            baseChart = baseChart,
+            decision = decision,
+            selection = selection,
+            highAccuracy = ha.copy(
+                decision = HighAccuracyDecision.CONFIRMED_LONG,
+                signalState = HighAccuracySignalState.CONFIRMED,
+                confluenceScore = 76,
+                signalQuality = SignalQuality.MODERATE,
+                finalOutcome = FinalSignalOutcome.CONFIRMED_LONG
+            )
+        )
+        assertEquals("TRITON", passedAt76.engineId)
+        assertEquals(SignalDirection.LONG, passedAt76.direction)
+        assertEquals(76, passedAt76.confidencePct)
+        assertNotNull(passedAt76.highAccuracy)
     }
 }

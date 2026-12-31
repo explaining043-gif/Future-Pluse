@@ -206,4 +206,114 @@ class ChartTradeLifecycleTest {
         assertEquals(active.state, restored.activeTrade?.state)
         assertEquals(active.actualEntryPrice, restored.activeTrade?.actualEntryPrice ?: 0.0, 0.01)
     }
+
+    @Test
+    fun `per-symbol tracking isolates pairs and archives independently`() {
+        val miraPending = ChartTradeLifecycleMachine.beginEnterTrade(
+            current = null,
+            lifecycleId = "life-mira",
+            symbol = "MIRAUSDT",
+            side = "LONG",
+            exchange = "BYBIT",
+            environment = "DEMO",
+            timeframeCode = "15m",
+            matchedSignalId = "sig-mira",
+            plannedEntryPrice = 0.02649,
+            stopLoss = 0.02621,
+            tp1 = 0.026934,
+            tp2 = 0.027224,
+            tp3 = 0.027513,
+            nowMs = t0
+        ).getOrThrow()
+
+        val miraActive = ChartTradeLifecycleMachine.applyVerifiedExchangeSync(
+            miraPending,
+            exchangePos(remainingQty = 3776.4).copy(
+                positionKey = "BYBIT:MIRAUSDT:LONG:0",
+                symbol = "MIRAUSDT",
+                actualEntryPrice = 0.02649,
+                markPrice = 0.02654,
+                currentStopLoss = null,
+                profitProtectionStatus = "SL MISSING",
+                trendLifecycle = "Bullish Momentum"
+            ),
+            t0 + 1000
+        )
+        // Verified sync clears stale planned SL when exchange has no SL
+        assertNull(miraActive.currentStopLoss)
+        assertEquals(0.02621, miraActive.initialStopLoss ?: 0.0, 1e-6)
+        assertEquals("Bullish Momentum", miraActive.trendLifecycle)
+
+        var snap = ChartTradeLifecycleSnapshot().withTradeForSymbol(miraActive, t0 + 1000)
+
+        // Switching to CFGUSDT must NOT show MIRAUSDT's tracking
+        assertNotNull(snap.tradeForSymbol("MIRAUSDT"))
+        assertNull(snap.tradeForSymbol("CFGUSDT"))
+
+        // Entering CFGUSDT independently must succeed while MIRAUSDT remains active
+        val cfgPending = ChartTradeLifecycleMachine.beginEnterTrade(
+            current = snap.tradeForSymbol("CFGUSDT"),
+            lifecycleId = "life-cfg",
+            symbol = "CFGUSDT",
+            side = "SHORT",
+            exchange = "BYBIT",
+            environment = "DEMO",
+            timeframeCode = "15m",
+            matchedSignalId = "sig-cfg",
+            plannedEntryPrice = 0.35,
+            stopLoss = 0.37,
+            tp1 = 0.32,
+            tp2 = null,
+            tp3 = null,
+            nowMs = t0 + 2000
+        ).getOrThrow()
+        val cfgActive = ChartTradeLifecycleMachine.applyVerifiedExchangeSync(
+            cfgPending,
+            exchangePos(remainingQty = 100.0).copy(
+                positionKey = "BYBIT:CFGUSDT:SHORT:0",
+                symbol = "CFGUSDT",
+                side = "SHORT",
+                actualEntryPrice = 0.35,
+                markPrice = 0.34,
+                currentStopLoss = 0.37
+            ),
+            t0 + 3000
+        )
+        snap = snap.withTradeForSymbol(cfgActive, t0 + 3000)
+
+        assertEquals("MIRAUSDT", snap.tradeForSymbol("MIRAUSDT")?.symbol)
+        assertEquals("CFGUSDT", snap.tradeForSymbol("CFGUSDT")?.symbol)
+        assertEquals(2, snap.allActiveTrades().size)
+
+        // Closing and archiving CFGUSDT must keep MIRAUSDT intact
+        val cfgClosed = ChartTradeLifecycleMachine.requestExitCheck(
+            cfgActive,
+            exchangePos(remainingQty = 0.0, isClosed = true).copy(
+                positionKey = "BYBIT:CFGUSDT:SHORT:0",
+                symbol = "CFGUSDT",
+                side = "SHORT"
+            ),
+            t0 + 4000
+        )
+        snap = snap.withTradeForSymbol(cfgClosed, t0 + 4000)
+        val afterArchive = ChartTradeLifecycleMachine.finalizeAndArchiveForSymbol(snap, "CFGUSDT", t0 + 5000).getOrThrow()
+
+        assertNull(afterArchive.tradeForSymbol("CFGUSDT"))
+        assertNotNull(afterArchive.tradeForSymbol("MIRAUSDT"))
+        assertEquals(1, afterArchive.archivedTrades.size)
+        assertEquals("CFGUSDT", afterArchive.archivedTrades.first().symbol)
+    }
+
+    @Test
+    fun `legacy snapshot JSON without activeTradesBySymbol resolves only matching symbol`() {
+        val active = ChartTradeLifecycleMachine.applyVerifiedExchangeSync(startTrade(), exchangePos(), t0 + 1000)
+        val rawWithMap = ChartTradeLifecycleStore.serialize(
+            ChartTradeLifecycleSnapshot(activeTrade = active, lastUpdatedMs = t0 + 1000)
+        )
+        // Simulate legacy payload omitting activeTradesBySymbol
+        val legacyJson = rawWithMap.replace(",\"activeTradesBySymbol\":{}", "")
+        val restored = ChartTradeLifecycleStore.deserialize(legacyJson)
+        assertNotNull(restored.tradeForSymbol("BTCUSDT"))
+        assertNull(restored.tradeForSymbol("CFGUSDT"))
+    }
 }

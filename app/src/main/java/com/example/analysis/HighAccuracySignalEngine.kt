@@ -215,7 +215,8 @@ object HighAccuracySignalEngine {
         orderFlowInput: OrderFlowEngine.OrderFlowInput? = null,
         openInterestInput: OpenInterestEngine.OpenInterestInput? = null,
         previousReversalState: PersistedReversalStateRecord? = null,
-        historicalReport: HistoricalIntelligenceReport? = null
+        historicalReport: HistoricalIntelligenceReport? = null,
+        includeHistoricalIntelligence: Boolean = true
     ): HighAccuracyEvaluation {
         val cleanSymbol = symbol.trim().uppercase()
         val stack = resolveMtfStack(entryTimeframe, candlesByTimeframe, config)
@@ -563,7 +564,9 @@ object HighAccuracySignalEngine {
             }
         }
 
-        val effectiveHistoricalReport = historicalReport ?: if (closedEntryCandles.size >= 60) {
+        val effectiveHistoricalReport = if (!includeHistoricalIntelligence) {
+            null
+        } else historicalReport ?: if (closedEntryCandles.size >= 60) {
             runCatching {
                 HistoricalIntelligenceCoordinator().analyze(
                     symbol = cleanSymbol,

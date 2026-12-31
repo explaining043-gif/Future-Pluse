@@ -250,16 +250,28 @@ fun ChartLiveTradeCompanionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(Icons.Rounded.Shield, contentDescription = "Stop loss protection", tint = BearCrimson, modifier = Modifier.size(16.dp))
+                    val slText = when {
+                        trade.currentStopLoss != null -> "SL ${formatLifecyclePrice(trade.currentStopLoss)}"
+                        trade.initialStopLoss != null -> "NO EXCHANGE SL · Plan ${formatLifecyclePrice(trade.initialStopLoss)}"
+                        else -> "SL NONE"
+                    }
                     Text(
-                        text = "SL ${trade.currentStopLoss?.let { formatLifecyclePrice(it) } ?: "NONE"}",
+                        text = slText,
                         color = if (trade.currentStopLoss != null) TextPrimary else BearCrimson,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = JetBrainsMonoFamily
+                        fontFamily = JetBrainsMonoFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 V2Badge(
                     text = trade.profitProtectionStatus,
                     fgColor = if (trade.profitProtectionStatus.contains("LOCK", true) || trade.profitProtectionStatus.contains("BREAK", true) || trade.profitProtectionStatus.contains("TRAIL", true)) BullEmerald else InfoCyan
@@ -306,7 +318,11 @@ fun ChartLiveTradeCompanionCard(
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CompactMetric("TREND", trade.trendLifecycle, InfoCyan, Modifier.weight(1f))
+                    val trendValue = trade.trendLifecycle
+                        .takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                        ?: trade.marketRegime.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                        ?: trade.trendLifecycle
+                    CompactMetric("TREND", trendValue, InfoCyan, Modifier.weight(1f))
                     CompactMetric(
                         "STRENGTH",
                         trade.trendStrength?.let { "${it.toInt()}/100" } ?: "—",

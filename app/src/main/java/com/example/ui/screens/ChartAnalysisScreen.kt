@@ -144,6 +144,8 @@ import com.example.ui.theme.TerminalSurfaceHigh
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.model.ChartTradeLifecycleSnapshot
+import com.example.ui.components.ChartLiveTradeCompanionCard
 import com.example.ui.theme.TileShape
 import java.util.Locale
 
@@ -177,6 +179,14 @@ fun ChartAnalysisScreen(
     onToggleSupportResistance: () -> Unit = {},
     onToggleTradePlan: () -> Unit = {},
     onToggleVolume: () -> Unit = {},
+    chartTradeLifecycleState: ChartTradeLifecycleSnapshot = ChartTradeLifecycleSnapshot(),
+    isChartTradeSyncing: Boolean = false,
+    onEnterTradeFromSignal: (ManualPositionDraft) -> Unit = onTrackPositionDraft,
+    onRefreshActiveChartTrade: () -> Unit = {},
+    onRequestExitChartTrade: () -> Unit = {},
+    onCloseResidualChartTrade: () -> Unit = {},
+    onKeepMonitoringChartTrade: () -> Unit = {},
+    onDismissChartTradeSyncError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showPairPicker by remember { mutableStateOf(false) }
@@ -660,46 +670,63 @@ fun ChartAnalysisScreen(
                         val showGatesTech = chartWorkspaceTab == 2 || chartWorkspaceTab == 3
 
                         if (showPlanAi) {
-                            if (matchingCloudSignal != null) {
-                                item(key = "canonical_cloud_signal", contentType = "canonical_cloud_signal") {
-                                    CanonicalCloudSignalCard(
-                                        signal = matchingCloudSignal,
-                                        isOfflineFallback = false
-                                    )
-                                }
-                            }
-
-                            if (haEval != null) {
-                                item(key = "high_acc_verdict", contentType = "ha_verdict") {
-                                    HighAccuracyVerdictCard(
-                                        eval = haEval,
-                                        config = config,
-                                        onRunBacktest = onRunBacktest,
-                                        onTrackTrade = {
-                                            val draft = buildManualDraftFromHighAccuracy(
-                                                eval = haEval,
-                                                analysis = analysis,
-                                                config = config,
-                                                matchedSignalId = matchingCloudSignal?.signalId
-                                            )
-                                            if (draft != null) onTrackPositionDraft(draft)
-                                        }
+                            val activeChartTrade = chartTradeLifecycleState.activeTrade
+                            if (activeChartTrade != null) {
+                                item(key = "live_trade_companion_inplace", contentType = "live_trade_companion") {
+                                    ChartLiveTradeCompanionCard(
+                                        trade = activeChartTrade,
+                                        isSyncing = isChartTradeSyncing,
+                                        archivedCount = chartTradeLifecycleState.archivedTrades.size,
+                                        onRefreshSync = onRefreshActiveChartTrade,
+                                        onRequestExit = onRequestExitChartTrade,
+                                        onCloseRemainingAuthorized = onCloseResidualChartTrade,
+                                        onKeepMonitoring = onKeepMonitoringChartTrade,
+                                        onRetrySync = onRefreshActiveChartTrade,
+                                        onDismissUnverifiedDraft = onDismissChartTradeSyncError
                                     )
                                 }
                             } else {
-                                item(key = "bot_verdict", contentType = "std_verdict") {
-                                    BotVerdictCard(
-                                        analysis = analysis,
-                                        config = config,
-                                        onTrackTrade = {
-                                            val draft = buildManualDraftFromStandard(
-                                                analysis = analysis,
-                                                config = config,
-                                                matchedSignalId = matchingCloudSignal?.signalId
-                                            )
-                                            if (draft != null) onTrackPositionDraft(draft)
-                                        }
-                                    )
+                                if (matchingCloudSignal != null) {
+                                    item(key = "canonical_cloud_signal", contentType = "canonical_cloud_signal") {
+                                        CanonicalCloudSignalCard(
+                                            signal = matchingCloudSignal,
+                                            isOfflineFallback = false
+                                        )
+                                    }
+                                }
+
+                                if (haEval != null) {
+                                    item(key = "high_acc_verdict", contentType = "ha_verdict") {
+                                        HighAccuracyVerdictCard(
+                                            eval = haEval,
+                                            config = config,
+                                            onRunBacktest = onRunBacktest,
+                                            onTrackTrade = {
+                                                val draft = buildManualDraftFromHighAccuracy(
+                                                    eval = haEval,
+                                                    analysis = analysis,
+                                                    config = config,
+                                                    matchedSignalId = matchingCloudSignal?.signalId
+                                                )
+                                                if (draft != null) onEnterTradeFromSignal(draft)
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    item(key = "bot_verdict", contentType = "std_verdict") {
+                                        BotVerdictCard(
+                                            analysis = analysis,
+                                            config = config,
+                                            onTrackTrade = {
+                                                val draft = buildManualDraftFromStandard(
+                                                    analysis = analysis,
+                                                    config = config,
+                                                    matchedSignalId = matchingCloudSignal?.signalId
+                                                )
+                                                if (draft != null) onEnterTradeFromSignal(draft)
+                                            }
+                                        )
+                                    }
                                 }
                             }
 
@@ -1077,15 +1104,15 @@ private fun BotVerdictCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .testTag("track_this_trade_std_button")
+                            .testTag("enter_trade_std_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.TrackChanges,
-                            contentDescription = null,
+                            contentDescription = "Enter Trade",
                             modifier = Modifier.size(17.dp)
                         )
                         Spacer(modifier = Modifier.width(7.dp))
-                        Text("Track This Trade", fontWeight = FontWeight.SemiBold)
+                        Text("ENTER TRADE", fontWeight = FontWeight.ExtraBold)
                     }
                 }
             } else {

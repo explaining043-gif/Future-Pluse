@@ -535,15 +535,15 @@ fun HighAccuracyVerdictCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .testTag("track_this_trade_ha_button")
+                            .testTag("enter_trade_ha_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.TrackChanges,
-                            contentDescription = "Track This Trade",
+                            contentDescription = "Enter Trade",
                             modifier = Modifier.size(17.dp)
                         )
                         Spacer(modifier = Modifier.width(7.dp))
-                        Text("TRACK THIS TRADE", fontWeight = FontWeight.ExtraBold)
+                        Text("ENTER TRADE", fontWeight = FontWeight.ExtraBold)
                     }
                 }
             } else {

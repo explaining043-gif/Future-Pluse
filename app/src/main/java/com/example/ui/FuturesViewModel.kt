@@ -306,6 +306,13 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
     private val _profitGuidanceError = MutableStateFlow<String?>(null)
     val profitGuidanceError: StateFlow<String?> = _profitGuidanceError.asStateFlow()
 
+    // Chart Bot In-Place Live Trade Lifecycle (persistent across restarts, never places entry orders)
+    private val chartTradeLifecycleStore = com.example.data.ChartTradeLifecycleStore(application)
+    private val _chartTradeLifecycleState = MutableStateFlow(com.example.model.ChartTradeLifecycleSnapshot())
+    val chartTradeLifecycleState: StateFlow<com.example.model.ChartTradeLifecycleSnapshot> = _chartTradeLifecycleState.asStateFlow()
+    private val _isChartTradeSyncing = MutableStateFlow(false)
+    val isChartTradeSyncing: StateFlow<Boolean> = _isChartTradeSyncing.asStateFlow()
+
     private var cooldownsCache: Map<String, Long> = emptyMap()
     private var activeChartJob: Job? = null
     private var activeScannerJob: Job? = null
@@ -397,12 +404,27 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
                     ensureBackgroundMonitorSynced(snap.activePositions)
                 }
             }
+            launch {
+                chartTradeLifecycleStore.snapshotFlow.collect { life ->
+                    _chartTradeLifecycleState.value = life
+                }
+            }
+            launch {
+                val restored = chartTradeLifecycleStore.getSnapshot()
+                _chartTradeLifecycleState.value = restored
+                if (restored.activeTrade?.isLiveOpen == true) {
+                    syncActiveChartTradeLifecycle()
+                }
+            }
 
             launch {
                 connectivityObserver.reconnectedEvents.collect {
                     CloudSignalSyncWorker.enqueueReconnectSync(appContext, "connectivity_restored")
                     syncFcmToken()
                     launchCloudScannerSync(force = false)
+                    if (_chartTradeLifecycleState.value.activeTrade != null) {
+                        syncActiveChartTradeLifecycle()
+                    }
                 }
             }
             launch {
@@ -2151,6 +2173,243 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         val userScope = authState.value.userId?.takeIf { it.isNotBlank() } ?: "default"
         val updated = autoTargetHistoryStore.acknowledgePositionTargets(userScope, positionKey)
         _autoManagementState.update { it.copy(targetTrackingByPosition = updated) }
+    }
+
+    // ---- Chart Bot In-Place Live Trade Lifecycle (No Entry Orders Placed!) ----
+
+    fun enterTradeFromChartSignal(draft: ManualPositionDraft) {
+        if (_isChartTradeSyncing.value) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val nowMs = System.currentTimeMillis()
+            val cfg = prefsStore.getConfigSnapshot()
+            val preferredExchange = if (cfg.exchangeType.contains("BINANCE", ignoreCase = true)) "BINANCE" else "BYBIT"
+            val envLabel = _autoManagementState.value.settings.environment.label
+            val current = _chartTradeLifecycleState.value.activeTrade
+
+            val liveAnalysis = (_chartState.value as? ChartUiState.Success)
+                ?.analysis
+                ?.takeIf { it.symbol.equals(draft.symbol.trim(), ignoreCase = true) }
+            val plan = liveAnalysis?.tradePlan
+            val tpTargets = liveAnalysis?.highAccuracy?.explainableReport?.takeProfitTargets.orEmpty()
+            val tp1 = tpTargets.getOrNull(0)?.price ?: plan?.takeProfit1 ?: draft.takeProfit
+            val tp2 = tpTargets.getOrNull(1)?.price ?: plan?.takeProfit2
+            val tp3 = tpTargets.getOrNull(2)?.price ?: plan?.takeProfit3
+
+            val beginResult = com.example.model.ChartTradeLifecycleMachine.beginEnterTrade(
+                current = current,
+                lifecycleId = java.util.UUID.randomUUID().toString(),
+                symbol = draft.symbol,
+                side = draft.side.name,
+                exchange = preferredExchange,
+                environment = envLabel,
+                timeframeCode = draft.timeframeCode ?: cfg.timeframe.code,
+                matchedSignalId = draft.matchedSignalId,
+                plannedEntryPrice = draft.entryPrice,
+                stopLoss = draft.stopLoss,
+                tp1 = tp1,
+                tp2 = tp2,
+                tp3 = tp3,
+                nowMs = nowMs
+            )
+            val pendingRecord = beginResult.getOrElse { err ->
+                _profitGuidanceError.value = err.message
+                return@launch
+            }
+            _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
+                it.copy(activeTrade = pendingRecord, lastUpdatedMs = nowMs)
+            }
+            syncActiveChartTradeLifecycle(allowReconcileCall = true)
+        }
+    }
+
+    fun syncActiveChartTradeLifecycle(allowReconcileCall: Boolean = true) {
+        if (_isChartTradeSyncing.value) return
+        val active = _chartTradeLifecycleState.value.activeTrade ?: return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _isChartTradeSyncing.value = true
+            try {
+                val nowMs = System.currentTimeMillis()
+                val cfg = prefsStore.getConfigSnapshot()
+                if (allowReconcileCall && authState.value.isSignedIn) {
+                    autoManagementRepo.reconcileNow()
+                    autoManagementRepo.fetchDashboard().onSuccess { dash ->
+                        val userScope = authState.value.userId?.takeIf { it.isNotBlank() } ?: "default"
+                        val tracking = autoTargetHistoryStore.reconcilePositions(userScope, dash.positions, nowMs)
+                        _autoManagementState.value = dash.copy(targetTrackingByPosition = tracking)
+                    }
+                }
+                val dash = _autoManagementState.value
+                val cloudPos = com.example.profitmanagement.ChartTradeLifecycleCoordinator.matchCloudPosition(
+                    symbol = active.symbol,
+                    side = active.side,
+                    preferredExchange = active.exchange,
+                    openPositions = dash.openPositions,
+                    allPositions = dash.positions,
+                    positionKey = active.positionKey
+                )
+                val pgSnap = _profitGuidanceSnapshot.value
+                val monitoredPos = com.example.profitmanagement.ChartTradeLifecycleCoordinator.matchMonitoredPosition(
+                    symbol = active.symbol,
+                    side = active.side,
+                    activePositions = pgSnap.activePositions,
+                    closedPositions = pgSnap.closedPositions,
+                    positionKey = active.positionKey
+                )
+                val verifiedSnapshot = when {
+                    cloudPos != null -> com.example.profitmanagement.ChartTradeLifecycleCoordinator.fromCloudManagedPosition(
+                        item = cloudPos,
+                        monitored = monitoredPos,
+                        nowMs = nowMs
+                    )
+                    monitoredPos != null && !monitoredPos.isManualPosition -> com.example.profitmanagement.ChartTradeLifecycleCoordinator.fromMonitoredExchangePosition(
+                        pos = monitoredPos,
+                        exchangeLabel = active.exchange,
+                        environmentLabel = active.environment,
+                        nowMs = nowMs
+                    )
+                    else -> null
+                }
+
+                val chartAnalysis = (_chartState.value as? ChartUiState.Success)
+                    ?.analysis
+                    ?.takeIf { it.symbol.equals(active.symbol, ignoreCase = true) }
+                    ?: _profitGuidanceChartAnalyses.value[active.symbol]
+
+                val updated = if (verifiedSnapshot != null) {
+                    val synced = com.example.model.ChartTradeLifecycleMachine.applyVerifiedExchangeSync(
+                        current = active,
+                        exchangePos = verifiedSnapshot,
+                        nowMs = nowMs
+                    )
+                    com.example.profitmanagement.ChartTradeLifecycleCoordinator.enrichWithContinuousChartAnalysis(
+                        record = synced,
+                        analysis = chartAnalysis,
+                        monitored = monitoredPos
+                    )
+                } else {
+                    val reason = if (!authState.value.isSignedIn) {
+                        "Sign in and connect Binance or Bybit credentials in Auto Management to verify your real ${active.symbol} position."
+                    } else {
+                        "No open ${active.symbol} ${active.side} position verified on ${active.exchange} (${active.environment}). Open it on the exchange first, then tap RETRY SYNC."
+                    }
+                    com.example.model.ChartTradeLifecycleMachine.markSyncError(active, reason, nowMs)
+                }
+
+                _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
+                    it.copy(activeTrade = updated, lastUpdatedMs = nowMs)
+                }
+                if (updated.isLiveOpen && cfg.selectedSymbol.equals(updated.symbol, ignoreCase = true)) {
+                    ensureBackgroundMonitorSynced(_profitGuidanceSnapshot.value.activePositions)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val nowMs = System.currentTimeMillis()
+                val errRec = com.example.model.ChartTradeLifecycleMachine.markSyncError(
+                    current = active,
+                    message = e.localizedMessage ?: "Exchange synchronization failed.",
+                    nowMs = nowMs
+                )
+                _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
+                    it.copy(activeTrade = errRec, lastUpdatedMs = nowMs)
+                }
+            } finally {
+                _isChartTradeSyncing.value = false
+            }
+        }
+    }
+
+    fun requestExitChartTrade() {
+        if (_isChartTradeSyncing.value) return
+        val active = _chartTradeLifecycleState.value.activeTrade ?: return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _isChartTradeSyncing.value = true
+            try {
+                val nowMs = System.currentTimeMillis()
+                if (authState.value.isSignedIn) {
+                    autoManagementRepo.reconcileNow()
+                    autoManagementRepo.fetchDashboard().onSuccess { dash ->
+                        val userScope = authState.value.userId?.takeIf { it.isNotBlank() } ?: "default"
+                        val tracking = autoTargetHistoryStore.reconcilePositions(userScope, dash.positions, nowMs)
+                        _autoManagementState.value = dash.copy(targetTrackingByPosition = tracking)
+                    }
+                }
+                val dash = _autoManagementState.value
+                val cloudPos = com.example.profitmanagement.ChartTradeLifecycleCoordinator.matchCloudPosition(
+                    symbol = active.symbol,
+                    side = active.side,
+                    preferredExchange = active.exchange,
+                    openPositions = dash.openPositions,
+                    allPositions = dash.positions,
+                    positionKey = active.positionKey
+                )
+                val latestSnapshot = cloudPos?.let {
+                    com.example.profitmanagement.ChartTradeLifecycleCoordinator.fromCloudManagedPosition(it, null, nowMs)
+                }
+                val checked = com.example.model.ChartTradeLifecycleMachine.requestExitCheck(
+                    current = active,
+                    latestExchangePos = latestSnapshot,
+                    nowMs = nowMs
+                )
+                val currentSnap = chartTradeLifecycleStore.getSnapshot().copy(activeTrade = checked, lastUpdatedMs = nowMs)
+                val finalSnap = if (checked.state == com.example.model.ChartTradeLifecycleState.EXCHANGE_POSITION_CLOSED) {
+                    com.example.model.ChartTradeLifecycleMachine.finalizeAndArchive(currentSnap, nowMs)
+                        .getOrDefault(currentSnap)
+                } else {
+                    currentSnap
+                }
+                chartTradeLifecycleStore.saveSnapshot(finalSnap)
+                _chartTradeLifecycleState.value = finalSnap
+            } finally {
+                _isChartTradeSyncing.value = false
+            }
+        }
+    }
+
+    fun keepMonitoringActiveChartTrade() {
+        val active = _chartTradeLifecycleState.value.activeTrade ?: return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val nowMs = System.currentTimeMillis()
+            val targetState = if (active.hasAnyTpFill) {
+                com.example.model.ChartTradeLifecycleState.TP_PARTIAL
+            } else {
+                com.example.model.ChartTradeLifecycleState.ACTIVE_MONITORING
+            }
+            val updated = active.copy(state = targetState, residualPositionWarning = null, lastSyncedAtMs = nowMs)
+            _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
+                it.copy(activeTrade = updated, lastUpdatedMs = nowMs)
+            }
+        }
+    }
+
+    fun closeResidualChartTradeAuthorized() {
+        val active = _chartTradeLifecycleState.value.activeTrade ?: return
+        val key = active.positionKey
+        if (key.isNullOrBlank()) {
+            requestExitChartTrade()
+            return
+        }
+        val monitoredMatch = _profitGuidanceSnapshot.value.activePositions.firstOrNull { it.positionKey == key }
+        if (monitoredMatch != null) {
+            executeManualPositionAction(
+                positionKey = key,
+                actionType = ConfirmationActionType.FULL_POSITION_EXIT
+            )
+        } else {
+            // Re-check cloud position & guide user transparently instead of sending blind orders
+            requestExitChartTrade()
+            _profitGuidanceError.value = "Close the remaining ${active.remainingQuantity} ${active.symbol} on ${active.exchange} (or authorize Full Exit in Auto Management), then tap Re-Check Exchange."
+        }
+    }
+
+    fun dismissUnverifiedChartTradeError() {
+        val active = _chartTradeLifecycleState.value.activeTrade ?: return
+        if (!com.example.model.ChartTradeLifecycleMachine.isResetAllowed(active)) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _chartTradeLifecycleState.value = chartTradeLifecycleStore.updateSnapshot {
+                it.copy(activeTrade = null, lastUpdatedMs = System.currentTimeMillis())
+            }
+        }
     }
 
     fun triggerAutoManagementEmergencyStop() {

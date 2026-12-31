@@ -360,6 +360,8 @@ fun FuturesPulseApp(
     val cloudScannerError by viewModel.cloudScannerError.collectAsStateWithLifecycle()
     val geminiAiState by viewModel.geminiAiState.collectAsStateWithLifecycle()
     val profitGuidanceSnapshot by viewModel.profitGuidanceSnapshot.collectAsStateWithLifecycle()
+    val chartTradeLifecycleState by viewModel.chartTradeLifecycleState.collectAsStateWithLifecycle()
+    val isChartTradeSyncing by viewModel.isChartTradeSyncing.collectAsStateWithLifecycle()
     val isProfitGuidanceRefreshing by viewModel.isProfitGuidanceRefreshing.collectAsStateWithLifecycle()
     val isProfitActionExecuting by viewModel.isProfitActionExecuting.collectAsStateWithLifecycle()
     val profitGuidanceError by viewModel.profitGuidanceError.collectAsStateWithLifecycle()
@@ -633,6 +635,14 @@ fun FuturesPulseApp(
                             onRunBacktest = viewModel::runBacktestForSelectedSymbol,
                             onDismissBacktest = viewModel::dismissBacktest,
                             onTrackPositionDraft = { draft -> chartManualPositionDraft = draft },
+                            chartTradeLifecycleState = chartTradeLifecycleState,
+                            isChartTradeSyncing = isChartTradeSyncing,
+                            onEnterTradeFromSignal = { draft -> viewModel.enterTradeFromChartSignal(draft) },
+                            onRefreshActiveChartTrade = { viewModel.syncActiveChartTradeLifecycle(allowReconcileCall = true) },
+                            onRequestExitChartTrade = { viewModel.requestExitChartTrade() },
+                            onCloseResidualChartTrade = { viewModel.closeResidualChartTradeAuthorized() },
+                            onKeepMonitoringChartTrade = { viewModel.keepMonitoringActiveChartTrade() },
+                            onDismissChartTradeSyncError = { viewModel.dismissUnverifiedChartTradeError() },
                             onToggleElliottWave = {
                                 viewModel.updateBotSettings { cfg ->
                                     cfg.copy(showElliottWave = !cfg.showElliottWave)

@@ -164,7 +164,11 @@ data class ManagedPositionItem(
     val lastExecutionAtMs: Long? = null,
     val tp1ExecutedQty: Double = 0.0,
     val tp2ExecutedQty: Double = 0.0,
-    val tp3ExecutedQty: Double = 0.0
+    val tp3ExecutedQty: Double = 0.0,
+    val permissions: GranularTradePermissions = GranularTradePermissions.ADVISORY_ONLY,
+    val tradePriority: String? = null,
+    val reversalState: String? = null,
+    val activeScenario: String? = null
 ) {
     val isOpen: Boolean
         get() = !lifecycleStatus.equals("CLOSED", ignoreCase = true) && confirmedRemainingQty > 0.0
@@ -308,7 +312,10 @@ data class AutoManagementDashboardState(
     val hostingMode: String = "SCHEDULED_REST_RECONCILIATION_FREE_TIER",
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-    val targetTrackingByPosition: Map<String, PositionTargetTrackingState> = emptyMap()
+    val targetTrackingByPosition: Map<String, PositionTargetTrackingState> = emptyMap(),
+    val portfolioRisk: PortfolioRiskUi? = null,
+    val marketEmergency: MarketEmergencyUi? = null,
+    val systemHealth: SystemHealthUi? = null
 ) {
     val openPositions: List<ManagedPositionItem>
         get() = positions.filter { it.isOpen }

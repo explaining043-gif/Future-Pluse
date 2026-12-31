@@ -1,0 +1,1139 @@
+FUTUREPLUS — INSTITUTIONAL AI TRADING & PROFESSIONAL TRADE MANAGEMENT MASTER PROMPT
+
+1. PROJECT OBJECTIVE
+
+Build FuturePlus as a professional, institutional-grade cryptocurrency futures trading intelligence and trade management application supporting:
+
+- Binance USDⓈ-M Futures.
+- Bybit USDT Perpetual Futures.
+- Professional Adaptive Trend Intelligence.
+- Professional Trend Entry Intelligence.
+- Advanced Trend Reversal Detection.
+- AI-assisted live trade management.
+- Adaptive exit timing and profit protection.
+- Cross-exchange portfolio risk governance.
+- Cloud-based continuous monitoring.
+- Secure, permission-controlled trade execution.
+
+This must be a complete integrated trading intelligence system, not a collection of disconnected indicators or independent AI modules.
+
+The system must preserve existing working features and architecture wherever possible.
+
+Do not replace, weaken, bypass, or unnecessarily rewrite the existing Adaptive Trend Intelligence system.
+
+---
+
+2. ABSOLUTE ARCHITECTURE PRINCIPLES
+
+The following principles are mandatory:
+
+1. Preserve existing Adaptive Trend Intelligence.
+2. Preserve existing Risk Firewall and hard risk protections.
+3. Support both Binance and Bybit.
+4. Use real exchange position and execution data.
+5. Support cloud monitoring while the Android application is closed.
+6. Support recovery after network, API, server, or application failures.
+7. Prevent duplicate orders and duplicate trade actions.
+8. Separate AI recommendations from authorized exchange execution.
+9. Use secure server-side API key management.
+10. Optimize resource usage and API consumption.
+11. Never use unvalidated AI learning to modify production rules.
+12. Do not introduce paid infrastructure or services unless absolutely necessary and explicitly approved.
+13. Do not add a Profit Card Generator feature.
+14. Maintain compatibility with the existing application and its data.
+
+The system must be designed for professional trading reliability rather than merely generating attractive signals.
+
+---
+
+3. EXISTING ADAPTIVE TREND INTELLIGENCE — PRESERVE AND INTEGRATE
+
+The existing Adaptive Trend Intelligence remains the central market intelligence foundation.
+
+Preserve and integrate:
+
+- Market Regime Classification.
+- Trend Lifecycle Detection.
+- Adaptive Multi-Timeframe Intelligence.
+- Adaptive Strategy Selection.
+- Dynamic Evidence Weighting.
+- Market Structure Analysis.
+- Price Action Analysis.
+- Liquidity Analysis.
+- Fibonacci Analysis.
+- Elliott Wave Analysis.
+- Momentum and Volatility Analysis.
+- Reversal Detection.
+- Failed Breakout Detection.
+- Smart Entry Timing.
+- Risk Management.
+- Historical Intelligence.
+
+Maintain the existing adaptive strategy selection.
+
+The system must dynamically choose the most relevant analytical methods according to the current market environment.
+
+Do not force every indicator or strategy to have equal influence in every market condition.
+
+Multi-Timeframe Architecture
+
+- 15m: Entry and execution confirmation.
+- 1h: Short-term trend direction.
+- 4h: Market structure and major trend.
+- 1d: Macro market context.
+
+MTF disagreement must be intelligently evaluated rather than automatically blocking every opportunity.
+
+Use evidence quality, market structure, trend lifecycle, reversal strength and risk to determine the final decision.
+
+---
+
+4. PROFESSIONAL TREND ENTRY INTELLIGENCE
+
+Implement Professional Adaptive Entry Strategy.
+
+The AI must dynamically choose between:
+
+- Early Entry.
+- Confirmation Entry.
+- Pullback Entry.
+
+Trend detection must adapt to market conditions:
+
+- Strong breakout: Early trend detection.
+- Sideways market: Strict confirmation.
+- Strong trend: Pullback and continuation detection.
+- Reversal conditions: Reversal-sensitive detection.
+
+Adaptive Entry Trigger
+
+Select the appropriate trigger:
+
+- Breakout.
+- Breakout Retest.
+- Pullback.
+- Momentum Confirmation.
+
+False Signal Protection
+
+Evaluate:
+
+- Market regime.
+- Liquidity.
+- Volume.
+- Structure.
+- Momentum.
+- False breakout probability.
+- MTF confirmation.
+
+Possible opportunity states:
+
+- Watch.
+- Early Opportunity.
+- Confirmed Opportunity.
+- Rejected.
+
+AI Entry Confidence Decision Model
+
+Use hybrid intelligence combining:
+
+- Adaptive evidence scoring.
+- Gemini Institutional AI analysis.
+- Market structure.
+- MTF evidence.
+- Liquidity and momentum.
+- Risk Firewall.
+
+Confidence must represent evidence strength, not an uncalibrated claim of win probability.
+
+Two-Stage Signal Publication
+
+Stage 1: Early Opportunity Alert.
+
+Stage 2: Confirmed Trade Signal.
+
+Early alerts must not be presented as executable confirmed entries.
+
+Early Alert Chase Protection
+
+When price moves away from the original opportunity, recalculate:
+
+- Remaining risk/reward.
+- Trend strength.
+- Entry quality.
+- Current market structure.
+- Whether the opportunity remains valid.
+
+The AI must decide:
+
+- Enter.
+- Wait.
+- Expire.
+
+Never blindly chase a moving price.
+
+Early Alert Lifecycle Management
+
+Maintain:
+
+- Active.
+- Updated.
+- Weakened.
+- Invalidated.
+- Expired.
+
+Prevent repeated duplicate alerts for the same underlying opportunity.
+
+---
+
+5. PROFESSIONAL TREND REVERSAL INTELLIGENCE
+
+This is a critical component.
+
+Build a complete Professional Trend Reversal Detection and Exit Intelligence system.
+
+The system must detect:
+
+- Early reversal warnings.
+- Confirmed trend reversals.
+- Trend exhaustion.
+- Momentum deterioration.
+- Structure breaks.
+- Liquidity shifts.
+- Failed breakouts.
+- MTF trend conflicts.
+- Potential continuation after temporary pullbacks.
+
+Do not classify every pullback as a reversal.
+
+Use multiple independent evidence sources.
+
+Evaluate:
+
+- Price action.
+- Market structure.
+- Swing Highs and Lows.
+- EMA behaviour.
+- RSI and MACD.
+- Volume.
+- ATR.
+- ADX.
+- Liquidity.
+- Fibonacci levels.
+- Elliott Wave context.
+- MTF confirmation.
+- Market regime.
+- Trend lifecycle.
+
+The reversal engine must communicate with:
+
+- Adaptive Trend Intelligence.
+- Entry Intelligence.
+- Scenario Prediction.
+- Trade Exit Timing.
+- Profit Protection.
+- Portfolio Risk Governance.
+
+Reversal Intelligence Outputs
+
+- Normal Trend.
+- Trend Weakening.
+- Early Reversal Warning.
+- Reversal Confirmation.
+- Trend Termination.
+
+Provide evidence and reasons for each decision.
+
+The system must distinguish between a temporary pullback and a genuine trend reversal.
+
+---
+
+6. PROFESSIONAL LIVE TRADE COMPANION
+
+Every confirmed signal must have an ENTER TRADE action.
+
+When the user manually enters a real trade and taps ENTER TRADE:
+
+1. Register the trade as active.
+2. Synchronize with the relevant exchange.
+3. Obtain actual average fill price.
+4. Obtain actual position size.
+5. Obtain actual leverage and margin mode.
+6. Register actual SL and TP orders.
+7. Start continuous AI trade monitoring.
+8. Attach the trade to its dedicated trade dashboard.
+
+The user must be able to monitor the trade from entry until final closure.
+
+The AI must continuously evaluate:
+
+- Trend strength.
+- Trend lifecycle.
+- Market structure.
+- Momentum.
+- Reversal risk.
+- Current profit and loss.
+- Remaining risk/reward.
+- Profit protection.
+- Exit timing.
+- Exchange position status.
+
+Provide recommendations:
+
+- HOLD.
+- REDUCE.
+- PARTIAL CLOSE.
+- MOVE SL.
+- EXIT.
+
+AI recommendations must remain separate from automatic exchange execution permissions.
+
+---
+
+7. ADAPTIVE TRADE MONITORING
+
+Implement Full Adaptive Continuous Monitoring.
+
+Combine:
+
+- Time-based monitoring.
+- Price-based monitoring.
+- Event-based monitoring.
+
+Monitoring frequency must dynamically adapt to:
+
+- Volatility.
+- Market structure changes.
+- Position risk.
+- Reversal probability.
+- Profit giveback.
+- Exchange events.
+- Critical market movements.
+
+Do not use unnecessarily expensive continuous Gemini API calls.
+
+Use deterministic market-data and analytical engines for routine monitoring.
+
+Invoke Gemini Institutional AI when deeper contextual analysis is genuinely required.
+
+Critical protective events must not depend exclusively on Gemini availability.
+
+---
+
+8. AI TRADE NOTIFICATION INTELLIGENCE
+
+Implement professional notification prioritization.
+
+Critical
+
+- Confirmed reversal.
+- Immediate SL danger.
+- Urgent exit recommendation.
+- Serious exchange execution failure.
+
+Warning
+
+- Trend weakening.
+- Momentum deterioration.
+- Liquidity changes.
+- Increased reversal risk.
+- Profit giveback danger.
+
+Informational
+
+- TP proximity.
+- Trend strength updates.
+- Ordinary position updates.
+- Routine monitoring results.
+
+Prevent duplicate notifications.
+
+Maintain notification event history.
+
+Support missed-notification recovery when the user reconnects.
+
+---
+
+9. AI TRADE MEMORY AND LEARNING
+
+Store complete trade lifecycle information:
+
+- Entry conditions.
+- Market regime.
+- MTF analysis.
+- AI reasoning.
+- Reversal warnings.
+- SL and TP modifications.
+- Partial closures.
+- Exchange execution records.
+- Final net P&L.
+- Final trade outcome.
+
+Use historical intelligence for:
+
+- Pattern analysis.
+- Strategy evaluation.
+- Entry quality assessment.
+- Exit quality assessment.
+- Profit protection assessment.
+- Market-regime-specific performance analysis.
+
+Do not automatically modify production strategies using unvalidated historical learning.
+
+All proposed strategy improvements must pass offline validation, backtesting, regression testing and controlled approval.
+
+---
+
+10. MULTIPLE ACTIVE TRADE INTELLIGENCE
+
+Support multiple simultaneously active trades.
+
+Each trade must be monitored independently.
+
+Additionally, evaluate aggregate portfolio risk.
+
+Consider:
+
+- Correlation.
+- Long/Short exposure.
+- Shared underlying market risk.
+- Exchange-specific margin.
+- Leverage.
+- Liquidity.
+- Market-wide events.
+
+Implement Full Portfolio Intelligence.
+
+---
+
+11. LIVE EXCHANGE POSITION SYNCHRONIZATION
+
+Support professional position reconciliation for Binance and Bybit.
+
+Use actual exchange data, including:
+
+- Average entry price.
+- Actual filled quantity.
+- Position direction.
+- Leverage.
+- Margin mode.
+- Unrealized P&L.
+- Realized P&L.
+- Partial fills.
+- SL orders.
+- TP orders.
+- Manual exchange-side changes.
+
+The application must reconcile its internal state with actual exchange state.
+
+If the user manually changes or closes a position on the exchange, detect and synchronize the change.
+
+Never assume that an internal signal record represents an actual open position.
+
+---
+
+12. ADAPTIVE AI TRADE MANAGEMENT AUTHORITY
+
+Default mode: Advisory Only.
+
+The AI may provide recommendations without executing exchange actions.
+
+When the user explicitly enables Auto Management for a trade, only specifically authorized actions may execute.
+
+Support separate permissions for:
+
+- Partial TP.
+- SL adjustment.
+- Break-even movement.
+- Trailing SL.
+- Full position closure.
+
+All automatic actions must pass the Risk Firewall and exchange-state validation.
+
+The system must never exceed the user's granted permissions.
+
+---
+
+13. INSTITUTIONAL AI TRADE EXIT TIMING INTELLIGENCE
+
+Implement adaptive exit decisions.
+
+The AI must evaluate:
+
+- TP levels.
+- Trend lifecycle.
+- Market structure.
+- Momentum.
+- Reversal evidence.
+- Profit protection.
+- Remaining risk/reward.
+- Current volatility.
+- Liquidity conditions.
+
+Possible decisions:
+
+- HOLD.
+- PARTIAL EXIT.
+- MOVE SL.
+- FULL EXIT.
+
+Do not close every trade automatically at a fixed target.
+
+Do not hold every trade until a complete reversal.
+
+Use adaptive evidence-based exit timing.
+
+---
+
+14. INSTITUTIONAL PROFIT PROTECTION INTELLIGENCE
+
+Implement:
+
+- Dynamic Profit Floor.
+- Intelligent Break-even.
+- Adaptive Trailing Stop Loss.
+- Partial Profit Booking.
+- Profit Giveback Prevention.
+- Trend Exhaustion Detection.
+- Reversal-sensitive profit protection.
+
+Use:
+
+- ATR.
+- Market structure.
+- Swing levels.
+- Volatility.
+- Momentum.
+- Trend lifecycle.
+- Entry method.
+- Current profit.
+- Remaining risk/reward.
+
+Avoid moving SL too tightly during normal pullbacks.
+
+Never move an existing protective SL to a less protective position unless a separately validated risk policy explicitly permits it.
+
+Exchange confirmation is required before showing that an SL update has succeeded.
+
+---
+
+15. INSTITUTIONAL AI DECISION ARBITRATION
+
+Different AI engines may produce conflicting recommendations.
+
+Create one central AI Decision Arbitration system.
+
+Evaluate:
+
+- Trend Engine.
+- Reversal Engine.
+- Scenario Engine.
+- Profit Protection Engine.
+- Exit Timing Engine.
+- Portfolio Risk Engine.
+- Market Data Intelligence.
+- Exchange Execution State.
+
+Do not use simple majority voting.
+
+Do not blindly trust one AI engine.
+
+Resolve conflicts using evidence quality, market context, position risk and decision authority.
+
+Maintain decision explanations and audit records.
+
+The Risk Firewall always has final authority over hard safety constraints.
+
+---
+
+16. INSTITUTIONAL DYNAMIC TRADE PRIORITY
+
+Implement dynamic priority management across all active trades.
+
+Prioritize according to:
+
+- Reversal risk.
+- SL danger.
+- Profit giveback.
+- Volatility.
+- Liquidity.
+- Position exposure.
+- Market-wide events.
+- Exchange execution problems.
+
+Critical positions receive higher processing priority.
+
+Routine positions continue receiving appropriate monitoring.
+
+---
+
+17. ADAPTIVE RESOURCE OPTIMIZATION
+
+Implement Institutional Adaptive Resource Intelligence.
+
+Optimize:
+
+- Gemini API calls.
+- Cloud processing.
+- Scanner workload.
+- Position monitoring frequency.
+- Database operations.
+- Event processing.
+
+Use resource allocation based on trade risk and event priority.
+
+Avoid unnecessary repeated AI analysis.
+
+Preserve critical monitoring and protective execution even when API quotas are limited.
+
+Do not allow cost optimization to disable:
+
+- Risk Firewall.
+- Critical event detection.
+- Exchange-side protective orders.
+- Trade recovery.
+- Essential position reconciliation.
+
+Prefer free-tier infrastructure where practical.
+
+Do not silently introduce paid services.
+
+---
+
+18. FAILURE AND AUTONOMOUS RECOVERY INTELLIGENCE
+
+Implement:
+
+- Persistent trade state.
+- Exchange reconciliation.
+- Event replay.
+- Duplicate action prevention.
+- Idempotent execution.
+- Safe retry.
+- Partial-fill recovery.
+- Server restart recovery.
+- Network recovery.
+- Application restart recovery.
+- Cloud function failure recovery.
+
+The system must continue supporting cloud-based trade monitoring even when the Android application is closed or the phone is offline.
+
+When the user reconnects, synchronize missed events and notifications.
+
+Never assume an action succeeded merely because an API request was sent.
+
+Verify the actual exchange result.
+
+Preserve existing exchange-side SL/TP orders during recovery.
+
+Before resuming automatic management, verify the real exchange position and current permissions.
+
+---
+
+19. INSTITUTIONAL EXECUTION SAFETY ENGINE
+
+Implement a robust execution state machine.
+
+Every trade action must have:
+
+- Unique action identifier.
+- Pre-execution validation.
+- Permission validation.
+- Position-state validation.
+- Risk Firewall validation.
+- Exchange request.
+- Execution confirmation.
+- Post-execution reconciliation.
+- Audit record.
+
+Handle:
+
+- Partial fills.
+- Rejected orders.
+- Timeout responses.
+- Network interruptions.
+- Duplicate requests.
+- Exchange maintenance.
+- Rate limits.
+
+Never blindly retry an order that may already have executed.
+
+Never report an unconfirmed order as successful.
+
+---
+
+20. INSTITUTIONAL MARKET DATA INTELLIGENCE
+
+Use reliable market data for both exchanges.
+
+Implement:
+
+- Primary exchange data.
+- Independent cross-exchange validation.
+- Data quality scoring.
+- Stale data detection.
+- Latency monitoring.
+- Automatic failover.
+- Recovery verification.
+
+When market data becomes unreliable:
+
+- Block new entries.
+- Block unsafe automatic actions.
+- Preserve existing protective exchange orders.
+- Notify the user.
+- Reconcile actual position state when connectivity returns.
+
+Do not use Spot-market fallback data as if it were verified Futures data.
+
+---
+
+21. AI DECISION TRANSPARENCY
+
+For important decisions, display:
+
+- Decision.
+- Supporting evidence.
+- Conflicting evidence.
+- Risk assessment.
+- Confidence score.
+- Alternative scenarios.
+- Relevant market conditions.
+- Decision history.
+
+Explain why the AI recommends HOLD, PARTIAL CLOSE, MOVE SL or EXIT.
+
+Do not display unexplained AI conclusions.
+
+---
+
+22. INSTITUTIONAL MULTI-SCENARIO INTELLIGENCE
+
+Analyze:
+
+- Bullish.
+- Bearish.
+- Sideways.
+- Pullback.
+- Breakout.
+- Reversal.
+
+For each scenario, provide:
+
+- Supporting evidence.
+- Conditions.
+- Invalidating conditions.
+- Risks.
+- Expected impact on the active trade.
+
+Scenarios represent possibilities, not guaranteed future outcomes.
+
+---
+
+23. DYNAMIC SCENARIO SWITCHING
+
+Continuously re-evaluate scenarios when evidence changes.
+
+Use:
+
+- Market regime.
+- MTF structure.
+- Momentum.
+- Liquidity.
+- Reversal evidence.
+- Trend lifecycle.
+- Invalidation conditions.
+
+Prevent excessive switching due to insignificant market fluctuations.
+
+Record scenario transitions and reasons.
+
+---
+
+24. CROSS-EXCHANGE PORTFOLIO RISK GOVERNANCE
+
+Treat Binance and Bybit as separate exchange accounts.
+
+Evaluate aggregate exposure without incorrectly merging their individual account balances or available margin.
+
+Monitor:
+
+- Account equity.
+- Available margin.
+- Leverage.
+- Correlation.
+- Directional exposure.
+- Liquidation risk.
+- Portfolio drawdown.
+- Shared market risk.
+
+When portfolio risk is excessive, recommend risk reduction and block new entries according to hard risk limits.
+
+---
+
+25. GLOBAL MARKET EMERGENCY INTELLIGENCE
+
+Detect:
+
+- Sudden BTC movements.
+- Market-wide volatility spikes.
+- Liquidity deterioration.
+- Cross-exchange instability.
+- Exchange API failures.
+- Simultaneous reversal risk across active positions.
+
+Emergency response may include:
+
+- New entry suspension.
+- Portfolio reassessment.
+- Critical notifications.
+- Increased monitoring priority.
+- Protective recommendations.
+
+Do not automatically close positions unless the user has explicitly granted the required permission.
+
+Never cancel protective SL/TP orders merely because Emergency Mode activates.
+
+---
+
+26. INSTITUTIONAL SYSTEM HEALTH AND SELF-HEALING INTELLIGENCE
+
+Monitor:
+
+- Binance API.
+- Bybit API.
+- Gemini AI.
+- Cloud Functions.
+- Database.
+- Event queues.
+- Scanner.
+- Position synchronization.
+- FCM notifications.
+- AI engines.
+
+Track:
+
+- Health status.
+- Latency.
+- Error rates.
+- Data freshness.
+- Processing delays.
+- Failed tasks.
+- Recovery status.
+
+Implement safe failover and recovery.
+
+Do not change trade state, permissions or exchange orders during self-healing unless explicitly authorized and validated.
+
+---
+
+27. GRANULAR USER CONTROL AND PERMISSIONS
+
+Provide trade-level Auto Management controls.
+
+Allow the user to separately authorize:
+
+- Partial TP.
+- SL adjustment.
+- Break-even.
+- Trailing SL.
+- Full Exit.
+
+Provide:
+
+- Emergency Stop.
+- Permission revocation.
+- Action history.
+- Current automation status.
+
+When Auto Management is OFF, new automatic actions must stop.
+
+Do not automatically cancel existing exchange-side protective orders.
+
+---
+
+28. ZERO-TRUST EXCHANGE SECURITY
+
+API security is mandatory.
+
+Implement:
+
+- Server-side secret storage.
+- Strong encryption.
+- Least-privilege permissions.
+- Withdrawal permission prohibition.
+- Signed requests.
+- Replay protection.
+- User isolation.
+- Access auditing.
+- Secret leak detection.
+- Secure key rotation.
+
+Never store exchange secret keys in the Android APK.
+
+Never expose secrets in logs, client responses or error messages.
+
+Keep Gemini API keys separate from exchange credentials.
+
+Use IP restrictions where supported and operationally appropriate.
+
+---
+
+29. INSTITUTIONAL HISTORICAL INTELLIGENCE
+
+Maintain complete historical records for:
+
+- Trade lifecycle.
+- Market conditions.
+- AI decisions.
+- Exchange execution.
+- Profit protection.
+- Strategy performance.
+- Final trade outcomes.
+
+Use historical records for analysis and validation.
+
+Do not let unvalidated learning automatically alter production behaviour.
+
+---
+
+30. PROFESSIONAL AI TRADE COMMAND CENTER
+
+Create a unified professional trade dashboard.
+
+Each active trade should display:
+
+1. Exchange.
+2. Coin and direction.
+3. Actual entry price.
+4. Current price.
+5. Position size.
+6. Leverage.
+7. Unrealized Net P&L.
+8. Current SL.
+9. TP levels.
+10. Trend direction.
+11. Trend lifecycle.
+12. Reversal risk.
+13. Scenario analysis.
+14. AI recommendation.
+15. Recommendation explanation.
+16. Profit protection status.
+17. Auto Management status.
+18. Exchange synchronization status.
+19. Recent action history.
+
+Provide a portfolio overview showing aggregate exposure and risk across Binance and Bybit.
+
+Use a clean, professional and understandable interface.
+
+Avoid clutter and unnecessary information.
+
+Preserve the existing FuturePlus visual identity wherever possible.
+
+---
+
+31. RISK FIREWALL — FINAL AUTHORITY
+
+The Risk Firewall must remain independent and authoritative.
+
+It must validate:
+
+- Position sizing.
+- Maximum risk.
+- SL validity.
+- Minimum net risk/reward.
+- Fees.
+- Slippage.
+- Funding.
+- Liquidity.
+- Exchange position state.
+- User permissions.
+- Execution safety.
+
+No AI model, Gemini response, adaptive engine or scenario prediction may bypass these hard protections.
+
+If the system cannot verify that an action is safe, do not execute that action.
+
+Preserve existing exchange-side protective orders.
+
+---
+
+32. BINANCE AND BYBIT INTEGRATION
+
+Build a unified exchange adapter architecture.
+
+Keep exchange-specific logic separate.
+
+Support the actual API requirements and order behaviour of both exchanges.
+
+Never assume Binance and Bybit use identical:
+
+- Order parameters.
+- Position modes.
+- Margin modes.
+- Quantity precision.
+- Price precision.
+- Reduce-only behaviour.
+- Trigger order behaviour.
+- Order status responses.
+
+Validate all exchange-specific requirements before execution.
+
+Do not request withdrawal permissions.
+
+Do not expose credentials to client-side code.
+
+---
+
+33. IMPLEMENTATION REQUIREMENTS
+
+Before implementation:
+
+1. Inspect the entire existing project.
+2. Identify existing working engines.
+3. Identify existing database structures.
+4. Identify current cloud functions.
+5. Identify exchange integrations.
+6. Identify authentication and permission systems.
+7. Identify existing trade management features.
+8. Identify dependencies and possible conflicts.
+
+Do not blindly overwrite existing files.
+
+Create a clear integration plan.
+
+Preserve existing functionality.
+
+Do not create duplicate engines when an existing engine already performs the required function.
+
+Integrate with existing modules wherever possible.
+
+If a required module is missing, create it with clear responsibilities and interfaces.
+
+---
+
+34. TESTING AND VALIDATION
+
+Create comprehensive automated tests.
+
+Include:
+
+- Unit tests.
+- Integration tests.
+- Binance adapter tests.
+- Bybit adapter tests.
+- Risk Firewall tests.
+- Trade lifecycle tests.
+- Reversal detection tests.
+- Exit timing tests.
+- Profit protection tests.
+- Portfolio risk tests.
+- Permission tests.
+- Failure recovery tests.
+- Duplicate execution tests.
+- Partial fill tests.
+- API failure tests.
+- Market data reliability tests.
+- Historical intelligence validation tests.
+
+Use mock exchanges and test environments for execution testing.
+
+Never test real-money automatic order execution without explicit user approval.
+
+Validate that existing Adaptive Trend Intelligence behaviour has not regressed.
+
+---
+
+35. FINAL DELIVERY REQUIREMENTS
+
+After implementation, provide:
+
+1. Complete architecture report.
+2. List of created files.
+3. List of modified files.
+4. Database migration details.
+5. Cloud function details.
+6. Binance integration status.
+7. Bybit integration status.
+8. AI engine integration status.
+9. Security verification report.
+10. Risk Firewall test results.
+11. Automated test results.
+12. Build result.
+13. Known limitations.
+14. Remaining tasks.
+15. Deployment instructions.
+
+Never claim that an integration, test, deployment or execution feature is working unless it has actually been implemented and verified.
+
+If an external service, API credential, deployment permission or paid feature is unavailable, clearly report the limitation.
+
+---
+
+36. EXECUTION STRATEGY
+
+Implement this project in controlled phases.
+
+Phase 1: Existing Architecture Inspection and Compatibility Assessment.
+
+Phase 2: Core Intelligence Integration and Professional Trend Reversal.
+
+Phase 3: Live Trade Companion and Adaptive Exit Management.
+
+Phase 4: Binance and Bybit Position Synchronization and Execution Safety.
+
+Phase 5: Profit Protection, Portfolio Risk and Emergency Intelligence.
+
+Phase 6: Cloud Continuity, Recovery and System Health.
+
+Phase 7: Historical Intelligence, Validation and Performance Testing.
+
+Phase 8: Professional Dashboard and Final Integration.
+
+At the end of each phase:
+
+- Run appropriate tests.
+- Verify existing functionality.
+- Report completed work.
+- Report failures.
+- Identify dependencies.
+- Preserve a recoverable project state.
+
+Do not skip safety-critical validation to accelerate implementation.
+
+---
+
+FINAL INSTRUCTION
+
+Build FuturePlus as one coherent institutional-grade adaptive trading intelligence ecosystem.
+
+The existing Adaptive Trend Intelligence is the foundation.
+
+Professional Trend Reversal Intelligence, Entry Intelligence, Live Trade Companion, Adaptive Exit Timing, Profit Protection, Portfolio Risk Governance, Exchange Execution, Cloud Monitoring and Recovery must operate as interconnected components.
+
+The final objective is a system that can:
+
+- Identify high-quality trading opportunities.
+- Avoid chasing exhausted trends.
+- Detect genuine trend reversals.
+- Monitor trades throughout their entire lifecycle.
+- Protect profits intelligently.
+- Manage multiple positions across Binance and Bybit.
+- Recover safely from system failures.
+- Explain its decisions.
+- Respect user permissions.
+- Enforce hard risk protections.
+- Learn from historical outcomes through validated processes.
+
+Prioritize reliability, safety, accuracy, transparency, maintainability and efficient resource usage over unnecessary complexity.
+
+Do not weaken existing working intelligence.
+
+Do not invent successful test results.
+
+Do not expose secrets.
+
+Do not execute unauthorized trades.
+
+Build a professional, reliable FuturePlus ecosystem.

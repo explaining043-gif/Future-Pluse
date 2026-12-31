@@ -33,6 +33,13 @@ import {
     classifyOrderLifecycleState,
     evaluatePreDispatchIdempotency
 } from "../_shared/smartAdaptive/orderPlanner.ts";
+import {
+    buildSystemHealthSnapshot,
+    describePermissionMode,
+    evaluateGlobalMarketEmergency,
+    evaluatePortfolioRisk,
+    type GranularTradePermissions
+} from "../_shared/institutional/index.ts";
 
 const CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
@@ -139,6 +146,17 @@ function rowToTracked(row: any): TrackedPositionRecord {
         lastVerifiedTpAtMs: row.last_verified_tp_at_ms !== undefined && row.last_verified_tp_at_ms !== null ? Number(row.last_verified_tp_at_ms) : null,
         bookedRoiCheckpoints: Array.isArray(row.booked_roi_checkpoints_json) ? row.booked_roi_checkpoints_json.map(Number).filter(Number.isFinite) : [],
         smartStateHistory: Array.isArray(row.smart_state_history_json) ? row.smart_state_history_json : [],
+        permissions: row.allow_partial_tp !== undefined ? {
+            allowPartialTp: row.allow_partial_tp === true,
+            allowSlAdjustment: row.allow_sl_adjustment === true,
+            allowBreakEven: row.allow_break_even === true,
+            allowTrailingSl: row.allow_trailing_sl === true,
+            allowFullExit: row.allow_full_exit === true
+        } : undefined,
+        tradePriority: row.trade_priority ? String(row.trade_priority) as TrackedPositionRecord["tradePriority"] : null,
+        reversalState: row.reversal_state ? String(row.reversal_state) as TrackedPositionRecord["reversalState"] : null,
+        activeScenario: row.active_scenario ? String(row.active_scenario) as TrackedPositionRecord["activeScenario"] : null,
+        scenarioHistory: Array.isArray(row.scenario_history_json) ? row.scenario_history_json : [],
         exchangeUpdatedAtMs: Number(row.exchange_updated_at_ms ?? 0),
         lastReconciledAtMs: Number(row.last_reconciled_at_ms ?? 0),
         openedAtMs: Number(row.opened_at_ms ?? 0),
@@ -1086,6 +1104,89 @@ Deno.serve(async (req) => {
             const geminiKeySource = autoTradeKey.length > 0
                 ? "AUTO_TRADE_GEMINI_API_KEY"
                 : (sharedGeminiKey.length > 0 ? "GEMINI_API_KEY" : "NONE");
+            const fcmConfigured = (Deno.env.get("FIREBASE_SERVICE_ACCOUNT") ?? "").trim().length > 0;
+
+            const credsList = (credRows ?? []) as any[];
+            const binanceCred = credsList.find((c) => String(c.exchange ?? "").toUpperCase() === "BINANCE");
+            const bybitCred = credsList.find((c) => String(c.exchange ?? "").toUpperCase() === "BYBIT");
+
+            const portfolioRisk = evaluatePortfolioRisk({
+                positions: openPositions.map((p) => ({
+                    positionKey: String(p.position_key),
+                    exchange: p.exchange === "BINANCE" ? "BINANCE" : "BYBIT",
+                    environment: parseEnvironment(p.environment),
+                    symbol: String(p.symbol),
+                    side: p.side === "SHORT" ? "SHORT" : "LONG",
+                    notionalUsd: Number(p.confirmed_remaining_qty ?? 0) * Number(p.mark_price ?? p.entry_price ?? 0),
+                    leverage: Number(p.leverage ?? 1),
+                    unrealizedPnlUsd: p.unrealized_pnl_usd !== null && p.unrealized_pnl_usd !== undefined ? Number(p.unrealized_pnl_usd) : null,
+                    liquidationPrice: p.liquidation_price !== null && p.liquidation_price !== undefined ? Number(p.liquidation_price) : null,
+                    markPrice: p.mark_price !== null && p.mark_price !== undefined ? Number(p.mark_price) : null
+                })),
+                accountSnapshots: credsList.map((c) => ({
+                    exchange: c.exchange === "BINANCE" ? "BINANCE" : "BYBIT",
+                    environment: parseEnvironment(c.environment),
+                    connected: String(c.connection_status ?? "").toUpperCase() === "CONNECTED" || String(c.connection_status ?? "").toUpperCase() === "VERIFIED",
+                    accountEquityUsd: null,
+                    availableMarginUsd: null,
+                    usedMarginUsd: null
+                })),
+                nowMs
+            });
+
+            const stalePositionCount = openPositions.filter((p) => String(p.sync_status ?? "").toUpperCase() !== "VERIFIED").length;
+            const simultaneousReversalCount = openPositions.filter((p) => {
+                const rs = String(p.reversal_state ?? "").toUpperCase();
+                return rs === "EARLY_REVERSAL_WARNING" || rs === "REVERSAL_CONFIRMATION" || rs === "TREND_TERMINATION";
+            }).length;
+
+            const binanceHealthy = binanceCred
+                ? String(binanceCred.connection_status ?? "").toUpperCase() !== "ERROR" && String(binanceCred.connection_status ?? "").toUpperCase() !== "DISCONNECTED"
+                : null;
+            const bybitHealthy = bybitCred
+                ? String(bybitCred.connection_status ?? "").toUpperCase() !== "ERROR" && String(bybitCred.connection_status ?? "").toUpperCase() !== "DISCONNECTED"
+                : null;
+
+            const marketEmergency = evaluateGlobalMarketEmergency({
+                binanceApiHealthy: binanceHealthy !== false,
+                bybitApiHealthy: bybitHealthy !== false,
+                stalePositionCount,
+                simultaneousReversalCount,
+                totalOpenPositions: openPositions.length,
+                nowMs
+            });
+
+            const systemHealth = buildSystemHealthSnapshot({
+                binanceConfigured: Boolean(binanceCred),
+                binanceHealthy,
+                binanceLastSyncMs: binanceCred?.last_verified_at ? Date.parse(String(binanceCred.last_verified_at)) || null : null,
+                binanceError: binanceCred?.last_error ? String(binanceCred.last_error) : null,
+                bybitConfigured: Boolean(bybitCred),
+                bybitHealthy,
+                bybitLastSyncMs: bybitCred?.last_verified_at ? Date.parse(String(bybitCred.last_verified_at)) || null : null,
+                bybitError: bybitCred?.last_error ? String(bybitCred.last_error) : null,
+                geminiConfigured: geminiKeySource !== "NONE",
+                geminiHealthy: geminiKeySource !== "NONE" ? null : null,
+                dbHealthy: true,
+                scannerLastRunMs: null,
+                positionSyncStaleCount: stalePositionCount,
+                totalOpenPositions: openPositions.length,
+                fcmConfigured,
+                nowMs
+            });
+
+            const permissionModes: Record<string, string> = {};
+            for (const p of allPositions) {
+                const perms: GranularTradePermissions = {
+                    allowPartialTp: p.allow_partial_tp === true,
+                    allowSlAdjustment: p.allow_sl_adjustment === true,
+                    allowBreakEven: p.allow_break_even === true,
+                    allowTrailingSl: p.allow_trailing_sl === true,
+                    allowFullExit: p.allow_full_exit === true
+                };
+                permissionModes[String(p.position_key)] = describePermissionMode(perms);
+            }
+
             return jsonResponse({
                 settings: settingsRow ?? {
                     user_id: userId,
@@ -1119,6 +1220,10 @@ Deno.serve(async (req) => {
                     geminiKeyConfigured: geminiKeySource !== "NONE",
                     geminiKeySource
                 },
+                portfolioRisk,
+                marketEmergency,
+                systemHealth,
+                permissionModes,
                 hostingMode: "SCHEDULED_REST_RECONCILIATION_FREE_TIER"
             }, 200);
         }
@@ -1285,6 +1390,58 @@ Deno.serve(async (req) => {
                     return jsonResponse({ ok: true, positionKey, enabled, executionResult: reconRes, reconcileError }, 200);
                 }
                 return jsonResponse({ ok: true, positionKey, enabled }, 200);
+            }
+
+            if (action === "UPDATE_POSITION_PERMISSIONS") {
+                const positionKey = String(body.positionKey ?? "").trim();
+                if (!positionKey) return jsonResponse({ error: "positionKey required" }, 400);
+
+                const { data: pos } = await admin
+                    .from("managed_positions")
+                    .select("position_key, symbol, exchange, lifecycle_status")
+                    .eq("user_id", userId)
+                    .eq("position_key", positionKey)
+                    .maybeSingle();
+                if (!pos) return jsonResponse({ error: "Position not found" }, 404);
+
+                const patch: Record<string, unknown> = {
+                    updated_at: new Date(nowMs).toISOString()
+                };
+                if (typeof body.allowPartialTp === "boolean") patch.allow_partial_tp = body.allowPartialTp;
+                if (typeof body.allowSlAdjustment === "boolean") patch.allow_sl_adjustment = body.allowSlAdjustment;
+                if (typeof body.allowBreakEven === "boolean") patch.allow_break_even = body.allowBreakEven;
+                if (typeof body.allowTrailingSl === "boolean") patch.allow_trailing_sl = body.allowTrailingSl;
+                if (typeof body.allowFullExit === "boolean") patch.allow_full_exit = body.allowFullExit;
+
+                const { error: updErr } = await admin
+                    .from("managed_positions")
+                    .update(patch)
+                    .eq("user_id", userId)
+                    .eq("position_key", positionKey);
+
+                if (updErr) {
+                    return jsonResponse({
+                        error: `Failed to update granular permissions (ensure migration 20270103000000 is applied): ${sanitizeLogMessage(updErr)}`
+                    }, 500);
+                }
+
+                const mode = describePermissionMode({
+                    allowPartialTp: body.allowPartialTp === true,
+                    allowSlAdjustment: body.allowSlAdjustment === true,
+                    allowBreakEven: body.allowBreakEven === true,
+                    allowTrailingSl: body.allowTrailingSl === true,
+                    allowFullExit: body.allowFullExit === true
+                });
+
+                await admin.from("management_audit_logs").insert({
+                    user_id: userId,
+                    position_key: positionKey,
+                    action_type: "UPDATE_POSITION_PERMISSIONS",
+                    outcome: mode,
+                    reason: `Updated granular permissions for ${pos.symbol} (${pos.exchange}) -> ${mode}`
+                });
+
+                return jsonResponse({ ok: true, positionKey, permissionMode: mode }, 200);
             }
 
             if (action === "RECONCILE_NOW") {

@@ -7,10 +7,17 @@ import com.example.model.AutoManagementDashboardState
 import com.example.model.AutoManagementEventType
 import com.example.model.AutoManagementSettings
 import com.example.model.AutoPositionEventItem
+import com.example.model.CorrelatedExposureGroupUi
+import com.example.model.ExchangeAccountRiskUi
 import com.example.model.ExchangeCredentialMetadata
 import com.example.model.ExternalAiBrainStatusUi
+import com.example.model.GranularTradePermissions
 import com.example.model.ManagedPositionItem
 import com.example.model.ManagementAuditLogEntry
+import com.example.model.MarketEmergencyUi
+import com.example.model.PortfolioRiskUi
+import com.example.model.SystemHealthComponentUi
+import com.example.model.SystemHealthUi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -122,6 +129,21 @@ class AutoManagementRepository(
                 put("enabled", enabled)
             }
         )
+
+    suspend fun updatePositionPermissions(
+        positionKey: String,
+        permissions: GranularTradePermissions
+    ): Result<Unit> = postManagerAction(
+        JSONObject().apply {
+            put("action", "UPDATE_POSITION_PERMISSIONS")
+            put("positionKey", positionKey)
+            put("allowPartialTp", permissions.allowPartialTp)
+            put("allowSlAdjustment", permissions.allowSlAdjustment)
+            put("allowBreakEven", permissions.allowBreakEven)
+            put("allowTrailingSl", permissions.allowTrailingSl)
+            put("allowFullExit", permissions.allowFullExit)
+        }
+    )
 
     suspend fun triggerEmergencyStop(): Result<Unit> =
         postManagerAction(JSONObject().put("action", "EMERGENCY_STOP"))
@@ -278,7 +300,113 @@ class AutoManagementRepository(
             auditLogs = logs,
             events = events,
             externalAiStatus = aiStatus,
-            hostingMode = json.optString("hostingMode", "SCHEDULED_REST_RECONCILIATION_FREE_TIER")
+            hostingMode = json.optString("hostingMode", "SCHEDULED_REST_RECONCILIATION_FREE_TIER"),
+            portfolioRisk = parsePortfolioRisk(json.optJSONObject("portfolioRisk")),
+            marketEmergency = parseMarketEmergency(json.optJSONObject("marketEmergency")),
+            systemHealth = parseSystemHealth(json.optJSONObject("systemHealth"))
+        )
+    }
+
+    private fun parsePortfolioRisk(obj: JSONObject?): PortfolioRiskUi? {
+        if (obj == null) return null
+        val acctsArr = obj.optJSONArray("accounts")
+        val accounts = if (acctsArr != null) {
+            (0 until acctsArr.length()).mapNotNull { i ->
+                val a = acctsArr.optJSONObject(i) ?: return@mapNotNull null
+                ExchangeAccountRiskUi(
+                    exchange = AutoExchangeId.fromRaw(a.optString("exchange")),
+                    environment = AutoExchangeEnvironment.fromRaw(a.optString("environment")),
+                    connected = a.optBoolean("connected", false),
+                    openPositionsCount = a.optInt("openPositionsCount", 0),
+                    longPositionsCount = a.optInt("longPositionsCount", 0),
+                    shortPositionsCount = a.optInt("shortPositionsCount", 0),
+                    grossNotionalUsd = a.optDouble("grossNotionalUsd").takeIf { it.isFinite() },
+                    accountEquityUsd = if (a.has("accountEquityUsd") && !a.isNull("accountEquityUsd")) a.optDouble("accountEquityUsd").takeIf { it.isFinite() } else null,
+                    availableMarginUsd = if (a.has("availableMarginUsd") && !a.isNull("availableMarginUsd")) a.optDouble("availableMarginUsd").takeIf { it.isFinite() } else null,
+                    usedMarginUsd = if (a.has("usedMarginUsd") && !a.isNull("usedMarginUsd")) a.optDouble("usedMarginUsd").takeIf { it.isFinite() } else null,
+                    avgLeverage = if (a.has("avgLeverage") && !a.isNull("avgLeverage")) a.optDouble("avgLeverage").takeIf { it.isFinite() } else null,
+                    maxPositionLeverage = if (a.has("maxPositionLeverage") && !a.isNull("maxPositionLeverage")) a.optDouble("maxPositionLeverage").takeIf { it.isFinite() } else null,
+                    unrealizedPnlUsd = if (a.has("unrealizedPnlUsd") && !a.isNull("unrealizedPnlUsd")) a.optDouble("unrealizedPnlUsd").takeIf { it.isFinite() } else null,
+                    estimatedDrawdownPct = if (a.has("estimatedDrawdownPct") && !a.isNull("estimatedDrawdownPct")) a.optDouble("estimatedDrawdownPct").takeIf { it.isFinite() } else null,
+                    liquidationProximityWarning = a.optBoolean("liquidationProximityWarning", false)
+                )
+            }
+        } else emptyList()
+        val corrArr = obj.optJSONArray("correlatedGroups")
+        val groups = if (corrArr != null) {
+            (0 until corrArr.length()).mapNotNull { i ->
+                val g = corrArr.optJSONObject(i) ?: return@mapNotNull null
+                val syms = g.optJSONArray("symbols")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } } ?: emptyList()
+                val exs = g.optJSONArray("exchanges")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } } ?: emptyList()
+                CorrelatedExposureGroupUi(
+                    groupKey = g.optString("groupKey"),
+                    symbols = syms,
+                    exchanges = exs,
+                    direction = g.optString("direction"),
+                    positionCount = g.optInt("positionCount", 0),
+                    totalNotionalUsd = g.optDouble("totalNotionalUsd", 0.0),
+                    warning = g.optString("warning")
+                )
+            }
+        } else emptyList()
+        val warnings = obj.optJSONArray("warnings")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
+        return PortfolioRiskUi(
+            accounts = accounts,
+            totalOpenPositions = obj.optInt("totalOpenPositions", 0),
+            aggregateLongCount = obj.optInt("aggregateLongCount", 0),
+            aggregateShortCount = obj.optInt("aggregateShortCount", 0),
+            netDirectionalBias = obj.optString("netDirectionalBias", "FLAT"),
+            aggregateNotionalUsd = obj.optDouble("aggregateNotionalUsd", 0.0),
+            correlatedGroups = groups,
+            riskLevel = obj.optString("riskLevel", "NORMAL"),
+            blocksNewEntries = obj.optBoolean("blocksNewEntries", false),
+            warnings = warnings,
+            evaluatedAtMs = obj.optLong("evaluatedAtMs", 0L)
+        )
+    }
+
+    private fun parseMarketEmergency(obj: JSONObject?): MarketEmergencyUi? {
+        if (obj == null) return null
+        val triggers = obj.optJSONArray("activeTriggers")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } } ?: emptyList()
+        val reasons = obj.optJSONArray("reasons")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } } ?: emptyList()
+        return MarketEmergencyUi(
+            level = obj.optString("level", "NORMAL"),
+            activeTriggers = triggers,
+            suspendNewEntries = obj.optBoolean("suspendNewEntries", false),
+            elevateMonitoringPriority = obj.optBoolean("elevateMonitoringPriority", false),
+            preserveExistingSlTp = obj.optBoolean("preserveExistingSlTp", true),
+            neverAutoCloseWithoutPermission = obj.optBoolean("neverAutoCloseWithoutPermission", true),
+            recommendedMonitoringIntervalSec = obj.optInt("recommendedMonitoringIntervalSec", 60),
+            summary = obj.optString("summary"),
+            reasons = reasons,
+            evaluatedAtMs = obj.optLong("evaluatedAtMs", 0L)
+        )
+    }
+
+    private fun parseSystemHealth(obj: JSONObject?): SystemHealthUi? {
+        if (obj == null) return null
+        val compsArr = obj.optJSONArray("components")
+        val components = if (compsArr != null) {
+            (0 until compsArr.length()).mapNotNull { i ->
+                val c = compsArr.optJSONObject(i) ?: return@mapNotNull null
+                SystemHealthComponentUi(
+                    id = c.optString("id"),
+                    label = c.optString("label"),
+                    status = c.optString("status", "UNKNOWN"),
+                    latencyMs = if (c.has("latencyMs") && !c.isNull("latencyMs")) c.optLong("latencyMs") else null,
+                    lastCheckedAtMs = if (c.has("lastCheckedAtMs") && !c.isNull("lastCheckedAtMs")) c.optLong("lastCheckedAtMs") else null,
+                    lastSuccessAtMs = if (c.has("lastSuccessAtMs") && !c.isNull("lastSuccessAtMs")) c.optLong("lastSuccessAtMs") else null,
+                    detail = c.optString("detail"),
+                    selfHealingHint = c.optString("selfHealingHint").takeIf { it.isNotBlank() && it != "null" }
+                )
+            }
+        } else emptyList()
+        val degraded = obj.optJSONArray("degradedComponents")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } } ?: emptyList()
+        return SystemHealthUi(
+            overallStatus = obj.optString("overallStatus", "UNKNOWN"),
+            components = components,
+            degradedComponents = degraded,
+            evaluatedAtMs = obj.optLong("evaluatedAtMs", 0L)
         )
     }
 
@@ -369,7 +497,17 @@ class AutoManagementRepository(
                 lastExecutionAtMs = o.optLong("last_execution_at_ms", 0L).takeIf { it > 0L },
                 tp1ExecutedQty = o.optDouble("tp1_executed_qty", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
                 tp2ExecutedQty = o.optDouble("tp2_executed_qty", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
-                tp3ExecutedQty = o.optDouble("tp3_executed_qty", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                tp3ExecutedQty = o.optDouble("tp3_executed_qty", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                permissions = GranularTradePermissions(
+                    allowPartialTp = o.optBoolean("allow_partial_tp", false),
+                    allowSlAdjustment = o.optBoolean("allow_sl_adjustment", false),
+                    allowBreakEven = o.optBoolean("allow_break_even", false),
+                    allowTrailingSl = o.optBoolean("allow_trailing_sl", false),
+                    allowFullExit = o.optBoolean("allow_full_exit", false)
+                ),
+                tradePriority = o.optString("trade_priority").takeIf { it.isNotBlank() && it != "null" },
+                reversalState = o.optString("reversal_state").takeIf { it.isNotBlank() && it != "null" },
+                activeScenario = o.optString("active_scenario").takeIf { it.isNotBlank() && it != "null" }
             )
         }
     }

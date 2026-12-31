@@ -1049,7 +1049,8 @@ export async function executeGuardedManagementAction(params: {
             tp1Completed: params.record.tp1Completed,
             tp2Completed: params.record.tp2Completed,
             tp3Completed: params.record.tp3Completed,
-            currentStopLoss: params.record.exchangeStopLoss
+            currentStopLoss: params.record.exchangeStopLoss,
+            permissions: params.record.permissions
         },
         liveExchangePosition: params.livePosition,
         actionKind: params.action.actionKind,

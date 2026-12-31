@@ -12,6 +12,7 @@
 
 import type { ExchangeEnvironment, ExchangeId, ExchangePosition } from "./exchangeTypes.ts";
 import { buildAutoPositionNotificationCopy, normalizeClosedPercent } from "./autoPositionNotifications.ts";
+import type { GranularTradePermissions, ScenarioKind, ScenarioTransitionRecord, TradePriorityLevel, ReversalOutputState } from "./institutional/types.ts";
 
 export type PositionManagementEventType =
     | "POSITION_DETECTED"
@@ -93,6 +94,12 @@ export interface TrackedPositionRecord {
     lastVerifiedTpAtMs?: number | null;
     bookedRoiCheckpoints?: number[];
     smartStateHistory?: Array<{ from: string; to: string; reason: string; atMs: number }>;
+    /** Optional granular per-trade permissions (all false = Advisory Only). */
+    permissions?: GranularTradePermissions;
+    tradePriority?: TradePriorityLevel | null;
+    reversalState?: ReversalOutputState | null;
+    activeScenario?: ScenarioKind | null;
+    scenarioHistory?: ScenarioTransitionRecord[];
     exchangeUpdatedAtMs: number;
     lastReconciledAtMs: number;
     openedAtMs: number;

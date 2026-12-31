@@ -14,6 +14,7 @@ import {
     type ExchangePosition,
     type ExchangeSymbolRules
 } from "./exchangeTypes.ts";
+import type { GranularTradePermissions } from "./institutional/types.ts";
 
 export type AutomatedActionKind =
     | "SET_INITIAL_SL"
@@ -64,6 +65,8 @@ export interface ManagedPositionFirewallContext {
     tp2Completed: boolean;
     tp3Completed: boolean;
     currentStopLoss: number | null;
+    /** Optional granular per-trade permissions (defaults to Advisory Only when explicitly passed with false flags). */
+    permissions?: GranularTradePermissions;
 }
 
 export interface ExecutionFirewallRequest {
@@ -153,6 +156,26 @@ export function evaluateExecutionFirewall(req: ExecutionFirewallRequest): Execut
     }
     if (!req.managedPosition.autoManageEnabled) {
         vetoReasons.push("Per-position Auto Management switch is OFF");
+    }
+
+    // 3b. Granular per-trade permission enforcement (Advisory Only by default when configured)
+    const perms = req.managedPosition.permissions;
+    if (perms) {
+        const permDenied =
+            ((req.actionKind === "PARTIAL_TP1" || req.actionKind === "PARTIAL_TP2" || req.actionKind === "PARTIAL_TP3" || req.actionKind === "REDUCE_POSITION" || req.actionKind === "UPDATE_TP") && !perms.allowPartialTp)
+                ? "Partial TP / TP update permission is OFF (Advisory Only)"
+                : (req.actionKind === "SET_INITIAL_SL" && !perms.allowSlAdjustment)
+                    ? "Stop-Loss adjustment permission is OFF (Advisory Only)"
+                    : (req.actionKind === "MOVE_BREAK_EVEN" && !perms.allowBreakEven)
+                        ? "Break-Even SL permission is OFF (Advisory Only)"
+                        : (req.actionKind === "UPDATE_TRAILING_SL" && !perms.allowTrailingSl)
+                            ? "Trailing SL permission is OFF (Advisory Only)"
+                            : (req.actionKind === "CLOSE_REMAINING" && !perms.allowFullExit)
+                                ? "Full exit permission is OFF (Advisory Only)"
+                                : null;
+        if (permDenied) {
+            vetoReasons.push(permDenied);
+        }
     }
 
     // 4. Environment & Live trading authorization gate

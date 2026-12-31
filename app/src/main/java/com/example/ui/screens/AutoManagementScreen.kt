@@ -100,6 +100,11 @@ import com.example.ui.theme.TerminalSurfaceHigh
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.model.GranularTradePermissions
+import com.example.ui.components.GranularTradePermissionsCard
+import com.example.ui.components.MarketEmergencyBannerCard
+import com.example.ui.components.PortfolioRiskGovernanceCard
+import com.example.ui.components.SystemHealthStripCard
 import com.example.ui.theme.TileShape
 
 private val TRAILING_MODES = listOf("ATR", "SWING", "HYBRID")
@@ -133,7 +138,8 @@ fun AutoManagementScreen(
     modifier: Modifier = Modifier,
     savedBotConfigCredentials: List<SavedBotConfigCredential> = emptyList(),
     onUpdateTrailingMode: (String) -> Unit = {},
-    onAcknowledgeTargets: (String) -> Unit = {}
+    onAcknowledgeTargets: (String) -> Unit = {},
+    onUpdatePositionPermissions: (String, GranularTradePermissions) -> Unit = { _, _ -> }
 ) {
     BackHandler(onBack = onBack)
 
@@ -312,6 +318,27 @@ fun AutoManagementScreen(
                     )
                 }
 
+                // 2b. Global Market Emergency Alert (only visible when elevated/high/emergency)
+                state.marketEmergency?.takeIf { it.isAlertActive }?.let { emergency ->
+                    item(key = "market_emergency_banner") {
+                        MarketEmergencyBannerCard(emergency = emergency)
+                    }
+                }
+
+                // 2c. Cross-Exchange Portfolio Risk Governance (Binance & Bybit strictly isolated)
+                state.portfolioRisk?.let { pr ->
+                    item(key = "portfolio_risk_governance") {
+                        PortfolioRiskGovernanceCard(portfolioRisk = pr)
+                    }
+                }
+
+                // 2d. Institutional System Health Telemetry Strip
+                state.systemHealth?.let { health ->
+                    item(key = "system_health_telemetry") {
+                        SystemHealthStripCard(health = health)
+                    }
+                }
+
                 // 3. Execution Engine Control Center
                 item(key = "execution_engine") {
                     ExecutionEngineCard(
@@ -445,16 +472,23 @@ fun AutoManagementScreen(
                                 items = openPositions,
                                 key = { _, item -> item.positionKey }
                             ) { idx, item ->
-                                SmartPositionCard(
-                                    item = item,
-                                    settings = state.settings,
-                                    tracking = state.targetTrackingFor(item.positionKey),
-                                    controlsEnabled = controlsEnabled,
-                                    initiallyExpanded = idx == 0,
-                                    reducedMotion = reducedMotion,
-                                    onToggle = { enabled -> onTogglePosition(item.positionKey, enabled) },
-                                    onAcknowledgeTargets = { onAcknowledgeTargets(item.positionKey) }
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SmartPositionCard(
+                                        item = item,
+                                        settings = state.settings,
+                                        tracking = state.targetTrackingFor(item.positionKey),
+                                        controlsEnabled = controlsEnabled,
+                                        initiallyExpanded = idx == 0,
+                                        reducedMotion = reducedMotion,
+                                        onToggle = { enabled -> onTogglePosition(item.positionKey, enabled) },
+                                        onAcknowledgeTargets = { onAcknowledgeTargets(item.positionKey) }
+                                    )
+                                    GranularTradePermissionsCard(
+                                        position = item,
+                                        enabled = controlsEnabled,
+                                        onUpdatePermissions = onUpdatePositionPermissions
+                                    )
+                                }
                             }
                         }
                     }

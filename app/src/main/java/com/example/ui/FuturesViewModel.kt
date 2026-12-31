@@ -2140,6 +2140,13 @@ class FuturesViewModel(application: Application) : AndroidViewModel(application)
         autoManagementRepo.togglePosition(positionKey, enabled)
     }
 
+    fun updatePositionPermissions(
+        positionKey: String,
+        permissions: com.example.model.GranularTradePermissions
+    ) = updateAutoManagementToggle {
+        autoManagementRepo.updatePositionPermissions(positionKey, permissions)
+    }
+
     fun acknowledgeAutoManagementTargets(positionKey: String) {
         val userScope = authState.value.userId?.takeIf { it.isNotBlank() } ?: "default"
         val updated = autoTargetHistoryStore.acknowledgePositionTargets(userScope, positionKey)
